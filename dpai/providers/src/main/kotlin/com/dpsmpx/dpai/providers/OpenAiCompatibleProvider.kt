@@ -51,6 +51,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
         }
         val body = linkedMapOf<String, JsonValue>("model" to jstr(request.model), "stream" to JsonBool(true), "messages" to JsonArray(messages))
         request.maxOutputTokens?.let { body[if (profile.host == OPENAI_HOST) "max_completion_tokens" else "max_tokens"] = JsonNumber.of(it) }
+        (request.checkContext(JsonObject(body)) as? Outcome.Failure)?.let { return it }
         val call = HttpCall(
             "POST", url("/chat/completions"), headers + ("accept" to "text/event-stream"),
             CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret(),

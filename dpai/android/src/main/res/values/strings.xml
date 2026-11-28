@@ -333,4 +333,9 @@
     <string name="chat_model_search">Найти модель</string>
     <string name="chat_model_selected">Выбрана · %1$s</string>
     <string name="chat_profile_fields_changed">Поля профиля изменились. Сохраните их снова для повторной проверки.</string>
+    <string name="chat_handover_checkbox">Автосмена модели при отказе</string>
+    <string name="chat_handover_full_access">Автосмена доступна после отключения полного доступа.</string>
+    <string name="chat_handover_needs_policy">Разрешите ещё одну модель в общем режиме MULTI_SEQUENTIAL.</string>
+    <string name="chat_handover_detail">При лимите или недоступности запрос с контекстом может один раз уйти другому разрешённому профилю. При ошибке сети, после текста ответа или вызова инструмента перехода нет.</string>
+    <string name="chat_handover_used">Автосмена с %1$s на %2$s · %3$s</string>
 </resources>

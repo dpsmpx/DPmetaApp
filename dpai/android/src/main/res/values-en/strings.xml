@@ -346,4 +346,9 @@
     <string name="chat_model_search">Find a model</string>
     <string name="chat_model_selected">Selected · %1$s</string>
     <string name="chat_profile_fields_changed">The profile fields changed. Save again to verify them.</string>
+    <string name="chat_handover_checkbox">Switch models automatically on rejection</string>
+    <string name="chat_handover_full_access">Turn off full access to enable automatic switching.</string>
+    <string name="chat_handover_needs_policy">Allow another model in MULTI_SEQUENTIAL mode.</string>
+    <string name="chat_handover_detail">If a limit is reached or the model is unavailable, the request and its context may go to another allowed profile once. Network errors, streamed text, and tool calls stop switching.</string>
+    <string name="chat_handover_used">Switched from %1$s to %2$s · %3$s</string>
 </resources>

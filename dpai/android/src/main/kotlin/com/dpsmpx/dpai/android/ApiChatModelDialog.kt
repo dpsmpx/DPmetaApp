@@ -3,11 +3,14 @@ package com.dpsmpx.dpai.android
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -22,7 +25,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.dpsmpx.dpai.accounts.AiAdmission
 import com.dpsmpx.dpai.accounts.AiModelRef
@@ -43,7 +48,8 @@ internal fun ApiChatModelDialog(
     selected: String?,
     effort: String?,
     fullAccess: Boolean,
-    onApply: (String?, String?) -> Unit,
+    handoverRevision: String?,
+    onApply: (String?, String?, String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var model by remember(profile) { mutableStateOf(selected) }
@@ -56,8 +62,13 @@ internal fun ApiChatModelDialog(
     LaunchedEffect(cancel) { catalog = withContext(Dispatchers.IO) { ModelsStore.chatModelCatalog(profile, cancel) } }
 
     val policy = AiAdmission.global.snapshot().policy
+    val revision = policy?.revision
+    var autoHandover by remember(profile, revision) { mutableStateOf(handoverRevision != null && handoverRevision == revision) }
     fun allowed(id: String): Boolean = id.isNotBlank() && ApiProfiles.validModel(id) &&
         (policy == null || AiModelRef.api(profile, id) in policy.allowed)
+    val current = model ?: profile.model
+    val hasAlternative = allowed(current) && policy?.apiHandoverCandidates(AiModelRef.api(profile, current))?.isNotEmpty() == true
+    val canHandover = hasAlternative && !fullAccess
 
     val models = (catalog as? Outcome.Success)?.value.orEmpty()
         .filter { it.id != profile.model && it.id.isNotBlank() && ApiProfiles.validModel(it.id) }.distinctBy { it.id }
@@ -97,6 +108,17 @@ internal fun ApiChatModelDialog(
                         }
                         if (alternative && fullAccess) Text(stringResource(R.string.chat_model_revoke_access), color = MaterialTheme.colorScheme.error)
                     }
+                    Row(Modifier.fillMaxWidth().toggleable(canHandover && autoHandover, enabled = canHandover, role = Role.Checkbox) { autoHandover = it },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = canHandover && autoHandover, enabled = canHandover, onCheckedChange = null)
+                        Text(stringResource(R.string.chat_handover_checkbox))
+                    }
+                    val handoverDetail = when {
+                        fullAccess -> R.string.chat_handover_full_access
+                        !canHandover -> R.string.chat_handover_needs_policy
+                        else -> R.string.chat_handover_detail
+                    }
+                    Text(stringResource(handoverDetail), style = MaterialTheme.typography.bodySmall)
                     if (models.size > 6) OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.chat_model_search)) },
                         singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
@@ -108,7 +130,7 @@ internal fun ApiChatModelDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = allowed(model ?: profile.model), onClick = { onApply(model, depth) }) {
+            TextButton(enabled = allowed(current), onClick = { onApply(model, depth, revision.takeIf { canHandover && autoHandover }) }) {
                 Text(stringResource(R.string.chat_model_apply))
             }
         },

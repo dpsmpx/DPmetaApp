@@ -66,6 +66,7 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
             body["systemInstruction"] = JsonObject.of("parts" to JsonArray(listOf(JsonObject.of("text" to jstr(it)))))
         }
         request.maxOutputTokens?.let { body["generationConfig"] = JsonObject.of("maxOutputTokens" to JsonNumber.of(it)) }
+        (request.checkContext(JsonObject(body)) as? Outcome.Failure)?.let { return it }
         val call = HttpCall(
             "POST", url("/models/$model:streamGenerateContent?alt=sse"), headers + ("accept" to "text/event-stream"),
             CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret(),

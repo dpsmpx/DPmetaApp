@@ -268,6 +268,8 @@ enum class DiagCode(val category: Category, val defaultSeverity: Severity, val r
     PROVIDER_RATE_LIMITED(Category.NETWORK, Severity.ERROR, Retryability.RETRYABLE),
     /** Провайдер перегружен или сбоит (5xx, 529, ошибка в потоке). */
     PROVIDER_UNAVAILABLE(Category.NETWORK, Severity.ERROR, Retryability.RETRYABLE),
+    /** Подтверждённая провайдером перегрузка или недоступность модели. Причина уточняет отказ HTTP/потока. */
+    PROVIDER_MODEL_UNAVAILABLE(Category.STATE, Severity.ERROR, Retryability.RETRYABLE),
     /** Провайдер отверг запрос (400, 404 и прочие 4xx): модель, параметры, длина. */
     PROVIDER_REQUEST_REJECTED(Category.INPUT, Severity.ERROR, Retryability.NON_RETRYABLE),
     /** Ответ провайдера не по формату или длиннее предела: не догадка, а отказ (D-87). */

@@ -324,9 +324,8 @@ class Accounts(val policy: AccountPolicy = AccountPolicy()) {
      * у которых есть включённый слот и которые сами не у предела, — по кругу от [from].
      */
     fun handoverCandidates(state: AccountsState, from: Executor, now: Timestamp): List<Executor> =
-        generateSequence(from.next) { it.next }.take(Executor.entries.size - 1)
+        ExecutorHandover.after(Executor.entries, from)
             .filter { x -> state.slots.values.any { it.executor == x && !it.disabled } && !exhausted(state, x, now) }
-            .toList()
 
     fun release(state: AccountsState, session: SessionId, now: Timestamp): Outcome<List<AccountEvent>> {
         val slot = state.slotOf(session) ?: return Outcome.success(emptyList())

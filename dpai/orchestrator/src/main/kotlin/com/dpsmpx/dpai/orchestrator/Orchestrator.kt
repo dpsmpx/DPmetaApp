@@ -867,7 +867,7 @@ class Orchestrator(
         // настройке человека (D-165): без неё задача ждёт своего исполнителя, а человек решает, кому передать.
         val executors = when {
             config.remote != null -> listOf(Executor.CLAUDE)
-            control.autoExecutorSwitch -> generateSequence(t.policy.executor) { it.next }.take(Executor.entries.size).toList()
+            control.autoExecutorSwitch -> listOf(t.policy.executor) + com.dpsmpx.dpai.accounts.ExecutorHandover.after(Executor.entries, t.policy.executor)
             else -> listOf(t.policy.executor)
         }
         executors@ for (x in executors) {

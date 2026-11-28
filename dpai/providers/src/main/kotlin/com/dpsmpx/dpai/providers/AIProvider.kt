@@ -4,6 +4,7 @@ import com.dpsmpx.dpai.accounts.ApiProfile
 import com.dpsmpx.dpai.accounts.AiAdmission
 import com.dpsmpx.dpai.accounts.ProviderKind
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.diagnostics.Diagnostic
 import com.dpsmpx.dpai.core.diagnostics.Redactor
 import com.dpsmpx.dpai.core.diagnostics.Secret
 import com.dpsmpx.dpai.core.measure.Measure
@@ -136,7 +137,7 @@ abstract class HttpProvider(
         }
         return reply.use {
             try {
-                if (it.status != 200) return refusal(it)
+                if (it.status != 200) return refusal(it, cancel)
                 val text = it.readText(MAX_JSON_CHARS)
                 when (val p = JsonParser().parse(text)) {
                     is Outcome.Failure -> Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "ответ — не JSON", subject)
@@ -160,7 +161,7 @@ abstract class HttpProvider(
         }
         return reply.use {
             try {
-                if (it.status != 200) return refusal(it)
+                if (it.status != 200) return refusal(it, cancel)
                 var bad: Outcome.Failure? = null
                 Sse.read(it::readLine) { e ->
                     if (cancel.cancelled) return@read false
@@ -190,20 +191,23 @@ abstract class HttpProvider(
     protected class StreamError(val failure: Outcome.Failure) : RuntimeException(null, null, false, false)
 
     /** Отказ по коду ответа: код диагностики — по классу, текст — сообщение провайдера через [Redactor]. */
-    protected fun refusal(reply: HttpReply): Outcome.Failure {
+    private fun refusal(reply: HttpReply, cancel: Cancel): Outcome.Failure {
         val status = reply.status
-        val detail = try {
-            errorMessage(JsonParser().parse(reply.readText(MAX_ERROR_CHARS)).valueOrNull())
-        } catch (_: IOException) {
+        val payload = try {
+            JsonParser().parse(reply.readText(MAX_ERROR_CHARS)).valueOrNull()
+        } catch (_: ReplyTooLarge) {
             null
+        } catch (e: IOException) {
+            return broken(e, cancel)
         }
-        val tail = detail?.let { ": $it" }.orEmpty()
+        val tail = errorMessage(payload)?.let { ": $it" }.orEmpty()
         return when (status) {
             401, 403 -> Outcome.failure(DiagCode.PROVIDER_AUTH_FAILED, "ключ не принят ($status)$tail", subject)
             429 -> Outcome.failure(DiagCode.PROVIDER_RATE_LIMITED, "предел запросов ($status)$tail", subject)
             in 300..399 -> Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "переадресация ($status) не выполняется: проверьте адрес API", subject)
-            in 500..599 -> Outcome.failure(DiagCode.PROVIDER_UNAVAILABLE, "провайдер недоступен ($status)$tail", subject)
-            else -> Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "запрос отвергнут ($status)$tail", subject)
+            in 500..599 -> modelRefusal(DiagCode.PROVIDER_UNAVAILABLE, "провайдер недоступен ($status)$tail",
+                status !in setOf(502, 504) && ((profile.kind == ProviderKind.ANTHROPIC && status == 529) || modelUnavailable(payload)))
+            else -> modelRefusal(DiagCode.PROVIDER_REQUEST_REJECTED, "запрос отвергнут ($status)$tail", status != 408 && modelUnavailable(payload))
         }
     }
 
@@ -216,10 +220,23 @@ abstract class HttpProvider(
             "rate_limit" in type || "resource_exhausted" in type -> Outcome.failure(DiagCode.PROVIDER_RATE_LIMITED, "предел запросов$msg", subject)
             "auth" in type || "permission" in type -> Outcome.failure(DiagCode.PROVIDER_AUTH_FAILED, "ключ не принят$msg", subject)
             "invalid_request" in type || "not_found" in type || "invalid_argument" in type ->
-                Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "запрос отвергнут$msg", subject)
-            else -> Outcome.failure(DiagCode.PROVIDER_UNAVAILABLE, "ошибка провайдера в потоке$msg", subject)
+                modelRefusal(DiagCode.PROVIDER_REQUEST_REJECTED, "запрос отвергнут$msg", modelUnavailable(obj))
+            else -> modelRefusal(DiagCode.PROVIDER_UNAVAILABLE, "ошибка провайдера в потоке$msg", modelUnavailable(obj))
         }
         throw StreamError(f)
+    }
+
+    private fun modelRefusal(code: DiagCode, message: String, unavailable: Boolean): Outcome.Failure {
+        val reason = Diagnostic.error(code, message, subject)
+        return Outcome.failure(if (unavailable) reason.withCauses(listOf(Diagnostic.error(
+            DiagCode.PROVIDER_MODEL_UNAVAILABLE, "провайдер назвал причину недоступности модели", subject))) else reason)
+    }
+
+    private fun modelUnavailable(payload: JsonValue?): Boolean {
+        val error = (payload as? JsonObject)?.get("error") as? JsonObject ?: return false
+        return listOf("code", "type").any { field ->
+            (error[field] as? JsonString)?.value?.lowercase() in setOf("model_not_found", "model_unavailable", "overloaded_error")
+        }
     }
 
     private fun broken(e: IOException, cancel: Cancel): Outcome.Failure = when {

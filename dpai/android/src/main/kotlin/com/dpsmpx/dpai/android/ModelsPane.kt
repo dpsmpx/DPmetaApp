@@ -576,6 +576,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
     var choosingModel by remember(c.id.value) { mutableStateOf(false) }
     var selectedModel by remember(c.id.value, p) { mutableStateOf<String?>(null) }
     var effort by remember(c.id.value, p) { mutableStateOf<String?>(null) }
+    var handoverRevision by remember(c.id.value, p) { mutableStateOf<String?>(null) }
     val currentModel = live?.model ?: selectedModel ?: p?.model
     var transferring by remember(c.id.value) { mutableStateOf(false) }
     var fullAccess by remember(c.id.value) { mutableStateOf(ModelsStore.chatFullAccess(c.id)) }
@@ -598,8 +599,13 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
         choosingExecutor = note != null
         fullAccess = ModelsStore.chatFullAccess(c.id)
     }) { addingProfile = false }
-    if (choosingModel && p != null) ApiChatModelDialog(p, selectedModel, effort, fullAccess,
-        onApply = { choice, depth -> selectedModel = choice; effort = depth; choosingModel = false },
+    if (choosingModel && p != null) ApiChatModelDialog(p, selectedModel, effort, fullAccess, handoverRevision,
+        onApply = { choice, depth, revision ->
+            selectedModel = choice
+            effort = depth
+            handoverRevision = revision
+            choosingModel = false
+        },
         onDismiss = { choosingModel = false })
     if (choosingExecutor && !addingProfile) AlertDialog(
         onDismissRequest = { if (!transferring) choosingExecutor = false },
@@ -747,6 +753,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
             // Ответы только дописываются в конец: ключ — номер (AI:A-25).
             items(c.entries.size, key = { it }) { i -> EntryView(c.entries[i]) }
             live?.let { r -> item {
+                r.handover?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
                 if (r.actions.isNotEmpty()) Text(r.actions.takeLast(4).joinToString("\n"), style = MaterialTheme.typography.labelSmall)
                 EntryView(ChatEntry(ChatRole.ASSISTANT, r.text.ifEmpty { "…" }, r.model), streaming = true)
             } }
@@ -765,7 +772,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
             },
             onSend = {
                 val profile = p ?: return@ChatComposer
-                note = ModelsStore.send(c.id, com.dpsmpx.dpai.files.ChatAttachments.message(input, files), profile, selectedModel, effort)
+                note = ModelsStore.send(c.id, com.dpsmpx.dpai.files.ChatAttachments.message(input, files), profile, selectedModel, effort, handoverRevision)
                 fullAccess = ModelsStore.chatFullAccess(c.id)
                 if (note == null) { input = ""; attachments.clear() }
             },

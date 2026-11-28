@@ -398,6 +398,7 @@ object Words {
         "PROVIDER_AUTH_FAILED" -> "провайдер не принял ключ"
         "PROVIDER_RATE_LIMITED" -> "предел запросов у провайдера — повторите позже"
         "PROVIDER_UNAVAILABLE" -> "провайдер перегружен или недоступен"
+        "PROVIDER_MODEL_UNAVAILABLE" -> "модель перегружена или недоступна"
         "PROVIDER_REQUEST_REJECTED" -> "провайдер отверг запрос"
         "PROVIDER_REPLY_INVALID" -> "провайдер ответил не по формату"
         "PROVIDER_KEY_MISSING" -> "у профиля нет ключа — введите его заново"

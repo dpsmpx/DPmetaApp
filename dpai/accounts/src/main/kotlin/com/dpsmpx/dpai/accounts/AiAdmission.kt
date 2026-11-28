@@ -60,6 +60,9 @@ data class AiModePolicy(val mode: AiMode, val allowed: List<AiModelRef>) {
         require(mode != AiMode.SINGLE || allowed.size == 1)
     }
     val revision: String get() = Hashing.sha256(json()).hex
+    fun apiHandoverCandidates(current: AiModelRef): List<AiModelRef> = if (mode == AiMode.MULTI_SEQUENTIAL && current.api) {
+        ExecutorHandover.after(allowed, current).filter(AiModelRef::api)
+    } else emptyList()
     fun json(): JsonObject = JsonObject.of("mode" to JsonString(mode.name), "allowed" to JsonArray(allowed.map { it.json() }))
     companion object {
         fun read(raw: JsonValue): AiModePolicy {

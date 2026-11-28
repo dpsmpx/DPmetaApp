@@ -24,6 +24,10 @@ import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.text.Words
 import com.dpsmpx.dpai.providers.AIProvider
+import com.dpsmpx.dpai.accounts.AiAdmission
+import com.dpsmpx.dpai.accounts.AiModelRef
+import com.dpsmpx.dpai.providers.ApiChatFallback
+import com.dpsmpx.dpai.providers.ApiChatOptions
 import com.dpsmpx.dpai.providers.Cancel
 import com.dpsmpx.dpai.providers.ChatBook
 import com.dpsmpx.dpai.providers.ChatEntry
@@ -66,7 +70,9 @@ object ModelsStore {
     private const val ROUTINES = "routines"
 
     /** Ответ, который идёт сейчас: текст до сих пор и отмена. */
-    data class Running(val text: String, val cancel: Cancel, val model: String, val actions: List<String> = emptyList())
+    data class Running(val text: String, val cancel: Cancel, val model: String, val actions: List<String> = emptyList(), val handover: String? = null)
+
+    private data class ChatAttempt(val profile: ApiProfile, val options: ApiChatOptions, val provider: AIProvider)
 
     private lateinit var app: Context
     private var docs: DocumentStore? = null
@@ -404,22 +410,43 @@ object ModelsStore {
         return true
     }
 
+    @Synchronized
+    private fun nextChatAttempt(conv: Conversation, from: AiModelRef, revision: String, cancel: Cancel): ChatAttempt? {
+        val gate = AiAdmission.global
+        val policy = gate.snapshot().policy ?: return null
+        if (policy.revision != revision || cancel.cancelled || chatFullAccess(conv.id)) return null
+        val current = chatFlow.value.firstOrNull { it.id == conv.id } ?: return null
+        if (current.project != conv.project || current.profile != conv.profile) return null
+        for (candidate in policy.apiHandoverCandidates(from)) {
+            val profile = profileFlow.value.firstOrNull { it.id == candidate.profile } ?: continue
+            val model = candidate.model ?: continue
+            if (AiModelRef.api(profile, model) != candidate) continue
+            if (Providers.keyRequired(profile.kind) && !hasKey(profile.id)) continue
+            if (LocalModel.isOwn(app, profile) && !LocalModel.usable(profile)) continue
+            val options = ApiChatOptions.select(profile, model, null).valueOrNull() ?: continue
+            if (gate.check(candidate) is Outcome.Failure) return null
+            return ChatAttempt(profile, options, provider(profile))
+        }
+        return null
+    }
+
     /**
      * Реплика человека и ответ модели потоком. Ответ, прерванный или
      * неудачный, остаётся в переписке с пометкой, но в следующий запрос не
      * уходит (`Conversation.context`). Итог — текст отказа до отправки или `null`.
      */
     @Synchronized
-    fun send(conversationId: CorrelationId, text: String, expectedProfile: ApiProfile, selectedModel: String?, effort: String?): String? {
+    fun send(conversationId: CorrelationId, text: String, expectedProfile: ApiProfile, selectedModel: String?, effort: String?, handoverRevision: String?): String? {
         val conv = chatFlow.value.firstOrNull { it.id == conversationId } ?: return "разговор не найден"
         val profile = profileFlow.value.firstOrNull { it.id == conv.profile } ?: return "профиль разговора удалён"
         if (profile != expectedProfile) return "профиль изменился: проверьте модель и отправьте снова"
         if (conversationId in runningFlow.value) return "ответ ещё идёт"
-        val options = when (val result = com.dpsmpx.dpai.providers.ApiChatOptions.select(profile, selectedModel, effort)) {
+        val options = when (val result = ApiChatOptions.select(profile, selectedModel, effort)) {
             is Outcome.Failure -> return result.errors.first().message
             is Outcome.Success -> result.value
         }
-        val admission = com.dpsmpx.dpai.accounts.AiAdmission.global.check(com.dpsmpx.dpai.accounts.AiModelRef.api(profile, options.model))
+        val modelRef = AiModelRef.api(profile, options.model)
+        val admission = AiAdmission.global.check(modelRef)
         if (admission is Outcome.Failure) return admission.errors.first().message
         // Сервер телефона не запущен — на его порту может слушать кто угодно (T18): не спрашивать.
         if (LocalModel.isOwn(app, profile) && !LocalModel.usable(profile)) return "сервер llama.cpp на телефоне не запущен: вкладка Linux → «Запустить»"
@@ -428,7 +455,7 @@ object ModelsStore {
             revokeChatFullAccess(conversationId)
             if (chatFullAccess(conversationId)) return "сначала отключите полный доступ"
         }
-        val selectedProvider = provider(profile)
+        val initial = ChatAttempt(profile, options, provider(profile))
         val withUser = conv.plus(ChatEntry(ChatRole.USER, text)).let { if (it.title.isBlank()) it.copy(title = Conversation.title(text)) else it }
         upsert(withUser)
         val cancel = Cancel()
@@ -442,9 +469,23 @@ object ModelsStore {
             var contextScope: String? = null
             var contextSources = emptyMap<String, String?>()
             var contextCommit: String? = null
-            val r = runCatching {
+            var toolsStarted = false
+            fun runAttempt(attempt: ChatAttempt, expectedRevision: String? = null): Outcome<ChatReply> = runCatching {
+                val selectedProvider = attempt.provider
+                val choice = attempt.options
+                fun authorize(): Outcome<Unit> = when {
+                    cancel.cancelled -> Outcome.failure(DiagCode.CANCELLED_BY_USER, "ответ прерван")
+                    expectedRevision != null && AiAdmission.global.snapshot().policy?.revision != expectedRevision ->
+                        Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "список разрешённых моделей изменён")
+                    expectedRevision != null && attempt.profile !in profileFlow.value ->
+                        Outcome.failure(DiagCode.STATE_CONFLICT, "запасной профиль изменился")
+                    else -> Outcome.success(Unit)
+                }
+                val ready = authorize()
+                if (ready is Outcome.Failure) return@runCatching ready
                 val project = withUser.project
-                if (project == null) selectedProvider.chat(ChatRequest(options.model, withUser.context(), null, profile.maxOutputTokens, effort = options.effort), cancel, onText)
+                if (project == null) selectedProvider.chat(ChatRequest(choice.model, withUser.context(), null, attempt.profile.maxOutputTokens,
+                    effort = choice.effort, beforeSend = ::authorize), cancel, onText)
                 else when (val opened = ApiProjectRuntime.open(app, project, EnvironmentApprovalBroker.chat(conversationId.value))) {
                     is Outcome.Failure -> opened
                     is Outcome.Success -> {
@@ -456,12 +497,17 @@ object ModelsStore {
                                 val latest = chatFlow.value.firstOrNull { it.id == conversationId }
                                 if (latest?.entries?.lastOrNull()?.role == ChatRole.USER) upsert(latest.copy(entries = latest.entries.dropLast(1) + latest.entries.last().copy(contextScope = session.contextScope, contextCommit = session.evidenceCommit)))
                             }
-                            val answer = tools.chatWithTools(ChatRequest(options.model, prepared.first, prepared.second, profile.maxOutputTokens, effort = options.effort, inputBudget = com.dpsmpx.dpai.providers.ContextInputBudget(session.contextProfile.maxChars, session.contextProfile.maxTokens), beforeSend = session::authorizeContext), session.tools, cancel, onText) { call ->
-                            val result = session.run(call, cancel)
-                            val path = ((call.input["path"] as? com.dpsmpx.dpai.core.serialization.JsonString)?.value ?: "").take(200)
-                            val action = app.getString(if (result.isError) R.string.api_work_action_failed else R.string.api_work_action_ok, call.name, path)
-                            runningFlow.update { m -> m[conversationId]?.let { m + (conversationId to it.copy(actions = (it.actions + action).takeLast(64))) } ?: m }
-                            result
+                            val answer = tools.chatWithTools(ChatRequest(choice.model, prepared.first, prepared.second, attempt.profile.maxOutputTokens,
+                                effort = choice.effort,
+                                inputBudget = com.dpsmpx.dpai.providers.ContextInputBudget(session.contextProfile.maxChars, session.contextProfile.maxTokens),
+                                beforeSend = { when (val allowed = authorize()) { is Outcome.Failure -> allowed; is Outcome.Success -> session.authorizeContext() } }),
+                                session.tools, cancel, onText) { call ->
+                                toolsStarted = true
+                                val result = session.run(call, cancel)
+                                val path = ((call.input["path"] as? com.dpsmpx.dpai.core.serialization.JsonString)?.value ?: "").take(200)
+                                val action = app.getString(if (result.isError) R.string.api_work_action_failed else R.string.api_work_action_ok, call.name, path)
+                                runningFlow.update { m -> m[conversationId]?.let { m + (conversationId to it.copy(actions = (it.actions + action).takeLast(64))) } ?: m }
+                                result
                             }
                             contextScope = session.evidenceScope
                             contextSources = session.evidenceSources
@@ -470,22 +516,35 @@ object ModelsStore {
                         }
                     }
                 }
-            }.getOrElse { e -> Outcome.failure(DiagCode.INTERNAL_ERROR, "сбой: ${e.javaClass.simpleName}", profile.kind.key) }
+            }.getOrElse { e -> Outcome.failure(DiagCode.INTERNAL_ERROR, "сбой: ${e.javaClass.simpleName}", attempt.profile.kind.key) }
+            val first = runAttempt(initial)
+            val next = if (handoverRevision != null && first is Outcome.Failure &&
+                ApiChatFallback.canRetry(first, sb.isNotEmpty(), toolsStarted)) {
+                nextChatAttempt(withUser, modelRef, handoverRevision, cancel)
+            } else null
+            var handover: String? = null
+            val r = if (next == null) first else {
+                handover = app.getString(R.string.chat_handover_used, options.model, next.profile.name, next.options.model)
+                runningFlow.update { m -> m[conversationId]?.let { m + (conversationId to it.copy(model = next.options.model, handover = handover)) } ?: m }
+                runAttempt(next, handoverRevision)
+            }
+            val answerModel = next?.options?.model ?: options.model
             val entry = when (r) {
-                is Outcome.Success -> reply(options.model, r.value).copy(contextScope = contextScope, contextSources = contextSources, contextCommit = contextCommit)
+                is Outcome.Success -> reply(answerModel, r.value).copy(contextScope = contextScope, contextSources = contextSources, contextCommit = contextCommit)
                 is Outcome.Failure -> {
                     val e = r.errors.firstOrNull() ?: r.diagnostics.first()
                     if (e.code == DiagCode.CANCELLED_BY_USER) {
-                        ChatEntry(ChatRole.ASSISTANT, sb.toString(), options.model, EntryStatus.CANCELLED, "прервано")
+                        ChatEntry(ChatRole.ASSISTANT, sb.toString(), answerModel, EntryStatus.CANCELLED, "прервано")
                     } else {
-                        ChatEntry(ChatRole.ASSISTANT, sb.toString(), options.model, EntryStatus.FAILED, "${Words.reason(e.code.name)}: ${e.message}")
+                        ChatEntry(ChatRole.ASSISTANT, sb.toString(), answerModel, EntryStatus.FAILED, "${Words.reason(e.code.name)}: ${e.message}")
                     }
                 }
             }
             synchronized(this@ModelsStore) {
                 val latest = chatFlow.value.firstOrNull { it.id == conversationId }
                 val actions = runningFlow.value[conversationId]?.actions.orEmpty()
-                val recorded = if (actions.isEmpty()) entry else entry.copy(text = entry.text + "\n\n" + app.getString(R.string.api_work_actions, actions.joinToString("\n")))
+                val noted = if (handover == null) entry else entry.copy(note = listOfNotNull(handover, entry.note).joinToString(" · "))
+                val recorded = if (actions.isEmpty()) noted else noted.copy(text = noted.text + "\n\n" + app.getString(R.string.api_work_actions, actions.joinToString("\n")))
                 if (latest != null) upsert(latest.plus(recorded))
             }
             runningFlow.update { it - conversationId }
