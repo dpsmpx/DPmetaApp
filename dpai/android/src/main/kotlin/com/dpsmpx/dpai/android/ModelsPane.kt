@@ -75,7 +75,7 @@ import kotlinx.coroutines.withContext
  * Хранилища и исполнительные механизмы остаются прежними.
  */
 @Composable
-fun ModelsPane(controller: Controller, model: DemoModel, onSession: (ExecutorChat) -> Unit) {
+fun ModelsPane(controller: Controller, model: DemoModel, onChatVisible: (Boolean) -> Unit = {}, onSession: (ExecutorChat) -> Unit) {
     val context = LocalContext.current
     val ready by ModelsStore.ready.collectAsState()
     LaunchedEffect(Unit) {
@@ -105,6 +105,10 @@ fun ModelsPane(controller: Controller, model: DemoModel, onSession: (ExecutorCha
     var editing by remember { mutableStateOf<ApiProfile?>(null) }
     var creating by remember { mutableStateOf(false) }
     val conv = chats.firstOrNull { it.id.value == open }
+    androidx.compose.runtime.DisposableEffect(conv?.id) {
+        onChatVisible(conv != null)
+        onDispose { onChatVisible(false) }
+    }
     if (conv != null) {
         // Системный «назад» из разговора — к списку «Моделей» (AI:A-2).
         androidx.activity.compose.BackHandler { open = null }
@@ -537,7 +541,9 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
     EnvironmentApprovalUi(EnvironmentApprovalBroker.chat(c.id.value))
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var input by rememberSaveable(c.id.value) { mutableStateOf("") }
+    val draftKey = Drafts.chat("api:${c.id.value}")
+    var input by rememberSaveable(c.id.value) { mutableStateOf(Drafts.get(draftKey).orEmpty()) }
+    androidx.compose.runtime.SideEffect { Drafts.set(draftKey, input) }
     var note by remember { mutableStateOf<String?>(null) }
     var pickingTarget by remember(c.id.value) { mutableStateOf(false) }
     var choosingExecutor by remember(c.id.value) { mutableStateOf(false) }
@@ -607,20 +613,8 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
         confirmButton = { TextButton(enabled = !transferring, onClick = { choosingExecutor = false }) { Text("Закрыть") } },
     )
     // Файлы к вопросу (D-99): только выбором человека; текст уходит провайдеру вместе с вопросом.
-    var files by remember(c.id.value) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    val attach = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                when (val r = withContext(Dispatchers.IO) { readAttachment(context, uri) }) {
-                    is Outcome.Success -> {
-                        files = files + r.value
-                        note = null
-                    }
-                    is Outcome.Failure -> note = "файл не приложен: ${r.errors.first().message}"
-                }
-            }
-        }
-    }
+    val attachments = rememberChatAttachments(c.id.value)
+    val files = attachments.files
     val list = rememberLazyListState()
     val count = c.entries.size + if (live != null) 1 else 0
 
@@ -663,13 +657,13 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
     )
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack, modifier = Modifier.semantics { contentDescription = "Назад" }) { Text("←") }
-            Column(Modifier.weight(1f)) {
-                Text(c.title.ifBlank { "Новый чат" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(p?.let { "${it.name} · ${it.model}" } ?: "профиль удалён", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
+        com.dpsmpx.dpai.chatui.ChatHeader(
+            title = c.title.ifBlank { "Новый чат" }, subtitle = p?.let { "${it.name} · ${it.model}" } ?: "профиль удалён", onBack = onBack,
+        )
+        // Разрешение видно даже при свёрнутых настройках подключения.
+        if (fullAccess) Text(androidx.compose.ui.res.stringResource(R.string.chat_full_access_on),
+            Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+        com.dpsmpx.dpai.chatui.ChatTools {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TextButton(enabled = live == null, onClick = { pickingTarget = true }) {
                 Text(if (c.project == null) "Подключить проект / target" else "Сменить проект / target")
@@ -701,6 +695,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                 }
             } }) { Text(androidx.compose.ui.res.stringResource(R.string.api_work_open_project)) }
         }
+        }
         OutputFollow(list, count to live?.text?.length, count - 1)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (c.entries.isEmpty() && live == null) item { Text("Напишите вопрос — ответит ${p?.model ?: "модель"}.", style = MaterialTheme.typography.bodySmall) }
@@ -711,68 +706,37 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                 EntryView(ChatEntry(ChatRole.ASSISTANT, r.text.ifEmpty { "…" }, p?.model), streaming = true)
             } }
         }
-        note?.let { DiagnosticText(it, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        if (files.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (f in files) {
-                    FilterChip(selected = true, onClick = { files = files - f }, label = { Text("${f.first} ✕", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+        (note ?: attachments.error)?.let { DiagnosticText(it, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        com.dpsmpx.dpai.chatui.ChatComposer(
+            value = input, onValueChange = { input = it }, canSend = live == null && p != null && !attachments.reading,
+            hasAttachments = files.isNotEmpty(), onStop = if (live != null) ({ ModelsStore.stop(c.id) }) else null,
+            onAttach = if (live == null && !attachments.reading) attachments.pick else null,
+            attachments = {
+                if (attachments.reading) Text(androidx.compose.ui.res.stringResource(R.string.chat_attachment_loading), style = MaterialTheme.typography.labelSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (f in files) FilterChip(selected = true, onClick = { attachments.files = files - f },
+                        label = { Text("${f.first} ✕", maxLines = 1, overflow = TextOverflow.Ellipsis) })
                 }
-            }
-        }
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
-            TextButton(enabled = live == null, onClick = { attach.launch(arrayOf("text/*", "application/json", "application/xml", "application/x-sh", "*/*")) }, modifier = Modifier.semantics { contentDescription = "Приложить файл" }) { Text("📎") }
-            OutlinedTextField(input, { input = it }, Modifier.weight(1f), placeholder = { Text("Вопрос") }, maxLines = 6)
-            if (live != null) {
-                TextButton(onClick = { ModelsStore.stop(c.id) }) { Text("Стоп") }
-            } else {
-                TextButton(enabled = (input.isNotBlank() || files.isNotEmpty()) && p != null, onClick = {
-                    note = ModelsStore.send(c.id, com.dpsmpx.dpai.files.ChatAttachments.message(input, files))
-                    if (note == null) {
-                        input = ""
-                        files = emptyList()
-                    }
-                }) { Text("Отправить") }
-            }
-        }
+            },
+            onSend = {
+                note = ModelsStore.send(c.id, com.dpsmpx.dpai.files.ChatAttachments.message(input, files))
+                if (note == null) { input = ""; attachments.clear() }
+            },
+        )
     }
+
 }
 
 @Composable
 private fun EntryView(e: ChatEntry, streaming: Boolean = false) {
-    val context = LocalContext.current
-    val code = MaterialTheme.colorScheme.surfaceVariant
-    val link = MaterialTheme.colorScheme.primary
-    Column(Modifier.fillMaxWidth()) {
-        Text(
-            if (e.role == ChatRole.USER) "Вы" else (e.model ?: "модель"),
-            style = MaterialTheme.typography.labelMedium,
-            color = if (e.role == ChatRole.USER) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        SelectionContainer {
-            if (e.role == ChatRole.ASSISTANT && !streaming) {
-                // Разбор Markdown — один раз на текст, а не на каждую перекомпозицию (AI:A-25).
-                val tap = rememberLinkTap()
-                val shown = remember(e.text, code, link, tap) { annotated(Markdown.render(e.text), code, link, tap) }
-                Text(shown, style = MaterialTheme.typography.bodyMedium)
-            } else {
-                Text(e.text, style = MaterialTheme.typography.bodyMedium)
-            }
-        }
-        val meta = buildList {
+    com.dpsmpx.dpai.chatui.ChatMessageView(
+        line = com.dpsmpx.dpai.ui.ChatLine(e.text, "", mine = e.role == ChatRole.USER), author = e.model,
+        streaming = streaming, failed = e.status == EntryStatus.FAILED || e.status == EntryStatus.REFUSED,
+        metadata = buildList {
             e.note?.let { add(it) }
             if (e.inputTokens != null || e.outputTokens != null) add("токены: ${e.inputTokens ?: "?"} → ${e.outputTokens ?: "?"}")
-        }
-        if (meta.isNotEmpty()) {
-            Text(
-                meta.joinToString(" · "),
-                style = MaterialTheme.typography.labelSmall,
-                color = if (e.status == EntryStatus.FAILED || e.status == EntryStatus.REFUSED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (e.role == ChatRole.ASSISTANT && !streaming && e.text.isNotEmpty()) {
-            TextButton(onClick = { Clipboard.copy(context, "ответ модели", e.text) }) { Text("Копировать", style = MaterialTheme.typography.labelSmall) }
-        }
-    }
+        },
+    )
 }
 
 /**
@@ -780,7 +744,7 @@ private fun EntryView(e: ChatEntry, streaming: Boolean = false) {
  * текст — UTF-8 до [com.dpsmpx.dpai.files.ChatAttachments.MAX_BYTES];
  * картинка и двоичный файл — отказ с причиной.
  */
-private fun readAttachment(context: android.content.Context, uri: android.net.Uri): Outcome<Pair<String, String>> {
+internal fun readAttachment(context: android.content.Context, uri: android.net.Uri): Outcome<Pair<String, String>> {
     val max = com.dpsmpx.dpai.files.ChatAttachments.MAX_BYTES
     val name = try {
         context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }

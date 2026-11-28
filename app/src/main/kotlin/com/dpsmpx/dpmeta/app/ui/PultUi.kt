@@ -682,9 +682,11 @@ fun PultApp(
     Scaffold(
         snackbarHost = { SnackbarHost(snack) },
         topBar = {
+            if (stack.lastOrNull() !is Nav.Ask) {
             // Вкладки раздела — в верхней панели вместо заголовка (D-113): места под список больше.
             val tabs: (@Composable () -> Unit)? = if (tab == Section.DEV) { { DevTabs(devTab) { devTab = it } } } else null
             Header(tab.title, view, onSync, onCancelSync, onMenu = { scope.launch { drawer.open() } }, tabs = tabs)
+            }
         },
     ) { inner ->
         // Широкий экран (UX-24): содержимое — не шире CONTENT_MAX по центру, вырез сбоку — отступом;
@@ -2402,7 +2404,9 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
         ?: AskActions.DEFAULT_MODEL
     val effort = saved?.effort
     var pickModel by remember { mutableStateOf(false) }
-    var asking by rememberSaveable { mutableStateOf("") }
+    val draftKey = "pult:${Nav.encode(nav)}"
+    var asking by rememberSaveable(draftKey) { mutableStateOf(com.dpsmpx.dpai.ui.ChatDrafts.get(draftKey).orEmpty()) }
+    androidx.compose.runtime.SideEffect { com.dpsmpx.dpai.ui.ChatDrafts.set(draftKey, asking) }
     var clearing by remember { mutableStateOf(false) }
     // Файл — только явным выбором: экран открыт из документа; «Убрать» — вопрос без него.
     var withFile by rememberSaveable(nav) { mutableStateOf(nav.path != null) }
@@ -2423,23 +2427,16 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
         )
     }
     Column(Modifier.fillMaxSize()) {
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            TextButton(onClick = onBack, modifier = Modifier.semantics { contentDescription = "Назад" }) { Text("← Назад") }
-            androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-            if (entries.isNotEmpty()) TextButton(onClick = { clearing = true }) { Text("Новый разговор") }
-        }
+        com.dpsmpx.dpai.chatui.ChatHeader(title = "Спросить Claude", subtitle = profile?.let { "${it.name} · $model" }, onBack = onBack,
+            actions = { if (entries.isNotEmpty()) TextButton(onClick = { clearing = true }) { Text("Новый разговор") } })
         LazyColumn(Modifier.weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item(key = "head") {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Спросить Claude", style = MaterialTheme.typography.titleMedium)
-                    AskSession.problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                    when {
-                        profiles == null || saved == null -> Text("Читаю профили и историю…", style = MaterialTheme.typography.bodySmall)
-                        ready.isEmpty() -> Text(
-                            "Нет API-профиля Anthropic с ключом. Добавить: вкладка «AI» → «Модели» → «Добавить профиль» → Anthropic.",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        else -> {
+                AskSession.problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                when {
+                    profiles == null || saved == null -> Text("Читаю профили и историю…", style = MaterialTheme.typography.bodySmall)
+                    ready.isEmpty() -> Text("Нет API-профиля Anthropic с ключом. Добавить: AI → Модели → Добавить профиль.", style = MaterialTheme.typography.bodySmall)
+                    else -> com.dpsmpx.dpai.chatui.ChatTools {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (ready.size > 1) {
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     for (p in ready) {
@@ -2467,38 +2464,30 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
                                 FilterChip(selected = effort == null, enabled = running == null, onClick = { AskSession.choose(profile?.id, model, null) }, label = { Text("как у модели") })
                                 for (e in AskActions.EFFORTS) FilterChip(selected = effort == e, enabled = running == null, onClick = { AskSession.choose(profile?.id, model, e) }, label = { Text(e) })
                             }
-                            if (!hasSnapshot) Text("Среза состояния ещё нет: сначала «Обновить» в «Ещё» — иначе Claude нечего читать.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
+                if (!hasSnapshot) Text("Среза состояния ещё нет: сначала «Обновить» в «Ещё».", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             items(entries.size, key = { "e:$it:${entries[it].at}" }) { i ->
                 val e = entries[i]
-                if (e.user) {
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(8.dp)) {
-                            androidx.compose.foundation.text.selection.SelectionContainer { Text(e.text) }
-                            e.file?.let { Text("Файл: $it", style = MaterialTheme.typography.labelSmall) }
-                        }
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        if (e.text.isNotEmpty()) androidx.compose.foundation.text.selection.SelectionContainer { Text(e.text) }
-                        e.note?.let { Text(it, color = if (e.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
-                        if (!e.failed || e.inputTokens != null) Text(AskActions.usageLine(e), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
+                com.dpsmpx.dpai.chatui.ChatMessageView(
+                    com.dpsmpx.dpai.ui.ChatLine(e.text, "", mine = e.user), failed = e.failed,
+                    metadata = buildList {
+                        e.file?.let { add("Файл: $it") }
+                        e.note?.let { add(it) }
+                        if (!e.user && (!e.failed || e.inputTokens != null)) add(AskActions.usageLine(e))
+                    },
+                )
             }
             item(key = "running") {
                 running?.let { r ->
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        if (r.text.isNotEmpty()) Text(r.text)
-                        Text(r.step ?: "Claude отвечает…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                    }
+                    r.step?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
+                    com.dpsmpx.dpai.chatui.ChatMessageView(com.dpsmpx.dpai.ui.ChatLine(r.text.ifEmpty { "…" }, ""), author = model, streaming = true)
                 }
             }
         }
+
         if (nav.path != null && withFile) {
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text(
@@ -2514,28 +2503,19 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
                 TextButton(onClick = { withFile = false }) { Text("Убрать") }
             }
         }
-        Row(verticalAlignment = androidx.compose.ui.Alignment.Bottom) {
-            OutlinedTextField(
-                value = asking, onValueChange = { asking = it }, label = { Text("Вопрос") },
-                modifier = Modifier.weight(1f), minLines = 1, maxLines = 6, enabled = running == null,
-            )
-            if (running != null) {
-                TextButton(onClick = { AskSession.stop() }) { Text("Стоп") }
-            } else {
-                val fileReady = !(nav.path != null && withFile) || (fileText != null && fileWhy == null)
-                TextButton(
-                    enabled = asking.isNotBlank() && profile != null && saved != null && fileReady,
-                    onClick = {
-                        val p = profile ?: return@TextButton
-                        val attach = nav.path != null && withFile
-                        loader.askSend(p, model, effort, asking, if (attach) "${nav.project}:${nav.path}" else null, if (attach) fileText else null)
-                        asking = ""
-                        withFile = false
-                    },
-                ) { Text("Спросить") }
-            }
-        }
+        val fileReady = !(nav.path != null && withFile) || (fileText != null && fileWhy == null)
+        com.dpsmpx.dpai.chatui.ChatComposer(
+            value = asking, onValueChange = { asking = it }, canSend = running == null && profile != null && saved != null && fileReady,
+            onStop = if (running != null) ({ AskSession.stop() }) else null,
+            onSend = {
+                val p = profile ?: return@ChatComposer
+                val attach = nav.path != null && withFile
+                loader.askSend(p, model, effort, asking, if (attach) "${nav.project}:${nav.path}" else null, if (attach) fileText else null)
+                asking = ""; withFile = false
+            },
+        )
     }
+
 }
 
 /**

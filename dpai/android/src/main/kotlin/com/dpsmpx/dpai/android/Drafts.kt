@@ -32,7 +32,6 @@ object Drafts {
     private val scheduled = AtomicBoolean()
     private val pending = ConcurrentHashMap.newKeySet<String>()
     private val blocked = ConcurrentHashMap.newKeySet<String>()
-    private val map = ConcurrentHashMap<String, String>()
     private val files = ConcurrentHashMap<String, FileDraft>()
     @Volatile private var store: EditorDraftStore? = null
     private var installed = false
@@ -239,7 +238,7 @@ object Drafts {
         return Outcome.success(Unit)
     }
 
-    fun get(key: String): String? = map[key]
-    fun set(key: String, text: String?) { if (text.isNullOrEmpty()) map.remove(key) else map[key] = text }
+    fun get(key: String): String? = com.dpsmpx.dpai.ui.ChatDrafts.get(key)
+    fun set(key: String, text: String?) = com.dpsmpx.dpai.ui.ChatDrafts.set(key, text)
     fun chat(session: String): String = "chat:$session"
 }

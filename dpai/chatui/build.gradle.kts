@@ -1,0 +1,25 @@
+// Общие компоненты оболочек, D-226: без провайдеров и состояния исполнения.
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins { id("dpai.android-library") }
+
+android {
+    namespace = "com.dpsmpx.dpai.chatui"
+    compileSdk = 37
+    defaultConfig { minSdk = 30 }
+    buildFeatures { compose = true }
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    lint { warningsAsErrors = true; abortOnError = true }
+}
+kotlin {
+    jvmToolchain(21)
+    compilerOptions { jvmTarget.set(JvmTarget.JVM_17); allWarningsAsErrors.set(true) }
+}
+dependencies {
+    api(project(":ui"))
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.material3)
+    // Тот же стек Lifecycle/SavedState, что у обеих оболочек, без второго набора версий.
+    implementation(libs.activity.compose)
+    implementation(libs.androidx.core)
+}

@@ -123,6 +123,7 @@ private const val SEARCH_PAUSE_MS = 350L
 fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incoming(), onIncoming: () -> Unit = {}) {
     var tab by rememberSaveable { mutableIntStateOf(AiTab.SUMMARY.ordinal) }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var apiChatOpen by remember { mutableStateOf(false) }
     // «Настройки AI» — экран поверх вкладок (D-112): вход — значком в заголовке, выход — «←» и «Назад».
     var settings by rememberSaveable { mutableStateOf(false) }
     // Под-экран «Настроек AI» (инструкция, Linux, журнал) — здесь: «Журнал» у сбоя открывает именно журнал.
@@ -417,7 +418,7 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
                 }
             },
             topBar = top@ {
-                if (ideFullscreen || (ideChrome.workspace && tab == AiTab.FILES.ordinal && !settings && selectedId == null)) return@top
+                if (selectedId != null || apiChatOpen || ideFullscreen || (ideChrome.workspace && tab == AiTab.FILES.ordinal && !settings && selectedId == null)) return@top
                 // Узкая строка (D-61): больше места чату; в окне сессии — кружок состояния и имя (нажатие — переименовать).
                 androidx.compose.material3.Surface(tonalElevation = 3.dp) {
                     Row(
@@ -425,23 +426,7 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
                         Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).heightIn(min = 48.dp).padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (selectedId != null) {
-                            TextButton(onClick = { selectedId = null }, modifier = Modifier.semantics { contentDescription = "Назад" }) { Text("←") }
-                            sessionScreen?.let { sc -> StatusDot(sc.status) }
-                            Text(
-                                sessionScreen?.let { sc -> SessionNames.name(context, sc.task) ?: sc.title } ?: "Сессия",
-                                Modifier.weight(1f).padding(start = 8.dp).clickable(enabled = sessionScreen?.task != null) { renaming = true },
-                                style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                            sessionScreen?.task?.let { t ->
-                                TextButton(onClick = { switchingSessionExecutor = true }) { Text("Сменить ИИ") }
-                                TextButton(
-                                    onClick = { if (wide) taskPanel = !taskPanel else taskSheet = t },
-                                    modifier = Modifier.semantics { contentDescription = if (twoPane) "Скрыть лист задачи" else "Лист задачи" },
-                                ) { Text("⚙", style = MaterialTheme.typography.titleMedium) }
-                            }
-                            TextButton(onClick = { sessionEvents = !sessionEvents }) { Text(if (sessionEvents) "Чат" else "События") }
-                        } else if (settings) {
+                        if (settings) {
                             TextButton(onClick = { if (settingsSub != null) settingsSub = null else settings = false }, modifier = Modifier.semantics { contentDescription = "Назад" }) { Text("←") }
                             Text(AI_SETTINGS_TITLE, Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         } else {
@@ -559,7 +544,7 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
                                 screen == SETTINGS_SCREEN -> AiSettingsPane(controller, model, settingsSub, onTargets = { openTab(AiTab.TARGETS) }) { settingsSub = it }
                                 screen == AiTab.TARGETS.ordinal -> TargetsPane(controller, model)
                                 screen == AiTab.REQUESTS.ordinal -> RequestsPane(model, s)
-                                screen == AiTab.MODELS.ordinal -> ModelsPane(controller, model) { chat ->
+                                screen == AiTab.MODELS.ordinal -> ModelsPane(controller, model, onChatVisible = { apiChatOpen = it }) { chat ->
                                     scope.launch {
                                         val result = if (chat.project != null && controller.project()?.project != chat.project)
                                             withContext(Dispatchers.IO) { model.selectProject(chat.project) }
@@ -576,7 +561,10 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
                                     val t = s.session?.task
                                     if (wide && taskPanel && t != null) {
                                         Row(Modifier.fillMaxSize()) {
-                                            Box(Modifier.weight(3f).fillMaxHeight()) { SessionPane(s.session, model, sessionEvents, s.requests) }
+                                            Box(Modifier.weight(3f).fillMaxHeight()) { SessionPane(s.session, model, sessionEvents, s.requests,
+                                                onBack = { selectedId = null }, onRename = { renaming = true },
+                                                onExecutor = { switchingSessionExecutor = true }, onTask = { if (wide) taskPanel = !taskPanel else taskSheet = t },
+                                                onEvents = { sessionEvents = !sessionEvents }) }
                                             androidx.compose.material3.VerticalDivider()
                                             // Своё состояние у листа каждой задачи: другая сессия из уведомления — не со строкой итога прежней.
                                             androidx.compose.runtime.key(t) {
@@ -584,7 +572,10 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
                                             }
                                         }
                                     } else {
-                                        SessionPane(s.session, model, sessionEvents, s.requests)
+                                        SessionPane(s.session, model, sessionEvents, s.requests,
+                                                onBack = { selectedId = null }, onRename = { renaming = true },
+                                                onExecutor = { switchingSessionExecutor = true }, onTask = { if (wide) taskPanel = !taskPanel else taskSheet = t },
+                                                onEvents = { sessionEvents = !sessionEvents })
                                     }
                                 }
                                 screen == AiTab.SUMMARY.ordinal -> Column(Modifier.fillMaxSize()) {
@@ -714,9 +705,13 @@ private fun Counters(counters: List<com.dpsmpx.dpai.ui.Counter>) {
 }
 
 @Composable
-private fun SessionPane(screen: SessionScreen?, model: DemoModel, events: Boolean, requests: List<RequestCard> = emptyList()) {
+private fun SessionPane(screen: SessionScreen?, model: DemoModel, events: Boolean, requests: List<RequestCard> = emptyList(),
+                        onBack: () -> Unit, onRename: () -> Unit, onExecutor: () -> Unit, onTask: () -> Unit, onEvents: () -> Unit) {
     if (screen == null) {
-        Box(Modifier.fillMaxSize()) { CircularProgressIndicator(Modifier.align(Alignment.Center)) }
+        Column(Modifier.fillMaxSize()) {
+            com.dpsmpx.dpai.chatui.ChatHeader("Чат", onBack = onBack)
+            Box(Modifier.weight(1f).fillMaxWidth()) { CircularProgressIndicator(Modifier.align(Alignment.Center)) }
+        }
         return
     }
     // Чат сессии (D-59): все сообщения задачи в одной ленте, ввод внизу, управление ходом; имя и состояние — в заголовке (D-61).
@@ -726,6 +721,22 @@ private fun SessionPane(screen: SessionScreen?, model: DemoModel, events: Boolea
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
     val inputMax = maxHeight - 56.dp
     Column(Modifier.fillMaxSize()) {
+        com.dpsmpx.dpai.chatui.ChatHeader(
+            title = SessionNames.name(androidx.compose.ui.platform.LocalContext.current, screen.task) ?: screen.title ?: "Чат",
+            subtitle = screen.executor.title, onBack = onBack, onTitle = onRename.takeIf { screen.task != null },
+            status = { StatusDot(screen.status) },
+        )
+        com.dpsmpx.dpai.chatui.ChatTools {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (screen.task != null) {
+                    TextButton(onClick = onExecutor) { Text("Исполнитель / контекст") }
+                    TextButton(onClick = onTask) { Text("Лист задачи") }
+                }
+                TextButton(onClick = onEvents) { Text(if (events) "Чат" else "События") }
+            }
+            SessionExtras(screen, model)
+        }
+
         // Ждущий запрос задачи — закреплён над лентой (AI:A-7): все варианты сразу, без поиска вкладки «Запросы».
         val waiting = requests.filter { it.task != null && it.task == screen.task }
         if (waiting.isNotEmpty()) {
@@ -740,7 +751,6 @@ private fun SessionPane(screen: SessionScreen?, model: DemoModel, events: Boolea
                 // Сессия ревью (D-73) — с ролью: она только читает, её не продолжают запросом.
                 screen.line?.let { l -> Text(listOfNotNull(l.review, l.state, l.next).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 screen.usage?.let { Text("Расход: $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                SessionExtras(screen, model)
             }
             if (events) {
                 // Ключи по содержимому (AI:A-25): обрезка начала ленты не перерисовывает её целиком.
@@ -755,7 +765,7 @@ private fun SessionPane(screen: SessionScreen?, model: DemoModel, events: Boolea
             } else {
                 if (screen.chat.isEmpty()) item { Text("Сообщений пока нет: лента пишется с этой версии приложения.", style = MaterialTheme.typography.bodySmall) }
                 val keys = contentKeys(screen.chat) { "${it.time}|${it.mine}|${it.event}|${it.thinking}|${it.text.hashCode()}" }
-                items(screen.chat.size, key = { "c:${keys[it]}" }) { i -> ChatBubble(screen.chat[i]) }
+                items(screen.chat.size, key = { "c:${keys[it]}" }) { i -> com.dpsmpx.dpai.chatui.ChatMessageView(screen.chat[i], author = screen.executor.title.takeIf { screen.chat[i].here }) }
             }
             // Ход идёт (D-59): одной строкой — медленно крутящийся кружок и «работает N мин»; без инструментов и команд.
             if (screen.live != null || screen.workingFor != null) {
@@ -877,70 +887,6 @@ private fun RenameSessionDialog(current: String, onDone: (String?) -> Unit) {
     )
 }
 
-/** Пузырь ленты (D-59): запрос человека — справа, текст модели — слева, рассуждение — свёрнуто, событие — по центру. */
-@Composable
-private fun ChatBubble(line: com.dpsmpx.dpai.ui.ChatLine) {
-    val faded = if (line.here) 1f else 0.6f
-    when {
-        line.event -> Text(
-            "${line.time} · ${line.text}",
-            Modifier.fillMaxWidth().padding(vertical = 2.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = faded),
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
-        line.thinking -> {
-            var open by remember(line) { mutableStateOf(false) }
-            Column(Modifier.fillMaxWidth().clickable { open = !open }.padding(start = 4.dp, end = 48.dp)) {
-                Text("Рассуждение · ${line.time}" + if (open) "" else " ▸", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = faded))
-                Text(
-                    line.text,
-                    style = MaterialTheme.typography.bodySmall.copy(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = faded),
-                    maxLines = if (open) Int.MAX_VALUE else 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        else -> Row(Modifier.fillMaxWidth(), horizontalArrangement = if (line.mine) Arrangement.End else Arrangement.Start) {
-            Card(
-                Modifier.padding(start = if (line.mine) 48.dp else 0.dp, end = if (line.mine) 0.dp else 24.dp),
-                colors = androidx.compose.material3.CardDefaults.cardColors(
-                    containerColor = (if (line.mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant).copy(alpha = faded),
-                ),
-            ) {
-                Column(Modifier.padding(10.dp)) {
-                    // Ответ модели — с оформлением Markdown (заголовки, код, списки), как было в листе задачи (D-62).
-                    val code = MaterialTheme.colorScheme.surface
-                    val link = MaterialTheme.colorScheme.primary
-                    val rendered = remember(line.text) { if (line.mine) null else com.dpsmpx.dpai.ui.Markdown.render(line.text) }
-                    // Ссылки ответа — касанием по D-75 (AI:A-20): первое копирует, второе открывает https.
-                    val tap = rememberLinkTap()
-                    val shown = remember(rendered, code, link, tap) { rendered?.let { annotated(it, code, link, tap) } }
-                    // Чат сессии несёт вывод инструментов и коды: копирование выделением — «чувствительное» (D-86).
-                    Clipboard.Sensitive {
-                        androidx.compose.foundation.text.selection.SelectionContainer {
-                            if (shown != null) Text(shown, style = MaterialTheme.typography.bodyMedium) else Text(line.text, style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(line.time, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                        // Ответ целиком — одной кнопкой, как в «Моделях» (AI:A-20).
-                        if (!line.mine && line.text.isNotEmpty()) {
-                            val context = androidx.compose.ui.platform.LocalContext.current
-                            val undo = LocalUndo.current
-                            androidx.compose.material3.TextButton(onClick = {
-                                Clipboard.copy(context, "ответ", line.text, sensitive = true)
-                                if (!Clipboard.systemConfirms) undo?.say("Скопировано")
-                            }) { Text("Копировать", style = MaterialTheme.typography.labelSmall) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 /**
  * Ввод внизу чата (D-59, D-60): сообщение в сессию — сразу, если ход не
  * идёт; во время хода — в очередь задачи: ход, рассуждения и фоновые
@@ -955,6 +901,7 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
     // Черновик — по сессии и вне окна: смена вкладки или сессии его не теряет (AI:A-13).
     var text by remember(screen.session) { mutableStateOf(Drafts.get(Drafts.chat(screen.session.value)).orEmpty()) }
     androidx.compose.runtime.SideEffect { Drafts.set(Drafts.chat(screen.session.value), text) }
+    val attachments = rememberChatAttachments(screen.session.value)
     var modelName by remember(screen.session) { mutableStateOf("") }
     var effort by remember(screen.session) { mutableStateOf("") }
     var params by remember(screen.session) { mutableStateOf(false) }
@@ -974,9 +921,26 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
             busy = false
         }
     }
-    val typing = text.isNotEmpty()
     // «■» — с подтверждением и с тем, как продолжить (аудит удобства, A-13): одно касание ставило задачу на паузу.
     var confirmStop by remember(screen.session) { mutableStateOf(false) }
+    if (params) {
+        AlertDialog(
+            onDismissRequest = { params = false },
+            title = { Text("Модель и усилие") },
+            text = {
+                FlowRow(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    // Параметры — текущего исполнителя; длинный список не вытесняет ввод и остановку.
+                    for (m in listOf("") + com.dpsmpx.dpai.ui.ExecutorOptions.models(screen.executor)) {
+                        androidx.compose.material3.FilterChip(selected = modelName == m, onClick = { modelName = m }, label = { Text(m.ifEmpty { "модель задачи" }) })
+                    }
+                    for (e in com.dpsmpx.dpai.ui.ExecutorOptions.efforts(screen.executor).let { if (it.isEmpty()) it else listOf("") + it }) {
+                        androidx.compose.material3.FilterChip(selected = effort == e, onClick = { effort = e }, label = { Text(e.ifEmpty { "усилие задачи" }) })
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { params = false }) { Text("Готово") } },
+        )
+    }
     if (confirmStop) {
         AlertDialog(
             onDismissRequest = { confirmStop = false },
@@ -991,52 +955,38 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
             dismissButton = { TextButton(onClick = { confirmStop = false }) { Text("Отмена") } },
         )
     }
-    Column(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        status?.let { DiagnosticText(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
-        // Пусто — одна строка на всю ширину и рядом «стоп» (или «свежая сессия»); начали писать — поле растёт
-        // до высоты окна, под ним «Отправить» и «Модель и усилие» (D-61). Ход сообщением не прерывается (D-60).
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            OutlinedTextField(
-                text, { text = it }, Modifier.weight(1f).heightIn(max = maxHeight),
-                placeholder = { Text(if (canSend) "Сообщение ${screen.executor.title}" else (screen.noSend ?: "сюда не пишут").replaceFirstChar { it.uppercase() }) },
-                enabled = canSend, singleLine = !typing, maxLines = if (typing) Int.MAX_VALUE else 1,
-                textStyle = MaterialTheme.typography.bodyMedium,
-            )
-            if (!typing) {
-                when {
-                    running -> androidx.compose.material3.FilledTonalIconButton(enabled = !busy, onClick = { confirmStop = true }, modifier = Modifier.semantics { contentDescription = "Остановить ход" }) { Text("■") }
-                    fresh -> androidx.compose.material3.FilledTonalIconButton(enabled = !busy, onClick = {
-                        send({ k -> com.dpsmpx.dpai.orchestrator.commands.Command.SendToSession(screen.session, null, modelName.ifEmpty { null }, effort.ifEmpty { null }, fresh = true, key = k) })
-                    }, modifier = Modifier.semantics { contentDescription = "Свежая сессия" }) { Text("↻") }
-                }
-            }
-        }
-        if (typing) {
-            if (params) {
+    Column {
+        (status ?: attachments.error)?.let { DiagnosticText(it, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
+        com.dpsmpx.dpai.chatui.ChatComposer(
+            value = text, onValueChange = { text = it }, canEdit = canSend && !busy, canSend = canSend && !busy && !attachments.reading,
+            queued = running, maxHeight = maxHeight, hasAttachments = attachments.files.isNotEmpty(),
+            onAttach = attachments.pick.takeIf { canSend && !busy && !attachments.reading },
+            attachments = {
+                if (attachments.reading) Text(androidx.compose.ui.res.stringResource(R.string.chat_attachment_loading), style = MaterialTheme.typography.labelSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    // Варианты — исполнителя сессии: лестница Claude у Codex и Gemini не подействует (AI:A-10).
-                    for (m in listOf("") + com.dpsmpx.dpai.ui.ExecutorOptions.models(screen.executor)) {
-                        androidx.compose.material3.FilterChip(selected = modelName == m, onClick = { modelName = m }, label = { Text(m.ifEmpty { "модель задачи" }) })
-                    }
-                    for (e in com.dpsmpx.dpai.ui.ExecutorOptions.efforts(screen.executor).let { if (it.isEmpty()) it else listOf("") + it }) {
-                        androidx.compose.material3.FilterChip(selected = effort == e, onClick = { effort = e }, label = { Text(e.ifEmpty { "усилие задачи" }) })
-                    }
+                    for (f in attachments.files) androidx.compose.material3.FilterChip(selected = true,
+                        onClick = { attachments.files = attachments.files - f }, label = { Text("${f.first} ✕") })
                 }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(enabled = canSend && !busy && text.isNotBlank(), onClick = {
-                    val t = text
-                    send({ k -> com.dpsmpx.dpai.orchestrator.commands.Command.SendToSession(screen.session, t, modelName.ifEmpty { null }, effort.ifEmpty { null }, key = k) }) { text = "" }
-                }) { Text("Отправить") }
-                val tunable = com.dpsmpx.dpai.ui.ExecutorOptions.models(screen.executor).isNotEmpty() || com.dpsmpx.dpai.ui.ExecutorOptions.efforts(screen.executor).isNotEmpty()
-                if (tunable) TextButton(onClick = { params = !params }) { Text(if (params) "Скрыть параметры" else "Модель и усилие") }
-                if (fresh) TextButton(enabled = !busy, onClick = {
-                    val t = text
-                    send({ k -> com.dpsmpx.dpai.orchestrator.commands.Command.SendToSession(screen.session, t, modelName.ifEmpty { null }, effort.ifEmpty { null }, fresh = true, key = k) }) { text = "" }
-                }) { Text("Свежая") }
-            }
-        }
+            },
+            placeholder = if (canSend) null else screen.noSend,
+            onStop = if (running && !busy) ({ confirmStop = true }) else null,
+            onSend = {
+                val t = attachments.message(text)
+                send({ k -> com.dpsmpx.dpai.orchestrator.commands.Command.SendToSession(screen.session, t, modelName.ifEmpty { null }, effort.ifEmpty { null }, key = k) }) { text = ""; attachments.clear() }
+            },
+            actions = {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val tunable = com.dpsmpx.dpai.ui.ExecutorOptions.models(screen.executor).isNotEmpty() || com.dpsmpx.dpai.ui.ExecutorOptions.efforts(screen.executor).isNotEmpty()
+                    if (tunable) TextButton(onClick = { params = true }) { Text("Модель и усилие") }
+                    if (fresh) TextButton(enabled = !busy && !attachments.reading, onClick = {
+                        val t = attachments.message(text).takeIf { it.isNotBlank() }
+                        send({ k -> com.dpsmpx.dpai.orchestrator.commands.Command.SendToSession(screen.session, t, modelName.ifEmpty { null }, effort.ifEmpty { null }, fresh = true, key = k) }) { text = ""; attachments.clear() }
+                    }) { Text("Свежая сессия") }
+                }
+            },
+        )
     }
+
 }
 
 @Composable

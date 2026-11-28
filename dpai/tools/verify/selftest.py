@@ -109,6 +109,13 @@ CASES = [
      {**BASE, "a.md": "Документ `docs/SECURITY_MODEL.md`, угроза T1 (SECURITY_MODEL).\n",
       "m/src/test/kotlin/FooTest.kt": "class FooTest { fun ok() {} }\n"}, []),
     ("check_modules.py",
+     {"docs/ARCHITECTURE.md": "<!-- check_modules: begin -->\n| `ui` | модель | — | 1 |\n| `chatui` | оболочка | `ui` | 1 |\n<!-- check_modules: end -->\n",
+      "settings.gradle.kts": 'include(":ui", ":chatui")\n', "ui/build.gradle.kts": "plugins {}\n", "chatui/build.gradle.kts": "plugins {}\n",
+      "ui/src/main/kotlin/A.kt": "package com.dpsmpx.dpai.ui\nimport androidx.compose.runtime.Composable\n"},
+     {"docs/ARCHITECTURE.md": "<!-- check_modules: begin -->\n| `ui` | модель | — | 1 |\n| `chatui` | оболочка | `ui` | 1 |\n<!-- check_modules: end -->\n",
+      "settings.gradle.kts": 'include(":ui", ":chatui")\n', "ui/build.gradle.kts": "plugins {}\n", "chatui/build.gradle.kts": "plugins {}\n",
+      "chatui/src/main/kotlin/A.kt": "package com.dpsmpx.dpai.chatui\nimport androidx.compose.runtime.Composable\n"}, []),
+    ("check_modules.py",
      {"docs/ARCHITECTURE.md": ARCH, "settings.gradle.kts": SETTINGS,
       "core/build.gradle.kts": 'dependencies {\n    api(project(":app"))\n}\n',
       "app/build.gradle.kts": 'dependencies {\n    api(project(":core"))\n}\n'},
@@ -230,7 +237,7 @@ CASES = [
 # check_android_api.py --jars: сверяется jar текущей версии; прежний jar в
 # build/libs (осталась сборка до смены версии) — не замена текущему.
 ANDROID_ARCH = ("<!-- check_modules: begin -->\n| Модуль | Отвечает за | Может зависеть от | Этап |\n|---|---|---|---|\n"
-                "| `core` | ядро | — | 1 |\n| `android` | оболочка | `core` | 11 |\n<!-- check_modules: end -->\n")
+                "| `core` | ядро | — | 1 |\n| `chatui` | оболочка | `core` | 11 |\n| `android` | оболочка | `chatui` | 11 |\n<!-- check_modules: end -->\n")
 CASES += [("check_android_api.py",
            {"docs/ARCHITECTURE.md": ANDROID_ARCH, "gradle.properties": "version=0.2.0\n",
             "core/build/libs/core-0.1.0.jar": "старый\n"},

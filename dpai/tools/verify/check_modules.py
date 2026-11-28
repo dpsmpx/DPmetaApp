@@ -24,7 +24,7 @@ import re
 
 from common import ARCHITECTURE, Findings, files, main, module_of, read, root
 
-ALLOWED_ABSENT = {"android"}  # docs/ARCHITECTURE.md, §2: подключается при Android SDK
+ALLOWED_ABSENT = {"android", "chatui"}  # docs/ARCHITECTURE.md, §2: подключается при Android SDK
 TEST_ONLY = {"testkit"}
 TABLE = re.compile(r"<!-- check_modules: begin -->(.*?)<!-- check_modules: end -->", re.S)
 INCLUDE_ARG = re.compile(r'"(:[\w:-]+)"')
@@ -32,6 +32,7 @@ PROJECT_DEP = re.compile(r'^\s*(\w+)\(\s*project\(\s*"(:[\w:-]+)"\s*\)\s*\)', re
 LIB_DEP = re.compile(r'^\s*(\w+)\(\s*(?:platform\()?\s*libs\.([\w.]+)', re.M)
 # Модуль → причина, по которой ему можно стороннюю библиотеку во время выполнения (D-17).
 RUNTIME_DEPS_ALLOWED = {
+    "chatui": "общие компоненты оболочек Android: Compose и AndroidX (D-226)",
     "android": "оболочка Android: Compose и AndroidX (D-34)",
     "jsch": "SSH-клиент на JVM для Android (D-35)",
 }
@@ -109,9 +110,9 @@ def check():
             continue
         mod = module_of(rel)
         text = read(rel)
-        if mod != "android":
+        if mod not in {"android", "chatui"}:
             for imp in ANDROID_IMPORT.findall(text):
-                f.add(rel, f"{imp} — Android только в модуле android (D-02)")
+                f.add(rel, f"{imp} — Android только в оболочках android/chatui (D-02, D-226)")
         if "/src/" in rel and mod in table:
             pm = PACKAGE.search(text)
             want = package_for(mod)

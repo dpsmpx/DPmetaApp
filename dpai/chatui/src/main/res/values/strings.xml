@@ -1,0 +1,15 @@
+<resources>
+    <string name="chat_back">Назад</string>
+    <string name="chat_model">Модель</string>
+    <string name="chat_you">Вы</string>
+    <string name="chat_copy">Копировать</string>
+    <string name="chat_copied">Скопировано</string>
+    <string name="chat_thinking">Рассуждение</string>
+    <string name="chat_send">Отправить</string>
+    <string name="chat_queue">В очередь</string>
+    <string name="chat_stop">Остановить</string>
+    <string name="chat_message">Сообщение</string>
+    <string name="chat_attach">Приложить файл</string>
+    <string name="chat_no_browser">Нет приложения для ссылки — адрес скопирован</string>
+    <string name="chat_controls">Действия чата</string>
+</resources>

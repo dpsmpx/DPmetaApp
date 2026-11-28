@@ -83,4 +83,4 @@ val androidSdk = run {
     listOf(local, System.getenv("ANDROID_HOME"), System.getenv("ANDROID_SDK_ROOT")).firstOrNull { !it.isNullOrBlank() }?.takeIf { file(it).isDirectory }
 }
 // Оболочка — библиотека; единый APK собирает DPmetaApp::shell (D-201).
-if (androidSdk != null) include(":android")
+if (androidSdk != null) include(":android", ":chatui")

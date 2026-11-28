@@ -70,7 +70,8 @@ def closure():
         if x not in seen:
             seen.add(x)
             todo.extend(table.get(x, ()))
-    return sorted(seen)
+    # chatui — оболочка Android/AAR, а не JVM-ядро; её зависимости всё равно обходятся (D-226).
+    return sorted(seen - {"chatui"})
 
 
 def project_version():

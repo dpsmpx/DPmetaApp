@@ -38,7 +38,7 @@ case = sys.argv[sys.argv.index("--tests") + 1].rsplit(".", 1)[-1]
 with Path("calls").open("a") as trace:
     trace.write(case + "\\n")
 out = Path(os.environ["GITHUB_WORKSPACE"]) / "build/interface-screenshots"
-count = 8 if case == "AppearanceTest" else int(os.environ.get("SCREEN_COUNT", "8"))
+count = 8 if case == "AppearanceTest" else int(os.environ.get("SCREEN_COUNT", "11"))
 for n in range(count):
     (out / f"{case}-{n}.png").write_bytes(b"synthetic image")
 reports = Path("shell/build/test-results/testDebugUnitTest")
@@ -77,11 +77,11 @@ sys.exit(int(os.environ.get(case + "_EXIT", "0")))
                 self.assertEqual(len(calls.splitlines()), 2)
 
     def test_missing_frame_fails_with_successful_test_processes(self):
-        result, outputs, _ = self.run_step(SCREEN_COUNT=7)
+        result, outputs, _ = self.run_step(SCREEN_COUNT=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("image_ready=true\n", outputs)
 
-    def test_missing_report_fails_with_sixteen_frames(self):
+    def test_missing_report_fails_with_nineteen_frames(self):
         result, outputs, _ = self.run_step(MISSING_REPORT="ScreenshotsTest")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("image_ready=true\n", outputs)

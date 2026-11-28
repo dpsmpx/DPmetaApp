@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -111,6 +112,30 @@ class ScreenshotsTest {
         }
     }
 
+    private var selectionCopied = false
+
+    /** Состояния общего интерфейса: обычный вопрос, очередь CLI и поток ответа. */
+    private fun chat(name: String, queued: Boolean = false, streaming: Boolean = false): Shot = Shot(name) {
+        com.dpsmpx.dpai.android.DpaiTheme {
+            if (name == "chat-api") com.dpsmpx.dpai.chatui.Clipboard.Sensitive {
+                val clipboard = androidx.compose.ui.platform.LocalClipboard.current
+                androidx.compose.runtime.LaunchedEffect(Unit) {
+                    clipboard.setClipEntry(androidx.compose.ui.platform.ClipEntry(android.content.ClipData.newPlainText("selection", "sample")))
+                    selectionCopied = true
+                }
+            }
+            androidx.compose.material3.Surface {
+                androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize()) {
+                    com.dpsmpx.dpai.chatui.ChatHeader(name, subtitle = "Sample project", onBack = {})
+                    com.dpsmpx.dpai.chatui.ChatMessageView(com.dpsmpx.dpai.ui.ChatLine("Проверь проект", "", mine = true))
+                    com.dpsmpx.dpai.chatui.ChatMessageView(com.dpsmpx.dpai.ui.ChatLine("## Проверка\n```kotlin\nval result = 42\n```\nГотово", ""), streaming = streaming)
+                    com.dpsmpx.dpai.chatui.ChatComposer(if (queued) (1..30).joinToString("\n") { "Строка $it длинного черновика" } else "Следующий вопрос", {}, {}, canSend = !streaming,
+                        queued = queued, onStop = if (queued || streaming) ({}) else null)
+                }
+            }
+        }
+    }
+
     /**
      * Все экраны — одним тестом в одном окне: диспетчер Compose запоминает Choreographer
      * первого теста песочницы Robolectric, и в следующих тестах эффекты (переход пульта,
@@ -128,6 +153,9 @@ class ScreenshotsTest {
             ai(com.dpsmpx.dpai.ui.AiTab.TASKS, "ai-tasks"),
             workspace(false),
             workspace(true),
+            chat("chat-api"),
+            chat("chat-cli", queued = true),
+            chat("chat-pult", streaming = true),
             // Редактор с открытым файлом и IME проверяется отдельно на телефоне (docs/SCREENSHOTS.md).
         )
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
@@ -149,6 +177,12 @@ class ScreenshotsTest {
             val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
             kotlin.test.assertTrue(hashes.add(hash), "${shot.name}: вместо нового экрана повторён прежний кадр")
         }
+        // Выделение текста использует другой путь Compose, но должно защищать превью буфера так же, как кнопка.
+        kotlin.test.assertTrue(selectionCopied, "путь копирования выделения должен действительно выполниться")
+        val clipboard = activity.getSystemService(android.content.ClipboardManager::class.java)
+        kotlin.test.assertTrue(clipboard.primaryClipDescription?.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true)
+        com.dpsmpx.dpai.chatui.Clipboard.copy(activity, "copy", "sample", sensitive = true)
+        kotlin.test.assertTrue(clipboard.primaryClipDescription?.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true)
     }
 
     /**

@@ -1,0 +1,15 @@
+<resources>
+    <string name="chat_back">Back</string>
+    <string name="chat_model">Model</string>
+    <string name="chat_you">You</string>
+    <string name="chat_copy">Copy</string>
+    <string name="chat_copied">Copied</string>
+    <string name="chat_thinking">Reasoning</string>
+    <string name="chat_send">Send</string>
+    <string name="chat_queue">Queue</string>
+    <string name="chat_stop">Stop</string>
+    <string name="chat_message">Message</string>
+    <string name="chat_attach">Attach file</string>
+    <string name="chat_no_browser">No app can open the link; address copied</string>
+    <string name="chat_controls">Chat actions</string>
+</resources>

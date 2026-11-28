@@ -68,7 +68,7 @@ includeBuild("dpai") {
             substitute(module("com.dpsmpx.dpai:$m")).using(project(":$m"))
         }
         // Оболочка «AI» — библиотека (DP_AI_Orcestrator:D-103): её берёт приложение корня :shell (D-53).
-        if (androidSdk != null) substitute(module("com.dpsmpx.dpai:android")).using(project(":android"))
+        if (androidSdk != null) for (m in listOf("android", "chatui")) substitute(module("com.dpsmpx.dpai:$m")).using(project(":$m"))
     }
 }
 
