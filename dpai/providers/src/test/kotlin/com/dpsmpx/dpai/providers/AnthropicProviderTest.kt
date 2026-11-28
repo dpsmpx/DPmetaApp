@@ -71,6 +71,27 @@ class AnthropicProviderTest {
     }
 
     @Test
+    fun chosenChatModelAndEffortReachTheWire() {
+        val account = profile(ProviderKind.ANTHROPIC, model = request.model)
+        val choice = ApiChatOptions.select(account, "claude-sonnet-test", "high").valueOrNull()!!
+        val t = FakeTransport { FakeReply(200, okStream) }
+        Providers.of(account, key, t).chat(request.copy(model = choice.model, effort = choice.effort), Cancel()) {}
+        assertTrue("\"model\":\"claude-sonnet-test\"" in t.bodyOf())
+        assertTrue("\"output_config\":{\"effort\":\"high\"}" in t.bodyOf())
+        assertEquals(request.model, account.model)
+    }
+
+    @Test
+    fun incompatibleOrMalformedChatOptionsAreRefused() {
+        val anthropic = profile(ProviderKind.ANTHROPIC, model = request.model)
+        val gemini = profile(ProviderKind.GEMINI, model = "gemini-test")
+        assertIs<Outcome.Failure>(ApiChatOptions.select(gemini, null, "high"))
+        assertIs<Outcome.Failure>(ApiChatOptions.select(anthropic, "invalid model", null))
+        assertIs<Outcome.Failure>(ApiChatOptions.select(anthropic, null, "unknown"))
+        assertEquals(gemini.model, ApiChatOptions.select(gemini, null, null).valueOrNull()?.model)
+    }
+
+    @Test
     fun refusalAndLength() {
         for ((reason, kind) in listOf("refusal" to StopKind.REFUSAL, "max_tokens" to StopKind.LENGTH, "pause_turn" to StopKind.OTHER)) {
             val s = okStream.replace("\"end_turn\"", "\"$reason\"")

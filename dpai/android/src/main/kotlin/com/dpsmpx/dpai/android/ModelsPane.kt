@@ -256,7 +256,7 @@ private fun providerName(p: ApiProfile): String = when (p.kind) {
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun ProfileDialog(existing: ApiProfile?, onDone: () -> Unit) {
+private fun ProfileDialog(existing: ApiProfile?, onCreatedForChat: ((ApiProfile) -> Unit)? = null, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     var kind by remember { mutableStateOf(existing?.kind ?: ProviderKind.ANTHROPIC) }
     var name by remember { mutableStateOf(existing?.name ?: "") }
@@ -273,6 +273,8 @@ private fun ProfileDialog(existing: ApiProfile?, onDone: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     val id = remember { existing?.id ?: ModelsStore.newProfileId() }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val fieldsChanged = androidx.compose.ui.res.stringResource(R.string.chat_profile_fields_changed)
+    val pickVerifiedModel = androidx.compose.ui.res.stringResource(R.string.chat_pick_verified_model)
     // Цвет — отметкой, не полем профиля (`DPmetaApp:D-83`): пишется вместе с сохранением.
     var color by remember { mutableStateOf(ProfileMarks.colors.value[id.value]) }
     var asking by remember { mutableStateOf(false) }
@@ -298,7 +300,7 @@ private fun ProfileDialog(existing: ApiProfile?, onDone: () -> Unit) {
     }
 
     AlertDialog(
-        onDismissRequest = onDone,
+        onDismissRequest = { if (!busy) onDone() },
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         title = { Text(if (existing == null) "Новый профиль" else "Профиль") },
         text = {
@@ -383,7 +385,7 @@ private fun ProfileDialog(existing: ApiProfile?, onDone: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                 )
                 // Admin-ключ организации Console — только для отчётов расхода и лимитов (`DPmetaApp:D-44`): необязателен.
-                if (kind == ProviderKind.ANTHROPIC) {
+                if (kind == ProviderKind.ANTHROPIC && onCreatedForChat == null) {
                     val stored = existing != null && ModelsStore.hasAdminKey(id)
                     OutlinedTextField(
                         admin, { admin = it; adminRemove = false },
@@ -424,9 +426,31 @@ private fun ProfileDialog(existing: ApiProfile?, onDone: () -> Unit) {
                 when (val f = form()) {
                     is Outcome.Failure -> status = f.errors.first().message
                     is Outcome.Success -> {
-                        val typed = key.trim().takeIf { it.isNotEmpty() }?.let(::Secret)
+                        val typedKey = key.trim()
+                        val typed = typedKey.takeIf { it.isNotEmpty() }?.let(::Secret)
                         busy = true
                         scope.launch {
+                            if (onCreatedForChat != null) {
+                                val checked = withContext(Dispatchers.IO) { ModelsStore.provider(f.value, typed).models() }
+                                if (form().valueOrNull() != f.value || typedKey != key.trim()) {
+                                    busy = false
+                                    status = fieldsChanged
+                                    return@launch
+                                }
+                                when (checked) {
+                                    is Outcome.Failure -> {
+                                        status = checked.diagnostics.first().message
+                                        busy = false
+                                        return@launch
+                                    }
+                                    is Outcome.Success -> if (checked.value.none { it.id == f.value.model }) {
+                                        models = checked.value
+                                        status = pickVerifiedModel
+                                        busy = false
+                                        return@launch
+                                    }
+                                }
+                            }
                             val typedAdmin = admin.trim().takeIf { it.isNotEmpty() && kind == ProviderKind.ANTHROPIC }?.let(::Secret)
                             val err = withContext(Dispatchers.IO) {
                                 // У иного провайдера Admin-ключа нет: сменили вид — прежний стирается.
@@ -435,6 +459,7 @@ private fun ProfileDialog(existing: ApiProfile?, onDone: () -> Unit) {
                             busy = false
                             if (err == null) {
                                 ProfileMarks.set(context, id.value, color)
+                                onCreatedForChat?.invoke(f.value)
                                 onDone()
                             } else {
                                 status = err
@@ -442,13 +467,13 @@ private fun ProfileDialog(existing: ApiProfile?, onDone: () -> Unit) {
                         }
                     }
                 }
-            }) { Text("Сохранить") }
+            }) { Text(if (onCreatedForChat == null) "Сохранить" else androidx.compose.ui.res.stringResource(R.string.chat_save_use_profile)) }
         },
         dismissButton = {
             Row {
                 // Необратимое — окном (AI:A-4): ключ из Keystore и разговоры профиля не вернуть.
                 if (existing != null) TextButton(onClick = { asking = true }) { Text("Удалить…", color = MaterialTheme.colorScheme.error) }
-                TextButton(onClick = onDone) { Text("Отмена") }
+                TextButton(enabled = !busy, onClick = onDone) { Text("Отмена") }
             }
         },
     )
@@ -547,6 +572,11 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
     var note by remember { mutableStateOf<String?>(null) }
     var pickingTarget by remember(c.id.value) { mutableStateOf(false) }
     var choosingExecutor by remember(c.id.value) { mutableStateOf(false) }
+    var addingProfile by remember(c.id.value) { mutableStateOf(false) }
+    var choosingModel by remember(c.id.value) { mutableStateOf(false) }
+    var selectedModel by remember(c.id.value, p) { mutableStateOf<String?>(null) }
+    var effort by remember(c.id.value, p) { mutableStateOf<String?>(null) }
+    val currentModel = live?.model ?: selectedModel ?: p?.model
     var transferring by remember(c.id.value) { mutableStateOf(false) }
     var fullAccess by remember(c.id.value) { mutableStateOf(ModelsStore.chatFullAccess(c.id)) }
     var showFullAccess by remember(c.id.value) { mutableStateOf(false) }
@@ -563,15 +593,27 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
         note = ModelsStore.connectProject(c.id, project.project)
         if (note == null) pickingTarget = false
     }, onDismiss = { pickingTarget = false })
-    if (choosingExecutor) AlertDialog(
+    if (addingProfile) ProfileDialog(null, onCreatedForChat = { created ->
+        note = ModelsStore.switchProfile(c.id, created.id)
+        choosingExecutor = note != null
+        fullAccess = ModelsStore.chatFullAccess(c.id)
+    }) { addingProfile = false }
+    if (choosingModel && p != null) ApiChatModelDialog(p, selectedModel, effort, fullAccess,
+        onApply = { choice, depth -> selectedModel = choice; effort = depth; choosingModel = false },
+        onDismiss = { choosingModel = false })
+    if (choosingExecutor && !addingProfile) AlertDialog(
         onDismissRequest = { if (!transferring) choosingExecutor = false },
         title = { Text("Сменить исполнителя") },
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("API-профиль продолжит эту переписку. При передаче терминальному исполнителю будет создана задача с ограниченным контекстом. Секреты, полномочия и «Полный доступ» не передаются.", style = MaterialTheme.typography.bodySmall)
+                TextButton(enabled = live == null && !transferring, onClick = { addingProfile = true }) {
+                    Text(androidx.compose.ui.res.stringResource(R.string.chat_add_api_profile))
+                }
                 for (profile in profiles) {
                     TextButton(enabled = live == null && !transferring, onClick = {
                         note = ModelsStore.switchProfile(c.id, profile.id)
+                        fullAccess = ModelsStore.chatFullAccess(c.id)
                         if (note == null) choosingExecutor = false
                     }) { Text("API · ${profile.name}" + if (p?.id == profile.id) " ✓" else "") }
                 }
@@ -658,7 +700,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
     )
     Column(Modifier.fillMaxSize()) {
         com.dpsmpx.dpai.chatui.ChatHeader(
-            title = c.title.ifBlank { "Новый чат" }, subtitle = p?.let { "${it.name} · ${it.model}" } ?: "профиль удалён", onBack = onBack,
+            title = c.title.ifBlank { "Новый чат" }, subtitle = p?.let { listOfNotNull(it.name, currentModel?.takeIf(String::isNotBlank), effort).joinToString(" · ") } ?: "профиль удалён", onBack = onBack,
         )
         // Разрешение видно даже при свёрнутых настройках подключения.
         if (fullAccess) Text(androidx.compose.ui.res.stringResource(R.string.chat_full_access_on),
@@ -669,10 +711,13 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                 Text(if (c.project == null) "Подключить проект / target" else "Сменить проект / target")
             }
             TextButton(enabled = live == null, onClick = { choosingExecutor = true }) { Text("Исполнитель / контекст") }
+            TextButton(enabled = p != null && live == null, onClick = { choosingModel = true }) {
+                Text(androidx.compose.ui.res.stringResource(R.string.chat_model_effort))
+            }
         }
         if (c.project == null) TextButton(onClick = { ApiQuickStartRequests.request(profile = c.profile.value) }) { Text("Быстрая настройка API-проекта") }
         if (c.project != null) FlowRow(Modifier.fillMaxWidth()) {
-            FilterChip(selected = fullAccess, enabled = fullAccess || fullAccessName != null, onClick = {
+            FilterChip(selected = fullAccess, enabled = fullAccess || (fullAccessName != null && live == null && selectedModel == null), onClick = {
                 if (fullAccess) {
                     ModelsStore.revokeChatFullAccess(c.id)
                     fullAccess = ModelsStore.chatFullAccess(c.id)
@@ -698,12 +743,12 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
         }
         OutputFollow(list, count to live?.text?.length, count - 1)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (c.entries.isEmpty() && live == null) item { Text("Напишите вопрос — ответит ${p?.model ?: "модель"}.", style = MaterialTheme.typography.bodySmall) }
+            if (c.entries.isEmpty() && live == null) item { Text("Напишите вопрос — ответит ${currentModel ?: "модель"}.", style = MaterialTheme.typography.bodySmall) }
             // Ответы только дописываются в конец: ключ — номер (AI:A-25).
             items(c.entries.size, key = { it }) { i -> EntryView(c.entries[i]) }
             live?.let { r -> item {
                 if (r.actions.isNotEmpty()) Text(r.actions.takeLast(4).joinToString("\n"), style = MaterialTheme.typography.labelSmall)
-                EntryView(ChatEntry(ChatRole.ASSISTANT, r.text.ifEmpty { "…" }, p?.model), streaming = true)
+                EntryView(ChatEntry(ChatRole.ASSISTANT, r.text.ifEmpty { "…" }, r.model), streaming = true)
             } }
         }
         (note ?: attachments.error)?.let { DiagnosticText(it, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -719,7 +764,9 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                 }
             },
             onSend = {
-                note = ModelsStore.send(c.id, com.dpsmpx.dpai.files.ChatAttachments.message(input, files))
+                val profile = p ?: return@ChatComposer
+                note = ModelsStore.send(c.id, com.dpsmpx.dpai.files.ChatAttachments.message(input, files), profile, selectedModel, effort)
+                fullAccess = ModelsStore.chatFullAccess(c.id)
                 if (note == null) { input = ""; attachments.clear() }
             },
         )

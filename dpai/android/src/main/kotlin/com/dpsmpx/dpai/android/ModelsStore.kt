@@ -66,7 +66,7 @@ object ModelsStore {
     private const val ROUTINES = "routines"
 
     /** Ответ, который идёт сейчас: текст до сих пор и отмена. */
-    data class Running(val text: String, val cancel: Cancel, val actions: List<String> = emptyList())
+    data class Running(val text: String, val cancel: Cancel, val model: String, val actions: List<String> = emptyList())
 
     private lateinit var app: Context
     private var docs: DocumentStore? = null
@@ -240,6 +240,18 @@ object ModelsStore {
     /** Провайдер профиля с его ключом. */
     fun provider(p: ApiProfile, key: Secret? = null): AIProvider = Providers.of(p, key ?: ApiKeys.get(app, p.id))
 
+    /** Каталог читается без генерации и без сетевого запроса под устаревшей конфигурацией. */
+    fun chatModelCatalog(profile: ApiProfile, cancel: Cancel): Outcome<List<ModelInfo>> {
+        val selected = synchronized(this) {
+            if (profile !in profileFlow.value) return Outcome.failure(DiagCode.STATE_CONFLICT, "профиль изменился: откройте выбор моделей снова")
+            if (LocalModel.isOwn(app, profile) && !LocalModel.usable(profile)) {
+                return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "сначала запустите сервер llama.cpp на телефоне")
+            }
+            provider(profile)
+        }
+        return selected.models(cancel)
+    }
+
     /** Новый разговор — в списке сразу, в файле — с первой репликой; пустой разговор профиля — переиспользуется. */
     @Synchronized
     fun newChat(profile: ApiProfile): Conversation {
@@ -328,6 +340,7 @@ object ModelsStore {
     @SuppressLint("ApplySharedPref", "UseKtx")
     @Synchronized
     fun enableChatFullAccess(chat: CorrelationId, typedName: String, expectedScope: String): Boolean {
+        if (chat in runningFlow.value) return false
         val (project, target) = accessContext(chat) ?: return false
         if (typedName != project.root.trimEnd('/').substringAfterLast('/') || expectedScope != accessScope(project, target)) return false
         val stored = fullAccessPreferences().edit().putString(chat.value, expectedScope).commit()
@@ -397,18 +410,29 @@ object ModelsStore {
      * уходит (`Conversation.context`). Итог — текст отказа до отправки или `null`.
      */
     @Synchronized
-    fun send(conversationId: CorrelationId, text: String): String? {
+    fun send(conversationId: CorrelationId, text: String, expectedProfile: ApiProfile, selectedModel: String?, effort: String?): String? {
         val conv = chatFlow.value.firstOrNull { it.id == conversationId } ?: return "разговор не найден"
         val profile = profileFlow.value.firstOrNull { it.id == conv.profile } ?: return "профиль разговора удалён"
-        if (profile.model.isBlank()) return "в профиле не выбрана модель: «Изменить» → «Проверить ключ»"
+        if (profile != expectedProfile) return "профиль изменился: проверьте модель и отправьте снова"
+        if (conversationId in runningFlow.value) return "ответ ещё идёт"
+        val options = when (val result = com.dpsmpx.dpai.providers.ApiChatOptions.select(profile, selectedModel, effort)) {
+            is Outcome.Failure -> return result.errors.first().message
+            is Outcome.Success -> result.value
+        }
+        val admission = com.dpsmpx.dpai.accounts.AiAdmission.global.check(com.dpsmpx.dpai.accounts.AiModelRef.api(profile, options.model))
+        if (admission is Outcome.Failure) return admission.errors.first().message
         // Сервер телефона не запущен — на его порту может слушать кто угодно (T18): не спрашивать.
         if (LocalModel.isOwn(app, profile) && !LocalModel.usable(profile)) return "сервер llama.cpp на телефоне не запущен: вкладка Linux → «Запустить»"
-        if (conversationId in runningFlow.value) return "ответ ещё идёт"
+        // Временная модель не получает грант, выданный для прежнего исполнителя.
+        if (options.model != profile.model && chatFullAccess(conversationId)) {
+            revokeChatFullAccess(conversationId)
+            if (chatFullAccess(conversationId)) return "сначала отключите полный доступ"
+        }
         val selectedProvider = provider(profile)
         val withUser = conv.plus(ChatEntry(ChatRole.USER, text)).let { if (it.title.isBlank()) it.copy(title = Conversation.title(text)) else it }
         upsert(withUser)
         val cancel = Cancel()
-        runningFlow.update { it + (conversationId to Running("", cancel)) }
+        runningFlow.update { it + (conversationId to Running("", cancel, model = options.model)) }
         scope.launch {
             val sb = StringBuilder()
             val onText: (String) -> Unit = { piece ->
@@ -420,7 +444,7 @@ object ModelsStore {
             var contextCommit: String? = null
             val r = runCatching {
                 val project = withUser.project
-                if (project == null) selectedProvider.chat(ChatRequest(profile.model, withUser.context(), null, profile.maxOutputTokens), cancel, onText)
+                if (project == null) selectedProvider.chat(ChatRequest(options.model, withUser.context(), null, profile.maxOutputTokens, effort = options.effort), cancel, onText)
                 else when (val opened = ApiProjectRuntime.open(app, project, EnvironmentApprovalBroker.chat(conversationId.value))) {
                     is Outcome.Failure -> opened
                     is Outcome.Success -> {
@@ -432,7 +456,7 @@ object ModelsStore {
                                 val latest = chatFlow.value.firstOrNull { it.id == conversationId }
                                 if (latest?.entries?.lastOrNull()?.role == ChatRole.USER) upsert(latest.copy(entries = latest.entries.dropLast(1) + latest.entries.last().copy(contextScope = session.contextScope, contextCommit = session.evidenceCommit)))
                             }
-                            val answer = tools.chatWithTools(ChatRequest(profile.model, prepared.first, prepared.second, profile.maxOutputTokens, inputBudget = com.dpsmpx.dpai.providers.ContextInputBudget(session.contextProfile.maxChars, session.contextProfile.maxTokens), beforeSend = session::authorizeContext), session.tools, cancel, onText) { call ->
+                            val answer = tools.chatWithTools(ChatRequest(options.model, prepared.first, prepared.second, profile.maxOutputTokens, effort = options.effort, inputBudget = com.dpsmpx.dpai.providers.ContextInputBudget(session.contextProfile.maxChars, session.contextProfile.maxTokens), beforeSend = session::authorizeContext), session.tools, cancel, onText) { call ->
                             val result = session.run(call, cancel)
                             val path = ((call.input["path"] as? com.dpsmpx.dpai.core.serialization.JsonString)?.value ?: "").take(200)
                             val action = app.getString(if (result.isError) R.string.api_work_action_failed else R.string.api_work_action_ok, call.name, path)
@@ -448,13 +472,13 @@ object ModelsStore {
                 }
             }.getOrElse { e -> Outcome.failure(DiagCode.INTERNAL_ERROR, "сбой: ${e.javaClass.simpleName}", profile.kind.key) }
             val entry = when (r) {
-                is Outcome.Success -> reply(profile, r.value).copy(contextScope = contextScope, contextSources = contextSources, contextCommit = contextCommit)
+                is Outcome.Success -> reply(options.model, r.value).copy(contextScope = contextScope, contextSources = contextSources, contextCommit = contextCommit)
                 is Outcome.Failure -> {
                     val e = r.errors.firstOrNull() ?: r.diagnostics.first()
                     if (e.code == DiagCode.CANCELLED_BY_USER) {
-                        ChatEntry(ChatRole.ASSISTANT, sb.toString(), profile.model, EntryStatus.CANCELLED, "прервано")
+                        ChatEntry(ChatRole.ASSISTANT, sb.toString(), options.model, EntryStatus.CANCELLED, "прервано")
                     } else {
-                        ChatEntry(ChatRole.ASSISTANT, sb.toString(), profile.model, EntryStatus.FAILED, "${Words.reason(e.code.name)}: ${e.message}")
+                        ChatEntry(ChatRole.ASSISTANT, sb.toString(), options.model, EntryStatus.FAILED, "${Words.reason(e.code.name)}: ${e.message}")
                     }
                 }
             }
@@ -473,7 +497,7 @@ object ModelsStore {
         runningFlow.value[conversationId]?.cancel?.cancel()
     }
 
-    private fun reply(profile: ApiProfile, r: ChatReply): ChatEntry {
+    private fun reply(model: String, r: ChatReply): ChatEntry {
         val (status, note) = when (r.stop) {
             StopKind.END -> EntryStatus.OK to null
             StopKind.LENGTH -> EntryStatus.LENGTH to "оборван по пределу длины ответа"
@@ -481,7 +505,7 @@ object ModelsStore {
             StopKind.OTHER -> EntryStatus.OK to "остановка: ${r.stopReason}"
         }
         return ChatEntry(
-            ChatRole.ASSISTANT, r.text, profile.model, status, note,
+            ChatRole.ASSISTANT, r.text, model, status, note,
             (r.usage.input as? Measure.Known)?.value, (r.usage.output as? Measure.Known)?.value,
         )
     }

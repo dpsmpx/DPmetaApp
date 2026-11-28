@@ -329,4 +329,21 @@
     <string name="routing_cancel">Cancel</string>
     <string name="routing_clear_selection">Clear selection</string>
     <string name="chat_attachment_loading">Reading attachment…</string>
+    <string name="chat_add_api_profile">Connect a new API model</string>
+    <string name="chat_save_use_profile">Save and select</string>
+    <string name="chat_pick_verified_model">Choose a model from the provider catalog</string>
+    <string name="chat_model_effort">Model and effort</string>
+    <string name="chat_model_scope">The selection applies while this chat is open. Other chats use their own settings.</string>
+    <string name="chat_model_policy">Model availability follows %1$s mode</string>
+    <string name="chat_model_profile_default">Profile model · %1$s</string>
+    <string name="chat_models_loading">Loading model catalog…</string>
+    <string name="chat_models_retry">Load again</string>
+    <string name="chat_models_no_alternatives">No other models in the catalog</string>
+    <string name="chat_effort_label">Model effort</string>
+    <string name="chat_effort_default">Default</string>
+    <string name="chat_model_revoke_access">Full access for this chat will be revoked before sending to another model.</string>
+    <string name="chat_model_apply">Apply to chat</string>
+    <string name="chat_model_search">Find a model</string>
+    <string name="chat_model_selected">Selected · %1$s</string>
+    <string name="chat_profile_fields_changed">The profile fields changed. Save again to verify them.</string>
 </resources>

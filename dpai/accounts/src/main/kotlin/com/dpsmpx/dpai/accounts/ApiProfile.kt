@@ -91,6 +91,8 @@ object ApiProfiles {
     /** Модель: латиница, цифры и `._:/@-` — так пишут имена OpenAI, OpenRouter, Gemini и Ollama. */
     private val MODEL = Regex("[A-Za-z0-9._:/@+-]*")
 
+    fun validModel(model: String): Boolean = model.length <= MAX_MODEL && MODEL.matches(model)
+
     /** Старые формы сохраняют сведения только для той же модели и адреса. */
     fun retainCapabilities(previous: ApiProfile?, next: ApiProfile): ApiProfile = if (next.capabilities != null) next else
         next.copy(capabilities = previous?.capabilities?.takeIf { it.binding == ModelCapabilities.binding(next) })
@@ -110,7 +112,7 @@ object ApiProfiles {
         return when {
             n.isEmpty() || n.length > MAX_NAME || n.any { it.isISOControl() } ->
                 Outcome.failure(DiagCode.VALUE_INVALID, "имя профиля — 1…$MAX_NAME знаков без управляющих", "profile")
-            m.length > MAX_MODEL || !MODEL.matches(m) ->
+            !validModel(m) ->
                 Outcome.failure(DiagCode.VALUE_INVALID, "модель — до $MAX_MODEL знаков: латиница, цифры и ._:/@+-", "profile")
             maxOutputTokens != null && maxOutputTokens !in 1..MAX_OUTPUT_TOKENS ->
                 Outcome.failure(DiagCode.VALUE_INVALID, "предел ответа — 1…$MAX_OUTPUT_TOKENS токенов", "profile")

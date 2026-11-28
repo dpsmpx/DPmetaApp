@@ -316,4 +316,21 @@
     <string name="routing_cancel">Отмена</string>
     <string name="routing_clear_selection">Сбросить выбор</string>
     <string name="chat_attachment_loading">Читаю вложение…</string>
+    <string name="chat_add_api_profile">Подключить новую модель по API</string>
+    <string name="chat_save_use_profile">Сохранить и выбрать</string>
+    <string name="chat_pick_verified_model">Выберите модель из списка, который вернул провайдер</string>
+    <string name="chat_model_effort">Модель и усилие</string>
+    <string name="chat_model_scope">Выбор действует, пока открыт этот чат. Другие разговоры используют свои настройки.</string>
+    <string name="chat_model_policy">Доступность моделей определяется режимом %1$s</string>
+    <string name="chat_model_profile_default">Модель профиля · %1$s</string>
+    <string name="chat_models_loading">Загружаю каталог моделей…</string>
+    <string name="chat_models_retry">Загрузить ещё раз</string>
+    <string name="chat_models_no_alternatives">Других моделей в каталоге нет</string>
+    <string name="chat_effort_label">Усилие модели</string>
+    <string name="chat_effort_default">По умолчанию</string>
+    <string name="chat_model_revoke_access">Перед отправкой другой модели полный доступ этого чата будет отозван.</string>
+    <string name="chat_model_apply">Применить к чату</string>
+    <string name="chat_model_search">Найти модель</string>
+    <string name="chat_model_selected">Выбрана · %1$s</string>
+    <string name="chat_profile_fields_changed">Поля профиля изменились. Сохраните их снова для повторной проверки.</string>
 </resources>
