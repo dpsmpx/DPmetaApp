@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,7 +61,11 @@ internal class ChatFileAttachments(private val limit: Int) {
         val parts = files
         val project = parts.firstNotNullOfOrNull(Entry::project)
         if (project != null) {
-            val current = resolve?.invoke()?.valueOrNull()
+            val current = when (val result = resolve?.invoke()) {
+                is Outcome.Failure -> return result
+                is Outcome.Success -> result.value
+                null -> null
+            }
             if (current != project || parts.any { it.project != null && it.project != current }) {
                 return Outcome.failure(DiagCode.STATE_CONFLICT, "проект, дерево или профиль контекста изменились. Уберите вложения проекта и выберите их заново")
             }
@@ -91,7 +96,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
     state.resolve = resolveProject
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    val maxFiles = stringResource(R.string.chat_attachment_max_files, ChatAttachments.MAX_FILES)
+    val maxFiles = pluralStringResource(R.plurals.chat_attachment_max_files, ChatAttachments.MAX_FILES, ChatAttachments.MAX_FILES)
     var chooseSource by remember(key) { mutableStateOf(false) }
     var chooseProject by remember(key) { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->

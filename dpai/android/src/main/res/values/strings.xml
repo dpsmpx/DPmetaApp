@@ -342,7 +342,12 @@
     <string name="chat_attachment_text_only">Поддерживаются текстовые файлы UTF-8. Выбранный текст добавится к сообщению.</string>
     <string name="chat_attachment_project">Из проекта</string>
     <string name="chat_attachment_device">С устройства</string>
-    <string name="chat_attachment_max_files">В одно сообщение можно приложить до %1$d файлов.</string>
+    <plurals name="chat_attachment_max_files">
+        <item quantity="one">В одно сообщение можно приложить до %1$d файла.</item>
+        <item quantity="few">В одно сообщение можно приложить до %1$d файлов.</item>
+        <item quantity="many">В одно сообщение можно приложить до %1$d файлов.</item>
+        <item quantity="other">В одно сообщение можно приложить до %1$d файла.</item>
+    </plurals>
     <string name="chat_attachment_up">Вверх</string>
     <string name="chat_attachment_empty">Доступных файлов в этой папке нет.</string>
     <string name="chat_attachment_add_count">Приложить (%1$d)</string>

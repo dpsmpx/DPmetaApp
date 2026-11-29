@@ -355,7 +355,10 @@
     <string name="chat_attachment_text_only">UTF-8 text files are supported. Selected text will be added to the message.</string>
     <string name="chat_attachment_project">From project</string>
     <string name="chat_attachment_device">From device</string>
-    <string name="chat_attachment_max_files">Attach up to %1$d files to a message.</string>
+    <plurals name="chat_attachment_max_files">
+        <item quantity="one">Attach up to %1$d file to a message.</item>
+        <item quantity="other">Attach up to %1$d files to a message.</item>
+    </plurals>
     <string name="chat_attachment_up">Up</string>
     <string name="chat_attachment_empty">No available files in this folder.</string>
     <string name="chat_attachment_add_count">Attach (%1$d)</string>

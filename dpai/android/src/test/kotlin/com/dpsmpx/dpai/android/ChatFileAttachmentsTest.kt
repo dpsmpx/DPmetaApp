@@ -39,6 +39,9 @@ class ChatFileAttachmentsTest {
             assertEquals(DiagCode.STATE_CONFLICT, denied.errors.single().code)
             assertEquals(2, staged.files.size)
         }
+        val waiting = Outcome.failure(DiagCode.WORKTREE_OWNED, "дерево занято")
+        staged.resolve = { waiting }
+        assertEquals(waiting, staged.message("Проверь"))
         staged.remove(fromProject)
         val remaining = staged.message("Проверь").valueOrNull().orEmpty()
         assertFalse("val a = 1" in remaining)
