@@ -31,6 +31,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.dpsmpx.dpai.ui.ChatLine
@@ -75,7 +76,7 @@ fun ChatMessageView(line: ChatLine, author: String? = null, metadata: List<Strin
         }
         Text(listOf(line.time, line.text).filter(String::isNotBlank).joinToString(" · "), Modifier.fillMaxWidth().padding(vertical = 2.dp),
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            textAlign = TextAlign.Center)
         return
     }
     if (line.thinking) {
