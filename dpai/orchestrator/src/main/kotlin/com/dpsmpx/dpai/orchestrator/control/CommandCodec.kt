@@ -71,7 +71,13 @@ object CommandCodec {
             is Command.StopSession -> id("session", c.session)
             is Command.RunFirst -> id("task", c.task)
             is Command.Reassign -> id("session", c.session)
-            is Command.SendToSession -> { id("session", c.session); str("text", c.text); str("model", c.model); str("effort", c.effort) }
+            is Command.SendToSession -> {
+                id("session", c.session); str("text", c.text); str("model", c.model); str("effort", c.effort)
+                c.afterCurrent?.let { f["afterCurrent"] = JsonBool(it) }
+            }
+            is Command.WithdrawQueuedMessage -> {
+                id("session", c.session); str("revision", c.revision); f["index"] = JsonNumber.of(c.index)
+            }
             is Command.SetNearPercent -> { id("subscription", c.subscription); f["percent"] = JsonNumber.of(c.percent) }
             is Command.SetRotation -> { id("subscription", c.subscription); f["allowed"] = JsonBool(c.allowed) }
             is Command.MoveTask -> { id("task", c.task); id("target", c.target) }
@@ -166,7 +172,12 @@ object CommandCodec {
             "session.stop" -> session()?.let { Command.StopSession(it, key) }
             "task.run-first" -> task()?.let { Command.RunFirst(it, key) }
             "session.reassign" -> session()?.let { Command.Reassign(it, key) }
-            "session.send", "session.fresh" -> session()?.let { Command.SendToSession(it, f.optString("text"), f.optString("model"), f.optString("effort"), name == "session.fresh", key) }
+            "session.send", "session.fresh" -> session()?.let {
+                Command.SendToSession(it, f.optString("text"), f.optString("model"), f.optString("effort"), name == "session.fresh", key, f.optBoolean("afterCurrent"))
+            }
+            "session.withdraw-queued" -> session()?.let { id ->
+                f.string("revision")?.let { revision -> f.int("index")?.let { index -> Command.WithdrawQueuedMessage(id, revision, index, key) } }
+            }
             "subscription.near-percent" -> f.string("subscription")?.let { IdKinds.SUBSCRIPTION.parse(it).valueOrNull() }
                 ?.let { s -> f.int("percent")?.let { Command.SetNearPercent(s, it, key) } }
             "task.move" -> task()?.let { t -> f.string("target")?.let { IdKinds.TARGET.parse(it).valueOrNull() }?.let { Command.MoveTask(t, it, key) } }

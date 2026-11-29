@@ -155,8 +155,19 @@ sealed interface Command {
         val effort: String? = null,
         val fresh: Boolean = false,
         override val key: String? = null,
+        val afterCurrent: Boolean? = null,
     ) : Command {
         override val operation: String get() = if (fresh) "session.fresh" else "session.send"
+    }
+
+    /** Отзывает одну запись из показанного пользователю снимка очереди задачи. */
+    data class WithdrawQueuedMessage(
+        val session: com.dpsmpx.dpai.core.ids.SessionId,
+        val revision: String,
+        val index: Int,
+        override val key: String? = null,
+    ) : Command {
+        override val operation: String get() = "session.withdraw-queued"
     }
 
     /**

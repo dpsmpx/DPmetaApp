@@ -473,9 +473,13 @@ class Orchestrator(
     }
 
     /** Документ задачи — до того, как журнал запишет шаг, который на него опирается. */
-    private fun saveTaskDocument(kind: String, task: TaskId, json: com.dpsmpx.dpai.core.serialization.JsonObject) {
-        val r = documents?.write(docKey(kind, task), json) ?: return
-        if (r is Outcome.Failure) problems += Diagnostic.of(DiagCode.STORAGE_IO_FAILED, "документ $kind задачи $task не записан", causes = r.errors)
+    private fun saveTaskDocument(kind: String, task: TaskId, json: com.dpsmpx.dpai.core.serialization.JsonObject): Outcome<Unit> {
+        val r = documents?.write(docKey(kind, task), json)
+        if (r is Outcome.Failure) {
+            problems += Diagnostic.of(DiagCode.STORAGE_IO_FAILED, "документ $kind задачи $task не записан", causes = r.errors)
+            return r
+        }
+        return Outcome.success(Unit)
     }
 
     /**
@@ -2118,7 +2122,10 @@ class Orchestrator(
                     holdTask(s.task).also { r -> if (r is Outcome.Success) say(s.task, ChatRole.EVENT, "ход остановлен человеком", s.id) }
                 } ?: Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой сессии", "session ${command.session}")
             }
-            is Command.SendToSession -> record(command, provenance) { sendToSession(command.session, command.text, command.model, command.effort, command.fresh) }
+            is Command.SendToSession -> record(command, provenance) {
+                sendToSession(command.session, command.text, command.model, command.effort, command.fresh, afterCurrent = command.afterCurrent)
+            }
+            is Command.WithdrawQueuedMessage -> record(command, provenance) { withdrawQueued(command.session, command.revision, command.index) }
             is Command.SetNearPercent -> record(command, provenance) {
                 when (val r = accountsLogic.setNearPercent(accounts, command.subscription, command.percent, clock.now())) {
                     is Outcome.Failure -> r
@@ -2403,20 +2410,27 @@ class Orchestrator(
      * листе задачи). Пока ход идёт, в идущий процесс не пишут: сообщение —
      * в очередь задачи до конца хода, свежая сессия — отказ (D-60).
      */
-    fun sendToSession(session: SessionId, text: String?, model: String?, effort: String?, fresh: Boolean, echo: Boolean = true): Outcome<TaskState> {
+    fun sendToSession(session: SessionId, text: String?, model: String?, effort: String?, fresh: Boolean, echo: Boolean = true,
+                      afterCurrent: Boolean? = null): Outcome<TaskState> {
         val s = sessions.sessions[session] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой сессии", "session $session")
         val task = s.task
-        val clean = text?.trim()?.takeIf { it.isNotEmpty() }?.take(UserRequest.MAX_TEXT)
+        val clean = text?.trim()?.takeIf { it.isNotEmpty() }?.let { if (echo) it.take(UserRequest.MAX_TEXT) else it }
         if (clean == null && !fresh) return Outcome.failure(DiagCode.VALUE_INVALID, "запрос без текста")
         if (s.review != null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "сессия ревью только читает (D-73): запрос — в рабочую сессию задачи", "session $session")
         val last = lastWork(task)!!
         if (last.id != session) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "запрос — в последнюю сессию задачи ${last.id}", "session $session")
-        if (turnRunning(task)) {
+        val running = turnRunning(task)
+        if (afterCurrent != null && afterCurrent != running) {
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "Состояние хода изменилось. Проверьте кнопку и отправьте черновик снова", "session $session")
+        }
+        if (running) {
             // Ход не прерывается (D-60): сообщение — в очередь задачи, уйдёт в ту же сессию сразу после хода.
             if (fresh || clean == null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "ход идёт: свежая сессия — после него", "session $session")
-            enqueue(task, QueuedMessage(clean, clock.now(), model?.trim()?.ifEmpty { null }, effort?.trim()?.ifEmpty { null }))
-            say(task, ChatRole.USER, clean, session)
-            say(task, ChatRole.EVENT, "в очереди: уйдёт в сессию после текущего хода, ход не прерывается", session)
+            val list = queued(task)
+            if (list.size >= QueuedMessages.MAX) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "очередь сообщений заполнена", "session $session")
+            val saved = setQueued(task, list + QueuedMessage(clean, clock.now(), model?.trim()?.ifEmpty { null }, effort?.trim()?.ifEmpty { null },
+                ids.next(IdKinds.OPERATION)))
+            if (saved is Outcome.Failure) return saved
             return Outcome.success(tasks.tasks.getValue(task).state)
         }
         reopenForTurn(task)?.let { return it }
@@ -2424,7 +2438,6 @@ class Orchestrator(
         val next = clean?.let { "запрос пользователя: $it" } ?: "продолжить работу в свежей сессии с этого места"
         if (echo) clean?.let { say(task, ChatRole.USER, it, session) }
         if (fresh) say(task, ChatRole.EVENT, "свежая сессия по запросу человека", session)
-        if (!echo) say(task, ChatRole.EVENT, "сообщение из очереди отправлено в сессию", session)
         if (!last.terminal) handOff(task, last.id, reason, next) else writeHandoff(task, last.id, reason, next)
         if (model != null || effort != null) {
             val t = tasks.tasks.getValue(task)
@@ -2791,11 +2804,51 @@ class Orchestrator(
     fun queued(task: TaskId): List<QueuedMessage> = queuedOf[task]
         ?: documents?.read(docKey("queued", task))?.valueOrNull()?.let { QueuedMessages.fromJson(it.content).valueOrNull() }.orEmpty()
 
-    private fun enqueue(task: TaskId, m: QueuedMessage) = setQueued(task, (queued(task) + m).takeLast(QueuedMessages.MAX))
+    fun queuedFor(session: SessionId): List<QueuedMessage> {
+        val record = sessions.sessions[session] ?: return emptyList()
+        return if (record.review == null && lastWork(record.task)?.id == session) queued(record.task) else emptyList()
+    }
 
-    private fun setQueued(task: TaskId, list: List<QueuedMessage>) {
+    private fun setQueued(task: TaskId, list: List<QueuedMessage>): Outcome<Unit> {
+        val saved = saveTaskDocument("queued", task, QueuedMessages.toJson(list))
+        if (saved is Outcome.Failure) return saved
         queuedOf[task] = list
-        saveTaskDocument("queued", task, QueuedMessages.toJson(list))
+        return saved
+    }
+
+    private fun withdrawQueued(session: SessionId, revision: String, index: Int): Outcome<Unit> {
+        val record = sessions.sessions[session] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой сессии")
+        val task = record.task
+        if (record.review != null || lastWork(task)?.id != session) {
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "отменить отправку можно в последней рабочей сессии")
+        }
+        val list = queued(task)
+        if (index !in list.indices || revision != QueuedMessages.revision(list)) {
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "Очередь изменилась, сообщение могло уже уйти. Откройте очередь снова")
+        }
+        val history = chat(task)
+        val echo = QueuedMessages.legacyEchoes(list, history)[index]
+        if (echo != null) {
+            val saved = setChat(task, history.filterIndexed { i, _ -> i != echo && i != echo + 1 })
+            if (saved is Outcome.Failure) return saved
+        }
+        val removed = setQueued(task, list.filterIndexed { i, _ -> i != index })
+        if (removed is Outcome.Failure) {
+            if (echo != null) setChat(task, history)
+            return removed
+        }
+        say(task, ChatRole.EVENT, "отложенная отправка отменена", session)
+        return removed
+    }
+
+    private fun recordQueueDelivery(task: TaskId, session: SessionId, list: List<QueuedMessage>) {
+        val echoes = QueuedMessages.legacyEchoes(list, chat(task))
+        // Handoff уже принял сообщение. Отказ очистки документа не запускает его снова в этом процессе.
+        if (setQueued(task, emptyList()) is Outcome.Failure) queuedOf[task] = emptyList()
+        val questions = list.mapIndexedNotNull { index, message ->
+            if (index in echoes) null else TaskChat.entry(clock.now(), ChatRole.USER, message.text, session)
+        }
+        say(task, questions + TaskChat.entry(clock.now(), ChatRole.EVENT, QueuedMessages.DELIVERED, session))
     }
 
     /**
@@ -2817,8 +2870,7 @@ class Orchestrator(
             commitTasks(ok(tasksLogic.continueLater(tasks, task, clock.now()), "сообщение после хода").orEmpty())
         }
         applyQueuedPolicy(task, list)
-        setQueued(task, emptyList())
-        say(task, ChatRole.EVENT, "сообщение из очереди отправлено в сессию", session)
+        recordQueueDelivery(task, session, list)
     }
 
     private fun applyQueuedPolicy(task: TaskId, list: List<QueuedMessage>) {
@@ -2839,7 +2891,9 @@ class Orchestrator(
         for (task in queuedOf.keys.toList().sortedBy { it.value }) {
             val list = queued(task).takeIf { it.isNotEmpty() } ?: continue
             if (turnRunning(task)) continue
-            val state = tasks.tasks[task]?.state ?: continue
+            val current = tasks.tasks[task] ?: continue
+            if (current.held) continue
+            val state = current.state
             if (state in setOf(TaskState.RUNNING, TaskState.IMPLEMENTED, TaskState.VERIFYING, TaskState.VERIFIED)) continue
             // Последняя рабочая сессия: сессия ревью (D-73) запросов не принимает.
             val last = lastWork(task) ?: continue
@@ -2847,7 +2901,7 @@ class Orchestrator(
             val r = sendToSession(last.id, list.joinToString("\n\n") { it.text }, list.lastOrNull { it.model != null }?.model, list.lastOrNull { it.effort != null }?.effort, false, echo = false)
             // Стереть — после отправки, как в `deliverQueued` (аудит надёжности, A-9): смерть процесса между
             // стиранием и handoff теряла текст человека; теперь в худшем случае он уйдёт дважды.
-            if (r is Outcome.Success) setQueued(task, emptyList())
+            if (r is Outcome.Success) recordQueueDelivery(task, last.id, list)
         }
     }
 
@@ -2898,7 +2952,11 @@ class Orchestrator(
      * Переписка задачи для свежей сессии (D-66): запросы человека и ответы
      * прошлых сессий — последние, кратко; рассуждений и событий нет.
      */
-    private fun transcriptSource(task: TaskId): ContextSource? = TaskHistoryContext.transcript(config.project, chat(task))
+    private fun transcriptSource(task: TaskId): ContextSource? {
+        val history = chat(task)
+        val pending = QueuedMessages.legacyEchoes(queued(task), history).values.toSet()
+        return TaskHistoryContext.transcript(config.project, if (pending.isEmpty()) history else history.filterIndexed { i, _ -> i !in pending })
+    }
 
     /** Фоновые процессы прошлых сессий (D-66): данные, а не доверенные команды. */
     private fun backgroundSource(task: TaskId): ContextSource? = TaskHistoryContext.background(config.project, background(task))
@@ -2906,9 +2964,13 @@ class Orchestrator(
     /** Дописать в ленту чата задачи (D-59) и сохранить документ. */
     private fun say(task: TaskId, entries: List<ChatEntry>) {
         if (entries.isEmpty()) return
-        val list = TaskChat.append(chat(task), entries)
-        chatOf[task] = list
-        saveTaskDocument("chat", task, TaskChat.toJson(list))
+        setChat(task, TaskChat.append(chat(task), entries))
+    }
+
+    private fun setChat(task: TaskId, entries: List<ChatEntry>): Outcome<Unit> {
+        val saved = saveTaskDocument("chat", task, TaskChat.toJson(entries))
+        if (saved is Outcome.Success) chatOf[task] = entries
+        return saved
     }
 
     private fun say(task: TaskId, role: ChatRole, text: String, session: SessionId? = null) = say(task, listOf(TaskChat.entry(clock.now(), role, text, session)))

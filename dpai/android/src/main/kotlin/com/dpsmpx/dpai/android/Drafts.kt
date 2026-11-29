@@ -12,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -25,6 +26,8 @@ object Drafts {
     data class Recovery(val ready: Boolean = true, val note: String = "", val unreadable: Int = 0, val checkpoints: Map<String, Checkpoint> = emptyMap())
     private val flow = MutableStateFlow(Recovery())
     val recovery: StateFlow<Recovery> = flow
+    private val chatRestores = MutableStateFlow(0L)
+    val chatRestored: StateFlow<Long> = chatRestores
     private val statusLock = Any()
     private fun status(change: (Recovery) -> Recovery) = synchronized(statusLock) { flow.value = change(flow.value) }
     private val io = ReentrantLock()
@@ -240,5 +243,9 @@ object Drafts {
 
     fun get(key: String): String? = com.dpsmpx.dpai.ui.ChatDrafts.get(key)
     fun set(key: String, text: String?) = com.dpsmpx.dpai.ui.ChatDrafts.set(key, text)
+    fun restoreChat(key: String, text: String) {
+        com.dpsmpx.dpai.ui.ChatDrafts.append(key, text)
+        chatRestores.update { it + 1 }
+    }
     fun chat(session: String): String = "chat:$session"
 }

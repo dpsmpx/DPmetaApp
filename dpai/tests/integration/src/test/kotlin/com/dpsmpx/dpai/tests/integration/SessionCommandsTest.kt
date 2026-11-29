@@ -12,6 +12,8 @@ import com.dpsmpx.dpai.core.ids.TaskId
 import com.dpsmpx.dpai.core.operation.OperationResult
 import com.dpsmpx.dpai.core.operation.OperationStatus
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.serialization.JsonNumber
+import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.state.SessionState
 import com.dpsmpx.dpai.core.state.TaskState
 import com.dpsmpx.dpai.execution.agent.AgentClient
@@ -20,7 +22,11 @@ import com.dpsmpx.dpai.execution.claude.MockRunner
 import com.dpsmpx.dpai.execution.claude.MockScenario
 import com.dpsmpx.dpai.execution.process.Completed
 import com.dpsmpx.dpai.orchestrator.Orchestrator
+import com.dpsmpx.dpai.orchestrator.ChatRole
 import com.dpsmpx.dpai.orchestrator.ProjectConfig
+import com.dpsmpx.dpai.orchestrator.QueuedMessage
+import com.dpsmpx.dpai.orchestrator.QueuedMessages
+import com.dpsmpx.dpai.orchestrator.TaskChat
 import com.dpsmpx.dpai.orchestrator.TargetSlot
 import com.dpsmpx.dpai.orchestrator.commands.Command
 import com.dpsmpx.dpai.storage.document.DocumentStore
@@ -37,6 +43,7 @@ import com.dpsmpx.dpai.verification.VerifyStep
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import org.junit.jupiter.api.io.TempDir
@@ -147,6 +154,64 @@ class SessionCommandsTest {
     }
 
     @Test
+    fun withdrawnMessageSurvivesRestartOnlyAsAnEventAndNeverReachesTheNextTurn() {
+        scenario = MockScenario.SLOW_OUTPUT
+        val (first, _) = boot()
+        val task = first.addTask("долгая", "цель").valueOrNull()!!
+        first.tick()
+        val session = sessionsOf(first, task).single().id
+        assertEquals(DiagCode.STATE_CONFLICT, first.run(Command.SendToSession(session, "сразу", afterCurrent = false)).diagnostics.single().code)
+        assertEquals(OperationStatus.SUCCEEDED, first.run(Command.SendToSession(session, "отозванный вопрос", model = "haiku", afterCurrent = true)).status)
+        val before = QueuedMessages.revision(first.queued(task))
+        val followUp = "следующий вопрос"
+        assertEquals(OperationStatus.SUCCEEDED, first.run(Command.SendToSession(session, followUp, afterCurrent = true)).status)
+        val revision = QueuedMessages.revision(first.queued(task))
+        assertEquals(DiagCode.STATE_CONFLICT, first.run(Command.WithdrawQueuedMessage(session, before, 0)).diagnostics.single().code)
+        assertFalse(first.chat(task).any { it.text == followUp }, "ожидающий текст ещё не в истории")
+        assertEquals(OperationStatus.SUCCEEDED, first.run(Command.WithdrawQueuedMessage(session, revision, 0)).status)
+        assertEquals(1, host.runIds().size, "отмена вопроса не прерывает ход")
+
+        val (restored, runner) = boot()
+        assertEquals(listOf(followUp), restored.queuedFor(session).map { it.text })
+        scenario = MockScenario.SUCCESS
+        advance(restored, runner, 4)
+        assertTrue(restored.queued(task).isEmpty())
+        assertTrue(restored.chat(task).any { it.text == followUp })
+        assertFalse(restored.chat(task).any { "отозванный вопрос" in it.text })
+        val next = sessionsOf(restored, task).last()
+        assertTrue(restored.lastContext(task)!!.sources.any { followUp in it.content })
+        assertFalse(restored.lastContext(task)!!.sources.any { "отозванный вопрос" in it.content })
+        assertFalse(next.usage.lastPrompt?.model == "haiku")
+        assertEquals(DiagCode.STATE_CONFLICT, restored.run(Command.SendToSession(next.id, "поздняя очередь", afterCurrent = true)).diagnostics.single().code)
+    }
+
+    @Test
+    fun withdrawAlsoRemovesTheLegacyV1EchoFromTheTranscript() {
+        scenario = MockScenario.SLOW_OUTPUT
+        val (first, _) = boot()
+        val task = first.addTask("долгая", "цель").valueOrNull()!!
+        first.tick()
+        val session = sessionsOf(first, task).single().id
+        val old = QueuedMessage("старое ожидающее сообщение", clock.now())
+        val legacy = JsonObject(QueuedMessages.toJson(listOf(old)).fields + ("version" to JsonNumber.of(1)))
+        val documents = DocumentStore(NioVfs(dir), "docs")
+        assertTrue(documents.write("queued-${task.value.lowercase()}", legacy) is Outcome.Success)
+        val history = first.chat(task) + listOf(
+            TaskChat.entry(clock.now(), ChatRole.USER, old.text, session),
+            TaskChat.entry(clock.now(), ChatRole.EVENT, "в очереди: уйдёт в сессию после текущего хода, ход не прерывается", session),
+        )
+        assertTrue(documents.write("chat-${task.value.lowercase()}", TaskChat.toJson(history)) is Outcome.Success)
+
+        val (second, _) = boot()
+        val pending = second.queuedFor(session)
+        assertEquals(listOf(old), pending)
+        assertEquals(OperationStatus.SUCCEEDED, second.run(Command.WithdrawQueuedMessage(session, QueuedMessages.revision(pending), 0)).status)
+        val (restored, _) = boot()
+        assertTrue(restored.queuedFor(session).isEmpty())
+        assertFalse(restored.chat(task).any { it.text == old.text })
+    }
+
+    @Test
     fun runningTurnCanBeStoppedAndContinued() {
         scenario = MockScenario.SLOW_OUTPUT
         val (o, runner) = boot()
@@ -157,10 +222,15 @@ class SessionCommandsTest {
         repeat(2) { runner.advance(run) }
         o.tick()
         assertTrue(o.live(s.id) != null, "живой вид хода")
+        assertEquals(OperationStatus.SUCCEEDED, o.run(Command.SendToSession(s.id, "вопрос после хода")).status)
         val stop = o.run(Command.StopSession(s.id))
         assertEquals(OperationStatus.SUCCEEDED, stop.status, stop.diagnostics.toString())
         assertTrue(o.tasks.tasks.getValue(t).held)
         assertEquals(SessionState.CANCELLED, o.sessions.sessions.getValue(s.id).state)
+        o.tick()
+        assertTrue(o.tasks.tasks.getValue(t).held, "ожидающий вопрос не снимает ручную паузу")
+        assertEquals(listOf("вопрос после хода"), o.queued(t).map { it.text })
+        assertEquals(OperationStatus.SUCCEEDED, o.run(Command.WithdrawQueuedMessage(s.id, QueuedMessages.revision(o.queued(t)), 0)).status)
         // После остановки — запрос: та же сессия провайдера, задача снова в плане и не удержана.
         scenario = MockScenario.SUCCESS
         assertEquals(OperationStatus.SUCCEEDED, o.run(Command.SendToSession(s.id, "продолжай короче")).status)

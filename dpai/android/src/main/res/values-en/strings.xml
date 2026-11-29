@@ -364,4 +364,9 @@
     <string name="chat_attachment_add_count">Attach (%1$d)</string>
     <string name="chat_scheduled">Will send after the current reply</string>
     <string name="chat_return_to_draft">Return to draft</string>
+    <string name="cli_queue_title">Message queue</string>
+    <string name="cli_queue_count">Queued (%1$d)</string>
+    <string name="cli_queue_empty">No pending messages</string>
+    <string name="cli_queue_withdraw">Cancel send</string>
+    <string name="cli_queue_close">Close</string>
 </resources>

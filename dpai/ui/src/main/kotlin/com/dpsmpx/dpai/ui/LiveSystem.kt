@@ -636,6 +636,7 @@ class LiveSystem(
             status = Screens.sessionStatus(record, orchestrator.tasks.tasks[task]?.state, running), workingFor = working,
             noSend = Screens.noSend(id, orchestrator.sessions, orchestrator.tasks),
             executor = record?.let { orchestrator.accounts.slots[it.slot]?.executor } ?: com.dpsmpx.dpai.core.ids.Executor.CLAUDE,
+            queued = orchestrator.queuedFor(id),
         )
     }
 

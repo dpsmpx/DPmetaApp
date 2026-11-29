@@ -13,6 +13,7 @@ import com.dpsmpx.dpai.monitoring.SelfDiagnosis
 import com.dpsmpx.dpai.monitoring.SystemHealth
 import com.dpsmpx.dpai.monitoring.Timeline
 import com.dpsmpx.dpai.monitoring.UsageReport
+import com.dpsmpx.dpai.orchestrator.QueuedMessage
 import com.dpsmpx.dpai.orchestrator.review.Review
 import com.dpsmpx.dpai.sessions.LiveTurn
 import com.dpsmpx.dpai.sessions.SessionRecord
@@ -99,6 +100,7 @@ data class SessionScreen(
     val workingFor: String? = null,
     /** Исполнитель сессии — исполнитель её слота (D-100): от него подсказка поля и варианты модели (AI:A-10). */
     val executor: com.dpsmpx.dpai.core.ids.Executor = com.dpsmpx.dpai.core.ids.Executor.CLAUDE,
+    val queued: List<QueuedMessage> = emptyList(),
 )
 
 /** Состояние сессии одним знаком в заголовке окна (D-61): идёт, готово, ошибка или ждёт. */
