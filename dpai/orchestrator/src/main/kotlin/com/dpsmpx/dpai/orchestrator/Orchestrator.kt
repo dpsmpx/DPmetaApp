@@ -2431,6 +2431,7 @@ class Orchestrator(
             val saved = setQueued(task, list + QueuedMessage(clean, clock.now(), model?.trim()?.ifEmpty { null }, effort?.trim()?.ifEmpty { null },
                 ids.next(IdKinds.OPERATION)))
             if (saved is Outcome.Failure) return saved
+            say(task, ChatRole.EVENT, "в очереди до завершения хода", session)
             return Outcome.success(tasks.tasks.getValue(task).state)
         }
         reopenForTurn(task)?.let { return it }
