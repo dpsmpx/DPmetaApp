@@ -946,7 +946,7 @@ class Orchestrator(
             is Outcome.Failure -> return contextFailed(task, session, r)
         }
         // Сессия провайдера продолжается — рабочий набор и итог хода она помнит сама (D-41).
-        val bundle = when (val c = context(task, t.objective, efficiency.context.policy(window, budgetMode), workingSet = !plan.reuseProvider, profile = profile)) {
+        val bundle = when (val c = context(task, t.objective, efficiency.context.policy(window, budgetMode), workingSet = !plan.reuseProvider, launchProfile = profile)) {
             is Outcome.Success -> c.value
             is Outcome.Failure -> return contextFailed(task, session, c)
         }
@@ -1100,8 +1100,8 @@ class Orchestrator(
     }
 
     /** Контекст хода (`docs/CONTEXT_MODEL.md`, §2; `docs/EFFICIENCY.md`, §3): источники проекта, handoff, итог проверки. */
-    private fun context(task: TaskId, objective: String, policy: ContextPolicy, workingSet: Boolean = true, profile: ContextProfile? = null): Outcome<ContextBundle> {
-        val activeProfile = profile ?: when (val r = config.contextProfile()) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
+    private fun context(task: TaskId, objective: String, policy: ContextPolicy, workingSet: Boolean = true, launchProfile: ContextProfile? = null): Outcome<ContextBundle> {
+        val profile = launchProfile ?: when (val r = config.contextProfile()) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
         if (profile.restricted) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "нативный исполнитель не обеспечивает область ограниченного профиля; используйте API-чат")
         val record = tasks.tasks[task] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "задача контекста удалена")
         val path = treePath(task)
@@ -1110,7 +1110,7 @@ class Orchestrator(
         if (path?.let { git?.status(it)?.valueOrNull()?.head } != head)
             return Outcome.failure(DiagCode.STATE_CONFLICT, "HEAD изменился во время подготовки контекста")
         val stamp = ContextSource("context:binding", SourceLevel.PROJECT, config.project, Sensitivity.INTERNAL, Origin.REPOSITORY,
-            "Профиль: ${activeProfile.mode}, ревизия ${activeProfile.revision}. HEAD: ${head ?: "UNKNOWN"}; root: ${path ?: "UNKNOWN"}. Снимок файлов не атомарен.")
+            "Профиль: ${profile.mode}, ревизия ${profile.revision}. HEAD: ${head ?: "UNKNOWN"}; root: ${path ?: "UNKNOWN"}. Снимок файлов не атомарен.")
         val previous = contextOf[task] ?: storedContext(task)
         val handoff = handoffs.latest(task)
         // Свежая сессия после прошлых (другой слот, перенос, контрольная точка — D-66): переписка и фоновые процессы.
@@ -1118,7 +1118,7 @@ class Orchestrator(
         val carried = if (fresh) listOfNotNull(transcriptSource(task), backgroundSource(task)) else emptyList()
         val sources = config.sources(task) + material + stamp + listOfNotNull(environment(), handoff?.asSource(workingSet), toolOf[task], codeMapSource(task)) + carried
         val out = ContextAssembler.assemble(
-            previous?.id ?: ids.next(IdKinds.CONTEXT), task, config.project, objective, handoff?.nextAction, sources, clock.now(), previous, activeProfile.policy(policy),
+            previous?.id ?: ids.next(IdKinds.CONTEXT), task, config.project, objective, handoff?.nextAction, sources, clock.now(), previous, profile.policy(policy),
         )
         val bundle = out.valueOrNull() ?: return out
         if (contextOf[task] !== bundle) saveTaskDocument("context", task, bundle.toJson())
