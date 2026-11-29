@@ -253,9 +253,11 @@ class Accounts(val policy: AccountPolicy = AccountPolicy()) {
         exclude: AccountId? = null,
         /** Исполнитель задачи (D-100): слоты только его; `null` — любой (прежние вызовы). */
         executor: Executor? = null,
+        /** Продолжение опроса требует каталог исходной сессии. */
+        requiredSlot: AccountId? = null,
     ): Outcome<Lease> {
         state.slotOf(session)?.let { s ->
-            return if (s.sessions[session] == task) {
+            return if (s.sessions[session] == task && (requiredSlot == null || requiredSlot == s.id)) {
                 Outcome.success(Lease(s.id, s.subscriptionId, emptyList()))
             } else {
                 Outcome.failure(DiagCode.ACCOUNT_LEASE_CONFLICT, "сессия уже арендует слот ${s.id} для другой задачи", "session $session")
@@ -268,7 +270,7 @@ class Accounts(val policy: AccountPolicy = AccountPolicy()) {
         // ревьюером по выбору — не переход подписки D-57, его правила к нему не применяются.
         val previous = s1.taskSubscription[task]?.get(executor ?: Executor.CLAUDE)
         val candidates = s1.slots.values
-            .filter { it.state == AccountState.AVAILABLE && (target == null || it.targetId == target) && it.id != exclude && (executor == null || it.executor == executor) }
+            .filter { (requiredSlot == null || it.id == requiredSlot) && it.state == AccountState.AVAILABLE && (target == null || it.targetId == target) && it.id != exclude && (executor == null || it.executor == executor) }
             .filter { slot ->
                 val sub = s1.subscriptions.getValue(slot.subscriptionId)
                 // Чужую задачу подписка у предела не берёт и срочную (D-57): переход ради того, чтобы сразу

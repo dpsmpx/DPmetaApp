@@ -1,8 +1,10 @@
 package com.dpsmpx.dpai.execution
 
+import com.dpsmpx.dpai.core.chat.PollQuestion
 import com.dpsmpx.dpai.core.clock.ManualClock
 import com.dpsmpx.dpai.core.clock.RandomSource
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.ids.Executor
 import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.ids.ProviderSessionId
@@ -76,6 +78,7 @@ class MockRunnerTest {
             MockScenario.REVIEW_PASS to Expect(TurnStatus.COMPLETED, null),
             MockScenario.REVIEW_BLOCK to Expect(TurnStatus.COMPLETED, null),
             MockScenario.REVIEW_NO_SCHEMA to Expect(TurnStatus.COMPLETED, null),
+            MockScenario.CHAT_POLL to Expect(TurnStatus.COMPLETED, null),
         )
         assertEquals(MockScenario.entries.toSet(), expected.keys, "у каждого сценария ТЗ, §89 — ожидание")
         for ((scenario, want) in expected) {
@@ -95,6 +98,19 @@ class MockRunnerTest {
             if (scenario == MockScenario.SLOW_OUTPUT) assertTrue(polls > 3, "медленный вывод приходит частями")
             // Ответ ревью по схеме (D-73) — в `structured_output`; без схемы — только текст.
             assertEquals(scenario in setOf(MockScenario.REVIEW_PASS, MockScenario.REVIEW_BLOCK), t.structured != null, "$scenario: ${t.structured}")
+        }
+    }
+
+    @Test
+    fun everyCliProvidesTheFinalPollText() {
+        for (executor in Executor.entries) {
+            val r = runner(MockScenario.CHAT_POLL)
+            val s = ids.next(IdKinds.SESSION)
+            assertTrue(r.start(s, ClaudeRequest("предложи варианты", executor = executor)).isSuccess, executor.key)
+            while (r.advance(s)) continue
+            val turn = finished(drain(r, s))
+            assertEquals(TurnStatus.COMPLETED, turn.status, executor.key)
+            assertEquals(listOf("Сборку", "Тесты"), PollQuestion.extract(turn.text.orEmpty())?.second?.options, executor.key)
         }
     }
 

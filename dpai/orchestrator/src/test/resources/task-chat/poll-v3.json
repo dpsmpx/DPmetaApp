@@ -1,0 +1,18 @@
+{
+  "format": "dpai.task-chat",
+  "version": 3,
+  "entries": [
+    {
+      "at": 5,
+      "role": "ASSISTANT",
+      "text": "",
+      "session": "ses_01J9ZQ3K8M7N6P5R4S3T2V1W0X",
+      "poll": {
+        "id": "op_01J9ZQ3K8M7N6P5R4S3T2V1W0X",
+        "question": {"question":"Что проверить?","options":["Сборку","Тесты"],"allowText":false},
+        "executor": "codex",
+        "answer": "Тесты"
+      }
+    }
+  ]
+}

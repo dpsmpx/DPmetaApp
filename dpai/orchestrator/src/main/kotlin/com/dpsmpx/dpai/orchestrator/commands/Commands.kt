@@ -161,6 +161,17 @@ sealed interface Command {
         override val operation: String get() = if (fresh) "session.fresh" else "session.send"
     }
 
+    /** Выбор в опросе последнего завершённого рабочего хода. */
+    data class AnswerChatPoll(
+        val session: com.dpsmpx.dpai.core.ids.SessionId,
+        val poll: com.dpsmpx.dpai.core.ids.OperationId,
+        val option: Int?,
+        val text: String?,
+        override val key: String? = null,
+    ) : Command {
+        override val operation: String get() = "session.answer-poll"
+    }
+
     /** Отзывает одну запись из показанного пользователю снимка очереди задачи. */
     data class WithdrawQueuedMessage(
         val session: com.dpsmpx.dpai.core.ids.SessionId,

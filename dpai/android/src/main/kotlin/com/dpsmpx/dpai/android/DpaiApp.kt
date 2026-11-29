@@ -721,6 +721,10 @@ private fun SessionPane(screen: SessionScreen?, model: DemoModel, events: Boolea
     }
     // Чат сессии (D-59): все сообщения задачи в одной ленте, ввод внизу, управление ходом; имя и состояние — в заголовке (D-61).
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val ids = remember { com.dpsmpx.dpai.core.ids.IdGenerator(com.dpsmpx.dpai.core.clock.Clock.SYSTEM, com.dpsmpx.dpai.core.clock.RandomSource.secure()) }
+    var answering by remember(screen.session) { mutableStateOf(false) }
+    var pollProblem by remember(screen.session) { mutableStateOf<String?>(null) }
     val shown = if (events) screen.timeline.size else screen.chat.size
 
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -769,14 +773,42 @@ private fun SessionPane(screen: SessionScreen?, model: DemoModel, events: Boolea
                 }
             } else {
                 if (screen.chat.isEmpty()) item { Text("Сообщений пока нет: лента пишется с этой версии приложения.", style = MaterialTheme.typography.bodySmall) }
-                val keys = contentKeys(screen.chat) { "${it.time}|${it.mine}|${it.event}|${it.thinking}|${it.assistantSession?.value}|${it.text.hashCode()}|${it.work.hashCode()}" }
+                val keys = contentKeys(screen.chat) { "${it.time}|${it.mine}|${it.event}|${it.thinking}|${it.assistantSession?.value}|${it.text.hashCode()}|${it.work.hashCode()}|${it.poll?.id?.value}" }
                 items(screen.chat.size, key = { "c:${keys[it]}" }) { i ->
                     val line = screen.chat[i]
-                    com.dpsmpx.dpai.chatui.ChatMessageView(line, author = screen.executor.title.takeIf { line.here }, artifacts = { rendered ->
-                        val task = screen.task
-                        val session = line.assistantSession
-                        if (task != null && session != null) ChatArtifactCards(ChatArtifactFiles.Cli(model, session, task), rendered)
-                    })
+                    val poll = line.poll
+                    val onAnswer: ((Int?, String) -> Unit)? = if (poll != null && poll.id == screen.openPoll) {
+                        { option, text ->
+                            if (!answering) {
+                                answering = true
+                                pollProblem = null
+                                val key = ids.next(com.dpsmpx.dpai.core.ids.IdKinds.OPERATION).value
+                                scope.launch {
+                                    try {
+                                        val later = CompletableDeferred<Outcome<Any?>>()
+                                        val immediate = withContext(Dispatchers.IO) {
+                                            model.command(Command.AnswerChatPoll(screen.session, poll.id, option, text.takeIf { option == null }, key),
+                                                onLater = { later.complete(it) })
+                                        }
+                                        val result = if (Answers.queued(immediate)) later.await() else immediate
+                                        pollProblem = (result as? Outcome.Failure)?.errors?.firstOrNull()?.message
+                                    } finally { answering = false }
+                                }
+                            }
+                        }
+                    } else null
+                    com.dpsmpx.dpai.chatui.ChatMessageView(line, author = poll?.executor?.title ?: screen.executor.title.takeIf { line.here },
+                        poll = poll?.let {
+                            { com.dpsmpx.dpai.chatui.ChatPollCard(it.id.value, it.question.text, it.question.options,
+                                if (it.question.allowText) com.dpsmpx.dpai.core.chat.PollQuestion.MAX_ANSWER else 0,
+                                it.answer, answering, onAnswer) }
+                        },
+                        artifacts = { rendered ->
+                            val task = screen.task
+                            val session = line.assistantSession
+                            if (task != null && session != null) ChatArtifactCards(ChatArtifactFiles.Cli(model, session, task), rendered)
+                        },
+                    )
                 }
             }
             // Ход идёт (D-59): одной строкой — медленно крутящийся кружок и «работает N мин»; без инструментов и команд.
@@ -785,6 +817,7 @@ private fun SessionPane(screen: SessionScreen?, model: DemoModel, events: Boolea
             }
         }
         HorizontalDivider()
+        pollProblem?.let { DiagnosticText(it, Modifier.padding(horizontal = 10.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
         if (!events) com.dpsmpx.dpai.chatui.ChatTotalUsage(screen.chatTokens)
         ChatInput(screen, model, inputMax)
     }

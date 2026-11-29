@@ -3,12 +3,15 @@ package com.dpsmpx.dpai.orchestrator
 import com.dpsmpx.dpai.accounts.AccountEvent
 import com.dpsmpx.dpai.accounts.Accounts
 import com.dpsmpx.dpai.accounts.AccountsState
+import com.dpsmpx.dpai.accounts.AiAdmission
+import com.dpsmpx.dpai.accounts.AiModelRef
 import com.dpsmpx.dpai.contexts.ContextAssembler
 import com.dpsmpx.dpai.contexts.ContextPolicy
 import com.dpsmpx.dpai.contexts.ContextProfile
 import com.dpsmpx.dpai.contexts.SourceLevel
 import com.dpsmpx.dpai.orchestrator.efficiency.BudgetMode
 import com.dpsmpx.dpai.orchestrator.efficiency.Continuation
+import com.dpsmpx.dpai.orchestrator.efficiency.ContinuationPlan
 import com.dpsmpx.dpai.orchestrator.efficiency.EfficiencyPolicy
 import com.dpsmpx.dpai.orchestrator.efficiency.ModelRouter
 import com.dpsmpx.dpai.orchestrator.efficiency.WorkingSet
@@ -16,6 +19,7 @@ import com.dpsmpx.dpai.security.Origin
 import com.dpsmpx.dpai.security.Sensitivity
 import com.dpsmpx.dpai.sessions.PromptFacts
 import com.dpsmpx.dpai.sessions.PromptMode
+import com.dpsmpx.dpai.sessions.SessionRecord
 import com.dpsmpx.dpai.tasks.TaskPolicy
 import com.dpsmpx.dpai.tasks.FindingSeverity
 import com.dpsmpx.dpai.tasks.ReviewRecord
@@ -34,6 +38,7 @@ import com.dpsmpx.dpai.core.clock.Clock
 import com.dpsmpx.dpai.core.clock.RandomSource
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.Diagnostic
+import com.dpsmpx.dpai.core.diagnostics.Redactor
 import com.dpsmpx.dpai.core.events.EventEnvelope
 import com.dpsmpx.dpai.core.events.EventType
 import com.dpsmpx.dpai.core.events.StreamRef
@@ -43,6 +48,7 @@ import com.dpsmpx.dpai.core.ids.ContextId
 import com.dpsmpx.dpai.core.ids.ExecutionTargetId
 import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.ids.OperationId
 import com.dpsmpx.dpai.core.ids.ProjectId
 import com.dpsmpx.dpai.core.ids.ProviderSessionId
 import com.dpsmpx.dpai.core.ids.SessionId
@@ -675,6 +681,7 @@ class Orchestrator(
         // контур оболочка — открыв журнал заново, когда место есть.
         if (journal.isBroken || externalPause()) return
         runCommands()
+        resumeAnsweredPolls()
         deliverIdleQueues()
         commitTasks(tasksLogic.promote(tasks, clock.now()))
         resumeAfterLogin()
@@ -702,7 +709,8 @@ class Orchestrator(
         // Перенесённая задача (D-77) — только на target, где есть слот, кроме исключённого: иначе план ставил бы
         // её на тот же target, и она ждала бы там, хотя на другом место есть.
         val elsewhere = { t: com.dpsmpx.dpai.tasks.TaskRecord, target: ExecutionTargetId ->
-            t.excludedSlot == null || accounts.slots.values.any { it.targetId == target && it.id != t.excludedSlot && !it.disabled }
+            if (t.lastReason == DiagCode.CHAT_POLL_WAITING) lastWork(t.id)?.target == target
+            else t.excludedSlot == null || accounts.slots.values.any { it.targetId == target && it.id != t.excludedSlot && !it.disabled }
         }
         for (a in tasksLogic.plan(tasks, clock.now(), offers, elsewhere).take(room)) {
             runCommands()
@@ -855,13 +863,27 @@ class Orchestrator(
         if (modelAdmissionWaiting(task)) return
         val t = tasks.tasks.getValue(task)
         val session = ids.next(IdKinds.SESSION)
+        val pollOrigin = if (t.lastReason == DiagCode.CHAT_POLL_WAITING) lastWork(task) ?: return else null
+        val poll = if (pollOrigin != null) {
+            val saved = latestPoll(task, pollOrigin.id)?.poll?.takeIf { it.answer != null } ?: return
+            if (!pollSlotMatches(pollOrigin, saved.executor)) {
+                waiting(task, "исходный слот опроса недоступен", DiagCode.CHAT_POLL_WAITING)
+                return
+            }
+            val admitted = AiAdmission.global.check(AiModelRef.native(saved.executor, pollOrigin.usage.lastPrompt?.model))
+            if (admitted is Outcome.Failure) {
+                waiting(task, admitted.errors.first().message, DiagCode.CHAT_POLL_WAITING)
+                return
+            }
+            saved
+        } else null
         // План выбирает target по месту, не по пределам: его подписка могла упереться в предел пяти часов
         // или недели — тогда задача уходит на свободный слот другой подписки, если та принимает (D-56).
         var target = planned
         var lease: Outcome<Accounts.Lease> = Outcome.failure(DiagCode.ACCOUNT_NONE_AVAILABLE, "нет target", "task $task")
         var first: Outcome.Failure? = null
         // Перенос человеком (D-66): только выбранный слот; занят или недоступен — задача ждёт его.
-        val pin = pinned(task)
+        val pin = pollOrigin?.target ?: pinned(task)
         val order = if (pin != null) {
             listOf(pin).filter { p -> p !in control.disabledTargets && targets.any { it.id == p } && activeOn(p) < (targets.first { it.id == p }.maxSessions) }
         } else {
@@ -872,13 +894,14 @@ class Orchestrator(
             return
         }
         // Дерево на другом target (D-50) — маршрут MCP есть только у Claude Code.
-        if (config.remote != null && t.policy.executor != Executor.CLAUDE) {
+        if (config.remote != null && (poll?.executor ?: t.policy.executor) != Executor.CLAUDE) {
             waiting(task, "ход с деревом на другом target ведёт только Claude Code, а исполнитель задачи — ${t.policy.executor.title}")
             return
         }
         // Исполнитель задачи, а у всех его слотов предел — следующий по кругу (D-100), но только по
         // настройке человека (D-165): без неё задача ждёт своего исполнителя, а человек решает, кому передать.
         val executors = when {
+            poll != null -> listOf(poll.executor)
             config.remote != null -> listOf(Executor.CLAUDE)
             control.autoExecutorSwitch -> listOf(t.policy.executor) + com.dpsmpx.dpai.accounts.ExecutorHandover.after(Executor.entries, t.policy.executor)
             else -> listOf(t.policy.executor)
@@ -886,7 +909,8 @@ class Orchestrator(
         executors@ for (x in executors) {
             for (candidate in order) {
                 lease = accountsLogic.lease(
-                    accounts, session, task, clock.now(), candidate, urgent = t.priority.ordinal <= Priority.HIGH.ordinal, exclude = t.excludedSlot, executor = x,
+                    accounts, session, task, clock.now(), candidate, urgent = t.priority.ordinal <= Priority.HIGH.ordinal, exclude = t.excludedSlot.takeIf { poll == null },
+                    executor = x, requiredSlot = pollOrigin?.slot,
                 )
                 if (lease is Outcome.Success) {
                     target = candidate
@@ -898,13 +922,17 @@ class Orchestrator(
             if (!accountsLogic.exhausted(accounts, x, clock.now())) break
         }
         if (lease is Outcome.Failure) {
-            // Свободного слота нет: задача ждёт следующего такта — и человек видит почему (раньше — молча).
+            if (pollOrigin != null) {
+                waiting(task, "ждёт исходный слот опроса ${slotLabel(pollOrigin.target)}", DiagCode.CHAT_POLL_WAITING)
+                return
+            }
+            // Свободного слота нет: задача ждёт следующего такта и сообщает причину.
             val moved = t.excludedSlot?.let { "задача перенесена со слота $it — другого слота нет: " }.orEmpty()
             val offer = handoverOffer(task)?.let { "; $it" }.orEmpty()
             waiting(task, moved + (first ?: lease).errors.first().message + offer)
             return
         }
-        if (pin != null) setPin(task, null)
+        if (pin != null && poll == null) setPin(task, null)
         lastWaiting.remove(task)
         val slot = lease.valueOrNull()!!.slot
         // Кому передана задача (D-56): подписка и каталог слота — в уведомлении и журнале приложения.
@@ -923,15 +951,16 @@ class Orchestrator(
         // Последняя сессия задачи: продолжение создаётся в ту же миллисекунду, что и handoff, — при равном
         // времени решает id (монотонен), а не порядок обхода (разница при `--resume` теряла бы версию).
         // Сессии ревью (D-73) не продолжаются работой: у них свой prompt и только чтение.
-        val previous = lastWork(task)
+        val previous = pollOrigin ?: lastWork(task)
         val handoff = handoffs.latest(task)
         val continues = previous?.takeIf {
-            (it.state == SessionState.CANCELLED && it.lastReason == DiagCode.SESSION_HANDED_OFF) ||
+            poll != null || (it.state == SessionState.CANCELLED && it.lastReason == DiagCode.SESSION_HANDED_OFF) ||
                 // Запрос человека в эту сессию (D-42): новый ход той же сессии провайдера или свежая с handoff.
                 (handoff?.session == it.id && (handoff.reason == HandoffReason.MANUAL || handoff.reason == HandoffReason.TURN_FINISHED)) ||
                 (efficiency.feedVerification && it.state == SessionState.COMPLETED && handoff?.session == it.id && handoff.reason == HandoffReason.VERIFICATION_FAILED)
         }
-        val plan = Continuation.plan(
+        val plan = if (poll != null) ContinuationPlan(PromptMode.FULL, true, "ответ на опрос исходной сессии")
+        else Continuation.plan(
             continues, handoff?.takeIf { it.session == continues?.id }, sessions, slot, target, efficiency.resume, efficiency.context.defaultWindow,
         )
         val provider = continues?.provider?.takeIf { plan.reuseProvider } ?: ProviderSessionId.newUuid(random)
@@ -953,16 +982,24 @@ class Orchestrator(
             is Outcome.Failure -> return contextFailed(task, session, r)
         }
         // Сессия провайдера продолжается — рабочий набор и итог хода она помнит сама (D-41).
-        val bundle = when (val c = context(task, t.objective, efficiency.context.policy(window, budgetMode), workingSet = !plan.reuseProvider, launchProfile = profile)) {
+        val pollReply = poll?.answer?.let { poll.question.replyText(it) }
+        val bundle = when (val c = context(task, t.objective, efficiency.context.policy(window, budgetMode),
+            workingSet = !plan.reuseProvider, launchProfile = profile, pollReply = pollReply)) {
             is Outcome.Success -> c.value
             is Outcome.Failure -> return contextFailed(task, session, c)
         }
         val composed = PromptRenderer.compose(bundle, seen?.sources?.associate { it.key to it.hash }.orEmpty(),
-            artifactLinks = bindChatArtifacts(task, session, profile))
+            artifactLinks = bindChatArtifacts(task, session, profile), chatPolls = documents != null)
         sentOf[task] = bundle
         // Лестница моделей и класс задачи (D-40) — у Claude; у Codex и Gemini — модель и усилие политики,
         // если задача и шла к этому исполнителю (после перехода у предела они не переносятся, D-100).
-        val route = if (slotExec == Executor.CLAUDE) {
+        val route = if (pollOrigin != null) {
+            val prior = pollOrigin.usage.lastPrompt
+            com.dpsmpx.dpai.orchestrator.efficiency.RouteDecision(
+                model = prior?.model, effort = prior?.effort, fallbackModel = null, subagents = router.route(t, budgetMode).subagents,
+                route = "poll:${slotExec.key}",
+            )
+        } else if (slotExec == Executor.CLAUDE) {
             router.route(t, budgetMode)
         } else {
             val own = t.policy.executor == slotExec
@@ -1107,7 +1144,8 @@ class Orchestrator(
     }
 
     /** Контекст хода (`docs/CONTEXT_MODEL.md`, §2; `docs/EFFICIENCY.md`, §3): источники проекта, handoff, итог проверки. */
-    private fun context(task: TaskId, objective: String, policy: ContextPolicy, workingSet: Boolean = true, launchProfile: ContextProfile? = null): Outcome<ContextBundle> {
+    private fun context(task: TaskId, objective: String, policy: ContextPolicy, workingSet: Boolean = true,
+                        launchProfile: ContextProfile? = null, pollReply: String? = null): Outcome<ContextBundle> {
         val profile = launchProfile ?: when (val r = config.contextProfile()) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
         if (profile.restricted) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "нативный исполнитель не обеспечивает область ограниченного профиля; используйте API-чат")
         val record = tasks.tasks[task] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "задача контекста удалена")
@@ -1119,13 +1157,13 @@ class Orchestrator(
         val stamp = ContextSource("context:binding", SourceLevel.PROJECT, config.project, Sensitivity.INTERNAL, Origin.REPOSITORY,
             "Профиль: ${profile.mode}, ревизия ${profile.revision}. HEAD: ${head ?: "UNKNOWN"}; root: ${path ?: "UNKNOWN"}. Снимок файлов не атомарен.")
         val previous = contextOf[task] ?: storedContext(task)
-        val handoff = handoffs.latest(task)
+        val handoff = handoffs.latest(task).takeIf { pollReply == null }
         // Свежая сессия после прошлых (другой слот, перенос, контрольная точка — D-66): переписка и фоновые процессы.
         val fresh = workingSet && sessions.sessions.values.count { it.task == task } > 1
         val carried = if (fresh) listOfNotNull(transcriptSource(task), backgroundSource(task)) else emptyList()
         val sources = config.sources(task) + material + stamp + listOfNotNull(environment(), handoff?.asSource(workingSet), toolOf[task], codeMapSource(task)) + carried
         val out = ContextAssembler.assemble(
-            previous?.id ?: ids.next(IdKinds.CONTEXT), task, config.project, objective, handoff?.nextAction, sources, clock.now(), previous, profile.policy(policy),
+            previous?.id ?: ids.next(IdKinds.CONTEXT), task, config.project, objective, pollReply ?: handoff?.nextAction, sources, clock.now(), previous, profile.policy(policy),
         )
         val bundle = out.valueOrNull() ?: return out
         if (contextOf[task] !== bundle) saveTaskDocument("context", task, bundle.toJson())
@@ -1170,16 +1208,22 @@ class Orchestrator(
             backgroundOf[task] = list
             saveTaskDocument("background", task, BackgroundJobs.toJson(list))
         }
+        val after = sessions.sessions.getValue(session)
         if (step.chat.isNotEmpty()) {
-            val task = sessions.sessions.getValue(session).task
-            say(task, step.chat.map { c ->
+            val entries = step.chat.map { c ->
                 val role = when (c.kind) {
                     com.dpsmpx.dpai.sessions.ChatPiece.Kind.THINKING -> ChatRole.THINKING
                     com.dpsmpx.dpai.sessions.ChatPiece.Kind.TEXT -> ChatRole.ASSISTANT
                     com.dpsmpx.dpai.sessions.ChatPiece.Kind.FINISHED -> ChatRole.EVENT
                 }
                 TaskChat.entry(c.at, role, c.text, session).copy(work = c.work)
-            })
+            }
+            val final = step.turns.lastOrNull()?.text
+            val executor = accounts.slots[after.slot]?.executor
+            if (documents != null && final != null && executor != null && after.review == null && after.state == SessionState.COMPLETED) {
+                val history = TaskChat.append(chat(after.task), entries)
+                setChat(after.task, TaskChat.addPoll(history, session, clock.now(), final, executor) { ids.next(IdKinds.OPERATION) })
+            } else say(after.task, entries)
         }
         // Ход кончился не итогом — одной строкой в ленте (D-59): почему модель остановилась.
         step.turns.filter { it.status != com.dpsmpx.dpai.execution.claude.TurnStatus.COMPLETED }.forEach { t ->
@@ -1187,7 +1231,6 @@ class Orchestrator(
             // Словами, а не `failed · КОД` (D-89): код — в журнале.
             say(sessions.sessions.getValue(session).task, ChatRole.EVENT, "ход ${Words.turn(t.status.name)}" + (why?.let { " — ${Words.reason(it)}" } ?: ""), session)
         }
-        val after = sessions.sessions.getValue(session)
         // Вердикт ревью — по схеме у Claude, JSON в тексте у Codex и Gemini (D-100).
         if (after.review != null) step.turns.lastOrNull()?.let { reviewOutput[session] = it.structured ?: Review.structuredFromText(it.text) }
         if (after.state != before) reaction(after)
@@ -1196,6 +1239,7 @@ class Orchestrator(
     private fun react(task: TaskId, session: SessionId, state: SessionState) {
         // Сессия ревью (D-73) — свой итог: находки, а не работа задачи.
         sessions.sessions[session]?.review?.let { return reactReview(task, session, it, state) }
+        if (state == SessionState.COMPLETED && parkForPoll(task, session)) return
         // Сообщения, ждавшие конца хода (D-60): ход кончился или прерван — они уходят в ту же сессию раньше проверки.
         if ((state == SessionState.COMPLETED || state == SessionState.PAUSED) && queued(task).isNotEmpty()) {
             deliverQueued(task, session, state)
@@ -1990,7 +2034,7 @@ class Orchestrator(
                 .maxWithOrNull(compareBy<com.dpsmpx.dpai.sessions.SessionRecord>({ it.createdAt.epochMillis }, { it.turn }, { it.id.value }))
             if (last?.state != SessionState.COMPLETED) continue
             if (t.state == TaskState.RUNNING) {
-                finish(t.id, last.id)
+                if (!parkForPoll(t.id, last.id)) finish(t.id, last.id)
             } else {
                 val tree = treeOf[t.id]?.let { worktrees.worktrees[it] }
                 afterVerified(t.id, last.id, tree, tree?.path ?: config.worktreeRoot ?: ".")
@@ -2147,6 +2191,7 @@ class Orchestrator(
             is Command.SendToSession -> record(command, provenance) {
                 sendToSession(command.session, command.text, command.model, command.effort, command.fresh, afterCurrent = command.afterCurrent)
             }
+            is Command.AnswerChatPoll -> record(command, provenance) { answerChatPoll(command) }
             is Command.WithdrawQueuedMessage -> record(command, provenance) { withdrawQueued(command.session, command.revision, command.index) }
             is Command.SetNearPercent -> record(command, provenance) {
                 when (val r = accountsLogic.setNearPercent(accounts, command.subscription, command.percent, clock.now())) {
@@ -2479,11 +2524,15 @@ class Orchestrator(
      * незанятого состояния — в `READY` или очередь; счётчики сброшены,
      * удержание снято. `null` — получилось, иначе отказ.
      */
-    private fun reopenForTurn(task: TaskId): Outcome.Failure? {
+    private fun reopenForTurn(task: TaskId, reason: DiagCode? = null): Outcome.Failure? {
         val t = tasks.tasks.getValue(task)
         val now = clock.now()
         val route: List<Pair<TaskState, com.dpsmpx.dpai.core.state.TransitionMode>> = when (t.state) {
-            TaskState.READY, TaskState.QUEUED, TaskState.BACKLOG -> emptyList()
+            TaskState.READY -> if (reason == null && t.lastReason == DiagCode.CHAT_POLL_WAITING) {
+                // Обычный запрос человека заменяет ответ, который ждал исходный слот.
+                listOf(TaskState.QUEUED to com.dpsmpx.dpai.core.state.TransitionMode.ORDINARY)
+            } else emptyList()
+            TaskState.QUEUED, TaskState.BACKLOG -> emptyList()
             TaskState.BLOCKED, TaskState.WAITING -> listOf(TaskState.READY to com.dpsmpx.dpai.core.state.TransitionMode.ORDINARY)
             TaskState.FAILED -> listOf(TaskState.QUEUED to com.dpsmpx.dpai.core.state.TransitionMode.EXPLICIT)
             TaskState.CANCELLED, TaskState.DONE -> listOf(
@@ -2498,7 +2547,8 @@ class Orchestrator(
         if (t.held) es += TaskEvent.HoldChanged(task, false, now)
         var st = Tasks.applyAll(tasks, es)
         for ((to, mode) in route) {
-            when (val r = tasksLogic.move(st, task, to, now, DiagCode.CANCELLED_BY_USER.takeIf { to == TaskState.READY && t.state == TaskState.BLOCKED }, mode = mode)) {
+            when (val r = tasksLogic.move(st, task, to, now,
+                reason ?: DiagCode.CANCELLED_BY_USER.takeIf { to == TaskState.READY && t.state == TaskState.BLOCKED }, mode = mode)) {
                 is Outcome.Failure -> return r
                 is Outcome.Success -> {
                     es += r.value
@@ -2508,6 +2558,56 @@ class Orchestrator(
         }
         commitTasks(es)
         return null
+    }
+
+    private fun latestPoll(task: TaskId, session: SessionId): ChatEntry? =
+        chat(task).lastOrNull { it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT }
+            ?.takeIf { it.session == session && it.poll != null }
+
+    private fun pollSlotMatches(origin: SessionRecord, executor: Executor): Boolean =
+        accounts.slots[origin.slot]?.let {
+            it.targetId == origin.target && it.configDir == origin.configDir &&
+                it.subscriptionId == origin.subscription && it.executor == executor
+        } == true
+
+    private fun parkForPoll(task: TaskId, session: SessionId): Boolean {
+        if (latestPoll(task, session)?.poll?.let { it.answer == null } != true || lastWork(task)?.id != session) return false
+        val waiting = tasksLogic.move(tasks, task, TaskState.WAITING, clock.now(), DiagCode.CHAT_POLL_WAITING).valueOrNull() ?: return false
+        releaseTree(task, session)
+        commitTasks(waiting)
+        progress(task, NotificationCategory.BLOCKED, "Модель ждёт ответа", "Опрос в чате задачи")
+        return true
+    }
+
+    fun openPoll(session: SessionId): OperationId? {
+        val record = sessions.sessions[session]?.takeIf { it.review == null && it.state == SessionState.COMPLETED } ?: return null
+        val task = tasks.tasks[record.task]?.takeIf { it.state == TaskState.WAITING && it.lastReason == DiagCode.CHAT_POLL_WAITING } ?: return null
+        if (lastWork(task.id)?.id != session) return null
+        return latestPoll(task.id, session)?.poll?.takeIf { it.answer == null }?.id
+    }
+
+    private fun answerChatPoll(command: Command.AnswerChatPoll): Outcome<TaskState> {
+        if (openPoll(command.session) != command.poll) return Outcome.failure(DiagCode.REQUEST_NOT_PENDING, "опрос закрыт")
+        val record = sessions.sessions.getValue(command.session)
+        val entry = latestPoll(record.task, record.id)!!
+        val poll = entry.poll!!
+        if (!pollSlotMatches(record, poll.executor)) return Outcome.failure(DiagCode.STATE_CONFLICT, "параметры исходного слота изменились")
+        val answer = poll.question.answer(command.option, command.text.orEmpty())
+            ?.let(Redactor.STANDARD::redact)?.takeIf(poll.question::acceptsAnswer)
+            ?: return Outcome.failure(DiagCode.REQUEST_ANSWER_INVALID, "выберите допустимый ответ")
+        val history = chat(record.task).map { if (it == entry) it.copy(poll = poll.copy(answer = answer)) else it }
+        val saved = setChat(record.task, history)
+        if (saved is Outcome.Failure) return saved
+        reopenForTurn(record.task, DiagCode.CHAT_POLL_WAITING)?.let { return it }
+        return Outcome.success(tasks.tasks.getValue(record.task).state)
+    }
+
+    private fun resumeAnsweredPolls() {
+        val pending = tasks.tasks.values.filter { it.state == TaskState.WAITING && !it.held && it.lastReason == DiagCode.CHAT_POLL_WAITING }
+        for (task in pending) {
+            val origin = lastWork(task.id) ?: continue
+            if (latestPoll(task.id, origin.id)?.poll?.answer != null) reopenForTurn(task.id, DiagCode.CHAT_POLL_WAITING)
+        }
     }
 
     // ---- запросы человеку (D-44) ----
@@ -2928,7 +3028,7 @@ class Orchestrator(
             val list = queued(task).takeIf { it.isNotEmpty() } ?: continue
             if (turnRunning(task)) continue
             val current = tasks.tasks[task] ?: continue
-            if (current.held) continue
+            if (current.held || current.lastReason == DiagCode.CHAT_POLL_WAITING) continue
             val state = current.state
             if (state in setOf(TaskState.RUNNING, TaskState.IMPLEMENTED, TaskState.VERIFYING, TaskState.VERIFIED)) continue
             // Последняя рабочая сессия: сессия ревью (D-73) запросов не принимает.

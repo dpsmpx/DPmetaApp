@@ -3,6 +3,7 @@ package com.dpsmpx.dpai.orchestrator
 import com.dpsmpx.dpai.core.clock.ManualClock
 import com.dpsmpx.dpai.core.clock.RandomSource
 import com.dpsmpx.dpai.core.clock.Timestamp
+import com.dpsmpx.dpai.core.ids.Executor
 import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.result.Outcome
@@ -34,7 +35,23 @@ class TaskChatTest {
         assertTrue(list[1].text.length <= TaskChat.limit(ChatRole.THINKING) + 2, "рассуждение — кратко")
         val back = TaskChat.fromJson(JsonParser().parse(CanonicalJson.write(TaskChat.toJson(list))).valueOrNull() as JsonObject)
         assertEquals(list, back.valueOrNull())
-        assertIs<Outcome.Failure>(TaskChat.fromJson(JsonParser().parse("""{"format":"dpai.task-chat","version":3,"entries":[]}""").valueOrNull() as JsonObject))
+        assertIs<Outcome.Failure>(TaskChat.fromJson(JsonParser().parse("""{"format":"dpai.task-chat","version":${TaskChat.VERSION + 1},"entries":[]}""").valueOrNull() as JsonObject))
+    }
+
+    @Test
+    fun completedPollReplacesTheFenceAndRoundTripsWithAnEmptyBody() {
+        val s = ids.next(IdKinds.SESSION)
+        val block = "```dpai-poll\n" + """{"question":"Что проверить?","options":["Сборку","Тесты"],"allowText":false}""" + "\n```"
+        val original = listOf(TaskChat.entry(Timestamp(5), ChatRole.ASSISTANT, block, s))
+        val open = TaskChat.addPoll(original, s, Timestamp(6), block, Executor.CODEX) { ids.next(IdKinds.OPERATION) }.single()
+        assertEquals("", open.text)
+        assertEquals(Executor.CODEX, open.poll?.executor)
+        val answered = open.copy(poll = open.poll!!.copy(answer = "Тесты"))
+        val history = TaskChat.append(emptyList(), listOf(answered))
+        assertEquals(listOf(answered), TaskChat.fromJson(TaskChat.toJson(history)).valueOrNull())
+        val fixture = javaClass.getResource("/task-chat/poll-v3.json")!!.readText()
+        val stored = TaskChat.fromJson(JsonParser().parse(fixture).valueOrNull() as JsonObject).valueOrNull()!!.single().poll!!
+        assertEquals(answered.poll, stored.copy(id = answered.poll!!.id))
     }
 
     @Test

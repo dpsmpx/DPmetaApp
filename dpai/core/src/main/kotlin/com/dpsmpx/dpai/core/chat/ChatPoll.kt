@@ -19,6 +19,10 @@ data class PollQuestion(val text: String, val options: List<String>, val allowTe
         if (option == null) freeText.trim().takeIf { allowText && validAnswer(it) }
         else options.getOrNull(option)
 
+    fun acceptsAnswer(value: String): Boolean = validAnswer(value) && (allowText || value in options)
+
+    fun replyText(answer: String): String = "Ответ на вопрос «$text»:\n$answer"
+
     fun forContext(prose: String = ""): String = buildString {
         if (prose.isNotBlank()) append(prose).append("\n\n")
         append(text)
@@ -29,7 +33,7 @@ data class PollQuestion(val text: String, val options: List<String>, val allowTe
         const val MAX_ANSWER = 1000
         private const val MAX_PAYLOAD = 4096
         private const val MAX_REPLY_CHARS = 200_000
-        private const val TAG = "dpai-poll"
+        const val TAG = "dpai-poll"
         private val fence = Regex("(?m)^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?$")
 
         val prompt = """
@@ -79,7 +83,7 @@ data class PollQuestion(val text: String, val options: List<String>, val allowTe
             value.length in 1..MAX_ANSWER && value == value.trim() &&
                 value.none { it.isISOControl() && it != '\n' && it != '\r' && it != '\t' }
 
-        internal fun read(f: JsonFields): PollQuestion? {
+        fun read(f: JsonFields): PollQuestion? {
             val question = f.string("question")?.trim()
             val values = f.array("options")?.items.orEmpty()
             val options = values.mapNotNull { (it as? JsonString)?.value?.trim() }
@@ -95,7 +99,7 @@ data class PollQuestion(val text: String, val options: List<String>, val allowTe
         }
     }
 
-    internal fun toJson(): JsonObject = JsonObject.of(
+    fun toJson(): JsonObject = JsonObject.of(
         "question" to JsonString(text),
         "options" to JsonArray(options.map(::JsonString)),
         "allowText" to JsonBool(allowText),
@@ -114,7 +118,7 @@ data class ChatPoll(
     fun reply(option: Int?, freeText: String): Pair<ChatPoll, String>? {
         if (answer != null) return null
         val selected = question.answer(option, freeText) ?: return null
-        return copy(answer = selected) to "Ответ на вопрос «${question.text}»:\n$selected"
+        return copy(answer = selected) to question.replyText(selected)
     }
 
     fun toJson(): JsonObject = JsonObject(linkedMapOf<String, JsonValue>(
@@ -139,7 +143,7 @@ data class ChatPoll(
             val answer = f.optString("answer")
             f.finish()
             if (id == null || question == null || profile == null || binding == null || !bindingHash.matches(binding) ||
-                answer != null && (!PollQuestion.validAnswer(answer) || !question.allowText && answer !in question.options)) {
+                answer != null && !question.acceptsAnswer(answer)) {
                 f.diagnostics.error(DiagCode.VALUE_INVALID, "неверная запись вопроса", f.path)
                 return null
             }

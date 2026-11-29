@@ -1,9 +1,13 @@
 package com.dpsmpx.dpai.orchestrator
 
+import com.dpsmpx.dpai.core.chat.PollQuestion
 import com.dpsmpx.dpai.core.clock.Timestamp
+import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.DiagnosticCollector
 import com.dpsmpx.dpai.core.diagnostics.Redactor
+import com.dpsmpx.dpai.core.ids.Executor
 import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.ids.OperationId
 import com.dpsmpx.dpai.core.ids.SessionId
 import com.dpsmpx.dpai.core.measure.ChatTokens
 import com.dpsmpx.dpai.core.measure.ChatWork
@@ -32,10 +36,35 @@ enum class ChatRole {
 }
 
 /** Запись ленты: [session] — в какой сессии (у цели задачи — нет). */
-data class ChatEntry(val at: Timestamp, val role: ChatRole, val text: String, val session: SessionId? = null, val work: ChatWork? = null)
+data class ChatEntry(val at: Timestamp, val role: ChatRole, val text: String, val session: SessionId? = null, val work: ChatWork? = null,
+                     val poll: TaskPoll? = null)
+
+/** Опрос принадлежит сессии записи и её исполнителю. */
+data class TaskPoll(val id: OperationId, val question: PollQuestion, val executor: Executor, val answer: String? = null) {
+    internal fun toJson(): JsonObject = JsonObject(linkedMapOf<String, JsonValue>(
+        "id" to JsonString(id.value),
+        "question" to question.toJson(),
+        "executor" to JsonString(executor.key),
+    ).apply { answer?.let { put("answer", JsonString(it)) } })
+
+    companion object {
+        internal fun read(f: JsonFields): TaskPoll? {
+            val id = f.string("id")?.let { IdKinds.OPERATION.parse(it).valueOrNull() }
+            val question = f.obj("question")?.let(PollQuestion::read)
+            val executor = f.string("executor")?.let(Executor::byKey)
+            val answer = f.optString("answer")
+            f.finish()
+            if (id == null || question == null || executor == null || answer != null && !question.acceptsAnswer(answer)) {
+                f.diagnostics.error(DiagCode.VALUE_INVALID, "неверный опрос задачи", f.path)
+                return null
+            }
+            return TaskPoll(id, question, executor, answer)
+        }
+    }
+}
 
 /**
- * Лента чата задачи — документ `dpai.task-chat` v2 (D-59): все её сессии в
+ * Лента чата задачи — документ `dpai.task-chat` v3 (D-59): все её сессии в
  * одном пространстве по порядку — запросы человека, рассуждения и тексты
  * модели, события контура. Вызовов инструментов и команд в ленте нет.
  * Текст — через редактор секретов (D-14), с пределом длины по роли;
@@ -43,7 +72,7 @@ data class ChatEntry(val at: Timestamp, val role: ChatRole, val text: String, va
  */
 object TaskChat {
     const val FORMAT = "dpai.task-chat"
-    const val VERSION = 2
+    const val VERSION = 3
     private const val ORIGIN_FORMAT = "dpai.chat-tokens"
 
     fun origin(tokens: ChatTokens): JsonObject =
@@ -73,7 +102,24 @@ object TaskChat {
         return ChatEntry(at, role, if (clean.length > max) clean.take(max) + " …" else clean, session)
     }
 
-    fun append(list: List<ChatEntry>, add: List<ChatEntry>): List<ChatEntry> = (list + add.filter { it.text.isNotBlank() || it.work != null }).takeLast(MAX)
+    fun append(list: List<ChatEntry>, add: List<ChatEntry>): List<ChatEntry> = (list + add.filter { it.text.isNotBlank() || it.work != null || it.poll != null }).takeLast(MAX)
+
+    /** Заменяет завершающий блок в ленте карточкой только после успешного итога всего хода. */
+    internal fun addPoll(entries: List<ChatEntry>, session: SessionId, at: Timestamp, result: String,
+                         executor: Executor, newId: () -> OperationId): List<ChatEntry> {
+        if (PollQuestion.TAG !in result) return entries
+        val (prose, question) = PollQuestion.extract(Redactor.STANDARD.redact(result)) ?: return entries
+        val poll = TaskPoll(newId(), question, executor)
+        val index = entries.indexOfLast { it.session == session && it.role == ChatRole.ASSISTANT }
+        if (index >= 0) {
+            val entry = entries[index]
+            val parsed = PollQuestion.extract(entry.text)
+            if (parsed?.second == question) {
+                return entries.toMutableList().apply { set(index, entry.copy(text = parsed.first, poll = poll)) }
+            }
+        }
+        return append(entries, listOf(entry(at, ChatRole.ASSISTANT, prose, session).copy(poll = poll)))
+    }
 
     fun toJson(list: List<ChatEntry>): JsonObject = JsonObject(
         linkedMapOf(
@@ -86,6 +132,7 @@ object TaskChat {
                         ).apply {
                             e.session?.let { put("session", JsonString(it.value)) }
                             e.work?.let { put("work", it.toJson()) }
+                            e.poll?.let { put("poll", it.toJson()) }
                         },
                     )
                 },
@@ -105,8 +152,11 @@ object TaskChat {
                 val text = r.string("text")
                 val session = r.optString("session")?.let { IdKinds.SESSION.parse(it).valueOrNull() }
                 val work = if (version >= 2) r.optObj("work")?.let(ChatWork::read) else null
+                val poll = if (version >= 3) r.optObj("poll")?.let(TaskPoll::read) else null
+                if (poll != null && (role != ChatRole.ASSISTANT || session == null))
+                    d.error(DiagCode.VALUE_INVALID, "опросу нужен ответ рабочей сессии", "${r.path}.poll")
                 r.finish()
-                if (at != null && role != null && text != null) ChatEntry(at, role, text, session, work) else null
+                if (at != null && role != null && text != null) ChatEntry(at, role, text, session, work, poll) else null
             }
         }
         f.finish()

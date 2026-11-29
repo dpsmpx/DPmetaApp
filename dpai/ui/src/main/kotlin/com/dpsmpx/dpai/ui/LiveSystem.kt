@@ -642,6 +642,7 @@ class LiveSystem(
             executor = record?.let { orchestrator.accounts.slots[it.slot]?.executor } ?: com.dpsmpx.dpai.core.ids.Executor.CLAUDE,
             queued = orchestrator.queuedFor(id),
             chatTokens = orchestrator.chatTokens(task),
+            openPoll = orchestrator.openPoll(id),
         )
     }
 

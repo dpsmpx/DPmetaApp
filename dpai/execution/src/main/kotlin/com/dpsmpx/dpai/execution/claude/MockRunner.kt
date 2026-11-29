@@ -32,6 +32,8 @@ enum class MockScenario {
     /** Как [SLOW_OUTPUT], но в начале хода — вызов инструмента `Read` (замер D-41 подхваченного хода, ревью A-14). */
     SLOW_TOOLS,
 
+    CHAT_POLL,
+
     /** Ход ревью (D-73) с ответом по `--json-schema`: одно серьёзное замечание, блокирующих нет. */
     REVIEW_PASS,
 
@@ -101,7 +103,7 @@ class MockRunner private constructor(
                 val reason = if (scenario == MockScenario.TIMEOUT) ExitReason.TIMEOUT else ExitReason.EXITED
                 steps.addLast { host.exit(run, exitCode, reason) }
                 if (scenario == MockScenario.MISSING_EVENTS) dropOnce = HashSet(dropOnce + run)
-                if (scenario == MockScenario.SLOW_OUTPUT || scenario == MockScenario.SLOW_TOOLS) {
+                if (scenario in setOf(MockScenario.SLOW_OUTPUT, MockScenario.SLOW_TOOLS, MockScenario.CHAT_POLL)) {
                     host.schedule(run, steps)
                 } else {
                     while (steps.isNotEmpty()) steps.removeFirst()()
@@ -152,9 +154,13 @@ class MockRunner private constructor(
         )
 
         /** Поток хода по сценарию; формы событий — как в корпусе `tests/data/claude-stream/`. */
+        private val chatPoll = "```dpai-poll\n" +
+            """{"question":"Что проверить?","options":["Сборку","Тесты"],"allowText":true}""" + "\n```"
+
         fun script(s: MockScenario, sid: String): List<String> = when (s) {
             MockScenario.SUCCESS, MockScenario.SLOW_OUTPUT, MockScenario.MISSING_EVENTS ->
                 listOf(init(sid, "u1"), text(sid, "u2", "работаю"), text(sid, "u3", "готово"), result(sid, "u4", false, "success", "готово"))
+            MockScenario.CHAT_POLL -> listOf(init(sid, "u1"), text(sid, "u2", chatPoll), result(sid, "u3", false, "success", chatPoll))
             MockScenario.DUPLICATE_EVENTS -> listOf(init(sid, "u1"), text(sid, "u2", "работаю"), text(sid, "u2", "работаю"), result(sid, "u4", false, "success", "готово"))
             MockScenario.FAILURE -> listOf(init(sid, "u1"), result(sid, "u2", true, "error_during_execution", "сбой"))
             MockScenario.TIMEOUT -> listOf(init(sid, "u1"), text(sid, "u2", "долго думаю"))
@@ -200,6 +206,7 @@ class MockRunner private constructor(
             fun failed(m: String) = line("type" to json("turn.failed"), "error" to JsonObject.of("message" to json(m)))
             return start + when (s) {
                 MockScenario.SUCCESS, MockScenario.SLOW_OUTPUT, MockScenario.MISSING_EVENTS -> listOf(msg("i1", "работаю"), msg("i2", "готово"), ok)
+                MockScenario.CHAT_POLL -> listOf(msg("i1", chatPoll), ok)
                 MockScenario.DUPLICATE_EVENTS -> listOf(msg("i1", "работаю"), msg("i1", "работаю"), msg("i2", "готово"), ok)
                 MockScenario.FAILURE, MockScenario.PARTIAL_COMPLETION -> listOf(failed("сбой"))
                 MockScenario.TIMEOUT -> listOf(msg("i1", "долго думаю"))
@@ -228,6 +235,7 @@ class MockRunner private constructor(
             fun failed(type: String, m: String) = line("type" to json("result"), "status" to json("error"), "error" to JsonObject.of("type" to json(type), "message" to json(m)), "stats" to stats)
             return listOf(start) + when (s) {
                 MockScenario.SUCCESS, MockScenario.SLOW_OUTPUT, MockScenario.MISSING_EVENTS -> listOf(msg("работаю. "), msg("готово"), ok)
+                MockScenario.CHAT_POLL -> listOf(msg(chatPoll), ok)
                 MockScenario.DUPLICATE_EVENTS -> listOf(msg("работаю. "), msg("готово"), ok, ok)
                 MockScenario.FAILURE, MockScenario.PARTIAL_COMPLETION -> listOf(failed("FatalToolExecutionError", "сбой"))
                 MockScenario.TIMEOUT -> listOf(msg("долго думаю"))

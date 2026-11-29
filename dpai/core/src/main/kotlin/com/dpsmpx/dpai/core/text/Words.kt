@@ -295,6 +295,7 @@ object Words {
         "CANCELLED_BY_USER" -> "отменено человеком"
         "OPERATION_NOT_ALLOWED" -> "операция не разрешена"
         "RUN_BUDGET_EXHAUSTED" -> "предел расхода на запуск исчерпан"
+        "CHAT_POLL_WAITING" -> "опрос в чате"
         "REQUEST_NOT_PENDING" -> "запрос уже закрыт"
         "REQUEST_ANSWER_INVALID" -> "неверный ответ на запрос"
 

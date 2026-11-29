@@ -229,6 +229,9 @@ enum class DiagCode(val category: Category, val defaultSeverity: Severity, val r
     /** Нарушен машинно проверяемый инвариант (ТЗ, §118): ошибка ядра, а не входа. */
     INVARIANT_VIOLATED(Category.INTEGRITY, Severity.ERROR, Retryability.NON_RETRYABLE),
 
+    /** Рабочая CLI-сессия завершила ход вопросом пользователю. */
+    CHAT_POLL_WAITING(Category.STATE, Severity.INFO, Retryability.NON_RETRYABLE),
+
     // --- запросы человеку (D-44) ---
     /** Запрос уже не ждёт ответа: отвечен иначе, истёк, снят или неизвестен. */
     REQUEST_NOT_PENDING(Category.STATE, Severity.ERROR, Retryability.NON_RETRYABLE),

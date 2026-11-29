@@ -61,6 +61,7 @@ class SessionCommandsTest {
     private val ids = IdGenerator(clock, RandomSource.seeded(342))
     private val host = MockAgentHost(clock, IdGenerator(clock, RandomSource.seeded(343)))
     private val targets = List(1) { TargetSlot(ids.next(IdKinds.TARGET), emptySet(), maxSessions = 2) }
+    private val login = AuthStatus(true, AuthStatus.CLAUDE_AI, AuthStatus.FIRST_PARTY, AuthStatus.fingerprint("org", "a@example.org"), "max")
     private val accounts: AccountsState = run {
         val logic = Accounts()
         var acc = AccountsState.EMPTY
@@ -68,8 +69,7 @@ class SessionCommandsTest {
         acc = Accounts.applyAll(acc, logic.registerSubscription(acc, sub, "основная", clock.now(), maxParallelSessions = 8).valueOrNull()!!)
         val slot = ids.next(IdKinds.ACCOUNT)
         acc = Accounts.applyAll(acc, logic.registerSlot(acc, slot, sub, targets[0].id, "/c/0", clock.now()).valueOrNull()!!)
-        val status = AuthStatus(true, AuthStatus.CLAUDE_AI, AuthStatus.FIRST_PARTY, AuthStatus.fingerprint("org", "a@example.org"), "max")
-        Accounts.applyAll(acc, logic.observeAuthStatus(acc, slot, status, clock.now()).valueOrNull()!!)
+        Accounts.applyAll(acc, logic.observeAuthStatus(acc, slot, login, clock.now()).valueOrNull()!!)
     }
     private val project = ids.next(IdKinds.PROJECT)
     private var scenario: MockScenario = MockScenario.SUCCESS
@@ -99,6 +99,49 @@ class SessionCommandsTest {
     }
 
     private fun sessionsOf(o: Orchestrator, t: TaskId) = o.sessions.sessions.values.filter { it.task == t }.sortedBy { it.createdAt.epochMillis }
+
+    @Test
+    fun cliPollHoldsTheQueueAndResumesTheOriginalProviderSessionAfterRestart() {
+        scenario = MockScenario.CHAT_POLL
+        val (o, runner) = boot()
+        val t = o.addTask("задача", "цель").valueOrNull()!!
+        o.tick()
+        val origin = sessionsOf(o, t).single()
+        assertEquals(OperationStatus.SUCCEEDED, o.run(Command.SendToSession(origin.id, "отложенный запрос", afterCurrent = true)).status)
+        repeat(2) {
+            assertTrue(runner.advance(origin.id))
+            o.tick()
+        }
+        assertEquals(null, o.openPoll(origin.id), "ответ ещё идёт")
+        advance(o, runner, 2)
+        assertEquals(TaskState.WAITING, o.tasks.tasks.getValue(t).state)
+        val id = o.openPoll(origin.id)!!
+        assertEquals(listOf("отложенный запрос"), o.queued(t).map { it.text })
+        assertEquals(1, sessionsOf(o, t).size, "очередь ждёт опрос")
+
+        val (restored, _) = boot()
+        assertEquals(id, restored.openPoll(origin.id))
+        assertEquals(DiagCode.REQUEST_ANSWER_INVALID, restored.run(Command.AnswerChatPoll(origin.id, id, 9, null)).diagnostics.single().code)
+        assertEquals(OperationStatus.SUCCEEDED, restored.run(Command.AnswerChatPoll(origin.id, id, 1, null)).status)
+        assertEquals(DiagCode.REQUEST_NOT_PENDING, restored.run(Command.AnswerChatPoll(origin.id, id, 0, null)).diagnostics.single().code)
+        assertEquals("Тесты", restored.chat(t).single { it.poll?.id == id }.poll?.answer)
+        assertEquals(listOf("отложенный запрос"), restored.queued(t).map { it.text })
+
+        scenario = MockScenario.SLOW_OUTPUT
+        val (resumed, _) = boot()
+        assertEquals(OperationStatus.SUCCEEDED, resumed.run(Command.SetSlotEnabled(origin.slot, false)).status)
+        resumed.tick()
+        assertEquals(1, sessionsOf(resumed, t).size, "ответ ждёт исходный слот")
+        assertEquals(OperationStatus.SUCCEEDED, resumed.run(Command.SetSlotEnabled(origin.slot, true)).status)
+        resumed.commitAccounts(Accounts().observeAuthStatus(resumed.accounts, origin.slot, login, clock.now()).valueOrNull()!!)
+        resumed.tick()
+        val next = sessionsOf(resumed, t).last()
+        assertEquals(origin.id, next.continues, resumed.waitingReason(t))
+        assertEquals(origin.provider, next.provider)
+        assertEquals(origin.slot, next.slot)
+        assertEquals("Ответ на вопрос «Что проверить?»:\nТесты", resumed.lastContext(t)?.nextAction)
+        assertEquals(listOf("отложенный запрос"), resumed.queued(t).map { it.text })
+    }
 
     @Test
     fun sendContinuesSameProviderSessionWithTextModelAndEffort() {

@@ -76,6 +76,10 @@ object CommandCodec {
                 id("session", c.session); str("text", c.text); str("model", c.model); str("effort", c.effort)
                 c.afterCurrent?.let { f["afterCurrent"] = JsonBool(it) }
             }
+            is Command.AnswerChatPoll -> {
+                id("session", c.session); id("poll", c.poll); str("text", c.text)
+                c.option?.let { f["option"] = JsonNumber.of(it) }
+            }
             is Command.WithdrawQueuedMessage -> {
                 id("session", c.session); str("revision", c.revision); f["index"] = JsonNumber.of(c.index)
             }
@@ -176,6 +180,13 @@ object CommandCodec {
             "session.reassign" -> session()?.let { Command.Reassign(it, key) }
             "session.send", "session.fresh" -> session()?.let {
                 Command.SendToSession(it, f.optString("text"), f.optString("model"), f.optString("effort"), name == "session.fresh", key, f.optBoolean("afterCurrent"))
+            }
+            "session.answer-poll" -> session()?.let { id ->
+                val poll = f.string("poll")?.let { IdKinds.OPERATION.parse(it).valueOrNull() }
+                val option = f.optLong("option")
+                val text = f.optString("text")
+                if (poll != null && (option == null || option in 0L..5L)) Command.AnswerChatPoll(id, poll, option?.toInt(), text, key)
+                else null
             }
             "session.withdraw-queued" -> session()?.let { id ->
                 f.string("revision")?.let { revision -> f.int("index")?.let { index -> Command.WithdrawQueuedMessage(id, revision, index, key) } }

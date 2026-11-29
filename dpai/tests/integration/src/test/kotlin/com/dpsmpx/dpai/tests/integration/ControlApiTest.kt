@@ -297,6 +297,7 @@ class ControlApiTest {
     fun codecRoundTripForEveryExternalCommand() {
         val t = ids.next(IdKinds.TASK)
         val s = ids.next(IdKinds.SESSION)
+        val poll = ids.next(IdKinds.OPERATION)
         val commands = listOf(
             Command.AnswerRequest("dpai://answer/x/y?hash=sha256:00", "текст", ControlApi.BY, "cli"),
             Command.Probe(com.dpsmpx.dpai.notifications.RequestKind.CHOICE, 5.minutes, "k-00000001"),
@@ -305,6 +306,7 @@ class ControlApiTest {
             Command.Hold(t), Command.Resume(t), Command.Cancel(t), Command.Retry(t, "ответ"), Command.Verify(t), Command.Waive(t, "проверил", ControlApi.BY),
             Command.StopSession(s), Command.SendToSession(s, "ещё", "sonnet", "high"), Command.SendToSession(s, null, fresh = true),
             Command.SendToSession(s, "потом", afterCurrent = true), Command.WithdrawQueuedMessage(s, "a".repeat(64), 1),
+            Command.AnswerChatPoll(s, poll, 1, null), Command.AnswerChatPoll(s, poll, null, "Свой вариант"),
             Command.SetNearPercent(ids.next(IdKinds.SUBSCRIPTION), 90), Command.SetTargetEnabled(ids.next(IdKinds.TARGET), false),
             Command.SetSlotEnabled(ids.next(IdKinds.ACCOUNT), true), Command.SetSessionLimit(4), Command.SetSessionLimit(null),
             Command.Archive(t, true), Command.ArchiveFinished("k-00000003"),
