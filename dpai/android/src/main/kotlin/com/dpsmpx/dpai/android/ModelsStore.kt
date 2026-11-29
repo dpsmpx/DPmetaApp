@@ -30,7 +30,6 @@ import com.dpsmpx.dpai.accounts.AiModelRef
 import com.dpsmpx.dpai.providers.ApiChatFallback
 import com.dpsmpx.dpai.providers.ApiChatOptions
 import com.dpsmpx.dpai.providers.Cancel
-import com.dpsmpx.dpai.providers.ChatBook
 import com.dpsmpx.dpai.providers.ChatEntry
 import com.dpsmpx.dpai.providers.ChatHandoff
 import com.dpsmpx.dpai.providers.ChatMessage
@@ -66,7 +65,6 @@ import kotlinx.coroutines.launch
 @SuppressLint("StaticFieldLeak")
 object ModelsStore {
     private const val PROFILES = "api-profiles"
-    private const val CHATS = "api-chats"
     private const val CHAT_FULL_ACCESS = "dpai.chat-full-access"
     private const val ROUTINES = "routines"
 
@@ -84,12 +82,12 @@ object ModelsStore {
         val handoverRevision: String?,
     )
 
-    /** Один запрос после конкретного ответа. Ждёт в памяти процесса вместе со снимками вложений. */
+    /** Только живой ход даёт право продолжить автоматически. После восстановления ждём человека. */
     internal data class Scheduled(
         val submission: Submission,
-        val after: Cancel,
+        val after: Cancel?,
         val workspace: ChatProjectFiles?,
-        val policyRevision: String,
+        val policyRevision: String?,
         val fullAccess: Boolean,
         val problem: String? = null,
     ) {
@@ -101,6 +99,8 @@ object ModelsStore {
 
     private lateinit var app: Context
     private var docs: DocumentStore? = null
+    private var chatRecords: ApiChatRecords? = null
+    private var sealedScheduled: Map<CorrelationId, String> = emptyMap()
     private val ids = IdGenerator(Clock.SYSTEM, RandomSource.secure())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -129,10 +129,25 @@ object ModelsStore {
         val d = DocumentStore(NioVfs(app.getDir("models", Context.MODE_PRIVATE).toPath()), "docs")
         docs = d
         profileFlow.value = read(d, PROFILES, "профили") { ApiProfileBook.fromJson(it) }.orEmpty()
-        chatFlow.value = read(d, CHATS, "переписка") { ChatBook.fromJson(it) }.orEmpty()
         routineFlow.value = read(d, ROUTINES, "маршруты") { RoutineBook.fromJson(it) }.orEmpty()
+        val records = ApiChatRecords(d, DraftEncryption)
+        when (val saved = records.read()) {
+            is Outcome.Failure -> problemFlow.value = "переписка и очередь не прочитаны: ${saved.errors.first().message}"
+            is Outcome.Success -> {
+                chatRecords = records
+                chatFlow.value = saved.value.chats
+                sealedScheduled = saved.value.queued
+                scheduledFlow.value = saved.value.queued.mapNotNull { (id, encrypted) ->
+                    records.open(id, encrypted).valueOrNull()?.let {
+                        id to Scheduled(it, null, null, null, false, app.getString(R.string.chat_scheduled_recovered))
+                    }
+                }.toMap()
+            }
+        }
         val interrupted = chatFlow.value.map { c ->
-            if (c.project != null && c.entries.lastOrNull()?.role == ChatRole.USER) c.plus(ChatEntry(ChatRole.ASSISTANT, app.getString(R.string.api_work_interrupted), status = EntryStatus.CANCELLED)) else c
+            if ((c.project != null || c.id in sealedScheduled) && c.entries.lastOrNull()?.role == ChatRole.USER) {
+                c.plus(ChatEntry(ChatRole.ASSISTANT, app.getString(R.string.api_work_interrupted), status = EntryStatus.CANCELLED))
+            } else c
         }
         if (interrupted != chatFlow.value) writeChats(interrupted)
         readyFlow.value = true
@@ -236,14 +251,15 @@ object ModelsStore {
     fun deleteProfile(id: AccountId) {
         val d = docs ?: return
         val next = profileFlow.value.filter { it.id != id }
-        if (d.write(PROFILES, ApiProfileBook.toJson(next)) is Outcome.Success) profileFlow.value = next
+        if (d.write(PROFILES, ApiProfileBook.toJson(next)) is Outcome.Failure) return
+        profileFlow.value = next
         ApiKeys.remove(app, id)
         ApiKeys.removeNamed(app, adminName(id))
-        chatFlow.value.filter { it.profile == id }.forEach { c ->
-            revokeChatFullAccess(c.id)
-            scheduledFlow.update { it - c.id }
+        val removed = chatFlow.value.filter { it.profile == id }.map(Conversation::id)
+        removed.forEach(::revokeChatFullAccess)
+        if (writeChats(chatFlow.value.filter { it.profile != id }, sealedScheduled - removed.toSet())) {
+            scheduledFlow.update { it - removed.toSet() }
         }
-        writeChats(chatFlow.value.filter { it.profile != id })
     }
 
     /** Сохранить маршрут; [token] — новый токен (`null` — оставить прежний). Итог — текст отказа или `null`. */
@@ -424,22 +440,23 @@ object ModelsStore {
     @Synchronized
     fun deleteChat(id: CorrelationId) {
         revokeChatFullAccess(id)
-        scheduledFlow.update { it - id }
-        writeChats(chatFlow.value.filter { it.id != id })
+        if (writeChats(chatFlow.value.filter { it.id != id }, sealedScheduled - id)) {
+            scheduledFlow.update { it - id }
+        }
     }
 
     @Synchronized
-    private fun upsert(c: Conversation): Boolean = writeChats(chatFlow.value.filter { it.id != c.id } + c)
+    private fun upsert(c: Conversation, queued: Map<CorrelationId, String> = sealedScheduled): Boolean =
+        writeChats(chatFlow.value.filter { it.id != c.id } + c, queued, c.id)
 
     @Synchronized
-    private fun writeChats(next: List<Conversation>): Boolean {
-        // Привязанный к проекту чат сохраняем до первой реплики; обычный пустой остаётся временным.
-        val persistent = next.filter { it.entries.isNotEmpty() || it.project != null }
-        val written = docs?.write(CHATS, ChatBook.toJson(persistent)) ?: return false
+    private fun writeChats(next: List<Conversation>, queued: Map<CorrelationId, String> = sealedScheduled, required: CorrelationId? = null): Boolean {
+        val written = chatRecords?.write(next, queued, required) ?: return false
         if (written is Outcome.Failure) {
             problemFlow.value = "переписка не сохранена: ${written.errors.first().message}"
             return false
         }
+        sealedScheduled = queued
         chatFlow.value = next
         return true
     }
@@ -471,7 +488,7 @@ object ModelsStore {
      */
     @Synchronized
     internal fun send(conversationId: CorrelationId, message: Submission, after: Cancel? = null, workspace: ChatProjectFiles? = null): String? {
-        if (conversationId in scheduledFlow.value) return "в разговоре уже есть отложенное сообщение"
+        if (conversationId in sealedScheduled) return "в разговоре уже есть отложенное сообщение"
         val conv = chatFlow.value.firstOrNull { it.id == conversationId } ?: return "разговор не найден"
         if (conv.project != message.project) return "проект изменился: проверьте вложения и отправьте снова"
         val profile = profileFlow.value.firstOrNull { it.id == conv.profile } ?: return "профиль разговора удалён"
@@ -492,16 +509,29 @@ object ModelsStore {
         val policy = gate.snapshot()
         if (policy.policy?.allowed?.contains(AiModelRef.api(profile, options.model)) == false) return "выбранная модель не разрешена текущим режимом ИИ"
         val pending = Scheduled(message, after, workspace, policy.revision, chatFullAccess(conversationId))
+        val records = chatRecords ?: return "хранилище переписки и очереди недоступно"
+        val encrypted = when (val saved = records.seal(conversationId, message)) {
+            is Outcome.Failure -> return saved.errors.first().message
+            is Outcome.Success -> saved.value
+        }
+        if (!writeChats(chatFlow.value, sealedScheduled + (conversationId to encrypted))) return "очередь не сохранена"
         scheduledFlow.update { it + (conversationId to pending) }
         return null
     }
 
     @Synchronized
-    internal fun returnToDraft(conversationId: CorrelationId, expected: Scheduled): Submission? {
-        val pending = scheduledFlow.value[conversationId] ?: return null
-        if (pending.submission !== expected.submission) return null
+    internal fun queueUnreadable(conversationId: CorrelationId): Boolean =
+        conversationId in sealedScheduled && conversationId !in scheduledFlow.value
+
+    @Synchronized
+    internal fun returnToDraft(conversationId: CorrelationId, expected: Scheduled): Outcome<Submission> {
+        val pending = scheduledFlow.value[conversationId]?.takeIf { it.submission === expected.submission }
+            ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "отложенное сообщение изменилось")
+        if (!writeChats(chatFlow.value, sealedScheduled - conversationId)) {
+            return Outcome.failure(DiagCode.STORAGE_IO_FAILED, "очередь не обновлена. Сообщение осталось на месте")
+        }
         scheduledFlow.update { it - conversationId }
-        return pending.submission
+        return Outcome.success(pending.submission)
     }
 
     private fun advanceScheduled(conversationId: CorrelationId, turn: Cancel, status: EntryStatus?) {
@@ -528,7 +558,7 @@ object ModelsStore {
                 }
             }
         }
-        scheduledFlow.update { if (problem == null) it - conversationId else it + (conversationId to pending.copy(problem = problem)) }
+        if (problem != null) scheduledFlow.update { it + (conversationId to pending.copy(problem = problem)) }
     }
 
     private fun start(conv: Conversation, message: Submission, options: ApiChatOptions, pending: Scheduled? = null): String? {
@@ -548,7 +578,9 @@ object ModelsStore {
         }
         val initial = ChatAttempt(profile, options, provider(profile))
         val withUser = conv.plus(ChatEntry(ChatRole.USER, text)).let { if (it.title.isBlank()) it.copy(title = Conversation.title(text)) else it }
-        if (!upsert(withUser)) return "сообщение не сохранено"
+        val queued = if (pending == null) sealedScheduled else sealedScheduled - conversationId
+        if (!upsert(withUser, queued)) return "сообщение не сохранено"
+        if (pending != null) scheduledFlow.update { it - conversationId }
         val cancel = Cancel()
         runningFlow.update { it + (conversationId to Running("", cancel, model = options.model)) }
         scope.launch {

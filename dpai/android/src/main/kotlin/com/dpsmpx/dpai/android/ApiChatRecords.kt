@@ -1,0 +1,132 @@
+package com.dpsmpx.dpai.android
+
+import com.dpsmpx.dpai.accounts.ApiProfileBook
+import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.diagnostics.DiagnosticCollector
+import com.dpsmpx.dpai.core.ids.CorrelationId
+import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.result.map
+import com.dpsmpx.dpai.core.result.then
+import com.dpsmpx.dpai.core.serialization.CanonicalJson
+import com.dpsmpx.dpai.core.serialization.FormatHeader
+import com.dpsmpx.dpai.core.serialization.JsonArray
+import com.dpsmpx.dpai.core.serialization.JsonFields
+import com.dpsmpx.dpai.core.serialization.JsonObject
+import com.dpsmpx.dpai.core.serialization.JsonParser
+import com.dpsmpx.dpai.core.serialization.JsonString
+import com.dpsmpx.dpai.core.serialization.JsonValue
+import com.dpsmpx.dpai.files.ChatAttachments
+import com.dpsmpx.dpai.providers.ChatBook
+import com.dpsmpx.dpai.providers.Conversation
+import com.dpsmpx.dpai.storage.document.DocumentStore
+import com.dpsmpx.dpai.ui.DraftCipher
+import java.util.Base64
+
+/** История и очередь фиксируются одной заменой документа. Недоступный шифротекст можно сохранить целиком. */
+internal class ApiChatRecords(private val documents: DocumentStore, private val cipher: DraftCipher) {
+    data class Stored(val chats: List<Conversation>, val queued: Map<CorrelationId, String> = emptyMap())
+
+    fun read(): Outcome<Stored> = documents.read(KEY).then { saved ->
+        if (saved == null) Outcome.success(Stored(emptyList())) else decode(saved.content)
+    }
+
+    fun write(chats: List<Conversation>, queued: Map<CorrelationId, String>, required: CorrelationId? = null): Outcome<Unit> {
+        val retained = chats.filter { it.id in queued }
+        if (retained.size != queued.size || retained.size > ChatBook.MAX_CONVERSATIONS) {
+            return Outcome.failure(DiagCode.VALUE_INVALID, "отложенные сообщения не помещаются в историю разговоров")
+        }
+        val others = chats.filter { it.id !in queued && (it.entries.isNotEmpty() || it.project != null) }
+            .takeLast(ChatBook.MAX_CONVERSATIONS - retained.size).mapTo(hashSetOf(), Conversation::id)
+        if (required != null && required !in queued && required !in others) {
+            return Outcome.failure(DiagCode.VALUE_INVALID, "освободите место в очереди, чтобы сохранить этот разговор")
+        }
+        val history = ChatBook.toJson(chats.filter { it.id in queued || it.id in others })
+        val document = if (queued.isEmpty()) history else JsonObject(
+            linkedMapOf(*FormatHeader.write(FORMAT, 1), "history" to history,
+                "queued" to JsonObject(queued.mapKeys { it.key.value }.mapValues { JsonString(it.value) })),
+        )
+        return documents.write(KEY, document).map { }
+    }
+
+    private fun decode(json: JsonObject): Outcome<Stored> {
+        if (json["format"] == JsonString(ChatBook.FORMAT)) return ChatBook.fromJson(json).map { Stored(it) }
+        val diagnostics = DiagnosticCollector()
+        val fields = JsonFields(json, "$", diagnostics)
+        FormatHeader.read(fields, FORMAT, 1..1, diagnostics) ?: return Outcome.Failure(diagnostics.all)
+        val history = fields.raw("history") ?: return Outcome.Failure(diagnostics.all)
+        val entries = fields.raw("queued") as? JsonObject ?: return invalid()
+        fields.finish()
+        if (diagnostics.hasErrors) return Outcome.Failure(diagnostics.all)
+        return ChatBook.fromJson(history).then { chats ->
+            val known = chats.mapTo(hashSetOf(), Conversation::id)
+            val queued = linkedMapOf<CorrelationId, String>()
+            for ((key, value) in entries.fields) {
+                val id = IdKinds.CORRELATION.parse(key).valueOrNull() ?: return invalid()
+                if (id !in known || value !is JsonString) return invalid()
+                queued[id] = value.value
+            }
+            Outcome.success(Stored(chats, queued))
+        }
+    }
+
+    fun seal(id: CorrelationId, submission: ModelsStore.Submission): Outcome<String> {
+        val data = linkedMapOf<String, JsonValue>(
+            "question" to JsonString(submission.question),
+            "profile" to ApiProfileBook.toJson(listOf(submission.profile)),
+            "files" to JsonArray(submission.attachments.map { file ->
+                JsonObject(linkedMapOf<String, JsonValue>("name" to JsonString(file.name), "text" to JsonString(file.text)).apply {
+                    file.projectRevision?.let { put("projectRevision", JsonString(it)) }
+                })
+            }),
+        )
+        submission.project?.let { data["project"] = JsonString(it.value) }
+        submission.model?.let { data["model"] = JsonString(it) }
+        submission.effort?.let { data["effort"] = JsonString(it) }
+        submission.handoverRevision?.let { data["handoverRevision"] = JsonString(it) }
+        return cipher.seal(record(id), CanonicalJson.write(JsonObject(data)).toByteArray(Charsets.UTF_8))
+            .map { Base64.getEncoder().encodeToString(it) }
+    }
+
+    fun open(id: CorrelationId, stored: String): Outcome<ModelsStore.Submission> {
+        val bytes = try { Base64.getDecoder().decode(stored) } catch (_: IllegalArgumentException) { return invalid() }
+        return cipher.open(record(id), bytes).then { JsonParser().parse(it.toString(Charsets.UTF_8)) }.then(::submission)
+    }
+
+    private fun submission(json: JsonValue): Outcome<ModelsStore.Submission> {
+        val diagnostics = DiagnosticCollector()
+        val fields = JsonFields.root(json, diagnostics) ?: return Outcome.Failure(diagnostics.all)
+        val question = fields.string("question") ?: return Outcome.Failure(diagnostics.all)
+        val profile = fields.raw("profile")?.let { ApiProfileBook.fromJson(it).valueOrNull()?.singleOrNull() } ?: return invalid()
+        val project = fields.optString("project")?.let { IdKinds.PROJECT.parse(it).valueOrNull() ?: return invalid() }
+        val model = fields.optString("model")
+        val effort = fields.optString("effort")
+        val handover = fields.optString("handoverRevision")
+        val items = fields.array("files")?.items ?: return Outcome.Failure(diagnostics.all)
+        if (items.size > ChatAttachments.MAX_FILES) return invalid()
+        val attachments = items.mapIndexed { index, item ->
+            val file = JsonFields(item as? JsonObject ?: return invalid(), "$.files[$index]", diagnostics)
+            val name = file.string("name") ?: return Outcome.Failure(diagnostics.all)
+            val text = file.string("text") ?: return Outcome.Failure(diagnostics.all)
+            val revision = file.optString("projectRevision")
+            if (revision != null && (project == null || !HASH.matches(revision))) return invalid()
+            file.finish()
+            ChatFileAttachments.Entry(name, text, revision)
+        }
+        fields.finish()
+        if (diagnostics.hasErrors) return Outcome.Failure(diagnostics.all)
+        return ChatAttachments.checkedMessage(question, attachments.map(ChatFileAttachments.Entry::part), ChatBook.MAX_TEXT)
+            .map { ModelsStore.Submission(question, it, attachments, profile, project, model, effort, handover) }
+    }
+
+    private fun record(id: CorrelationId) = "$FORMAT:1:${id.value}"
+
+    private fun invalid(message: String = "отложенные сообщения не прочитаны") =
+        Outcome.failure(DiagCode.STORAGE_CORRUPTED, message)
+
+    companion object {
+        private const val KEY = "api-chats"
+        private const val FORMAT = "dpai.api-chat-records"
+        private val HASH = Regex("[0-9a-f]{64}")
+    }
+}

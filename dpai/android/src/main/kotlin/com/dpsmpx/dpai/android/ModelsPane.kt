@@ -572,6 +572,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
     androidx.compose.runtime.SideEffect { Drafts.set(draftKey, input) }
     val scheduled by ModelsStore.scheduled.collectAsState()
     val pending = scheduled[c.id]
+    val queueUnreadable = remember(c.id) { ModelsStore.queueUnreadable(c.id) }
     var note by remember(c.id) { mutableStateOf<String?>(null) }
     var pickingTarget by remember(c.id.value) { mutableStateOf(false) }
     var choosingExecutor by remember(c.id.value) { mutableStateOf(false) }
@@ -768,23 +769,28 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                     Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
                     color = if (item.problem == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
                 TextButton(onClick = {
-                    val restored = ModelsStore.returnToDraft(c.id, item)
-                    if (restored != null) {
-                        input = restored.question
-                        Drafts.set(draftKey, input)
-                        attachments.restore(restored.attachments)
-                        if (p == restored.profile) {
-                            selectedModel = restored.model
-                            effort = restored.effort
-                            handoverRevision = restored.handoverRevision
+                    when (val result = ModelsStore.returnToDraft(c.id, item)) {
+                        is Outcome.Failure -> note = result.errors.first().message
+                        is Outcome.Success -> {
+                            val restored = result.value
+                            input = restored.question
+                            Drafts.set(draftKey, input)
+                            attachments.restore(restored.attachments)
+                            if (p == restored.profile) {
+                                selectedModel = restored.model
+                                effort = restored.effort
+                                handoverRevision = restored.handoverRevision
+                            }
+                            note = null
                         }
-                        note = null
                     }
                 }) { Text(stringResource(R.string.chat_return_to_draft)) }
             }
         }
+        if (queueUnreadable) DiagnosticText(stringResource(R.string.chat_scheduled_unreadable),
+            Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         (attachments.error ?: note)?.let { DiagnosticText(it, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        val canCompose = pending == null && !sending
+        val canCompose = pending == null && !queueUnreadable && !sending
         com.dpsmpx.dpai.chatui.ChatComposer(
             value = pending?.submission?.question ?: input, onValueChange = { if (canCompose) input = it }, canEdit = canCompose,
             canSend = canCompose && p != null && !attachments.reading,

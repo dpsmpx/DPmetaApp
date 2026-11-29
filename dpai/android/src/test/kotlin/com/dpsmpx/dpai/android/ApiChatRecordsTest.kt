@@ -1,0 +1,110 @@
+package com.dpsmpx.dpai.android
+
+import com.dpsmpx.dpai.accounts.ApiProfile
+import com.dpsmpx.dpai.accounts.ProviderKind
+import com.dpsmpx.dpai.core.clock.ManualClock
+import com.dpsmpx.dpai.core.clock.RandomSource
+import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.ids.IdGenerator
+import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.files.ChatAttachments
+import com.dpsmpx.dpai.providers.ChatBook
+import com.dpsmpx.dpai.providers.ChatEntry
+import com.dpsmpx.dpai.providers.ChatRole
+import com.dpsmpx.dpai.providers.Conversation
+import com.dpsmpx.dpai.storage.document.DocumentStore
+import com.dpsmpx.dpai.storage.vfs.NioVfs
+import com.dpsmpx.dpai.storage.vfs.Vfs
+import com.dpsmpx.dpai.ui.DraftCipher
+import java.io.IOException
+import java.nio.file.Path
+import java.security.GeneralSecurityException
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.spec.GCMParameterSpec
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+import org.junit.jupiter.api.io.TempDir
+
+class ApiChatRecordsTest {
+    @TempDir lateinit var dir: Path
+    private val ids = IdGenerator(ManualClock(), RandomSource.seeded(58))
+    private val cipher = TestCipher()
+    private val profile = ApiProfile(ids.next(IdKinds.ACCOUNT), "Test", ProviderKind.ANTHROPIC,
+        "https://api.anthropic.com/v1", "model", null, customHostAllowed = false)
+    private val chat = Conversation(ids.next(IdKinds.CORRELATION), profile.id, "Проверка",
+        listOf(ChatEntry(ChatRole.USER, "Первый вопрос")), ids.next(IdKinds.PROJECT))
+    private val question = "Отложенный вопрос 🧩"
+    private val file = ChatFileAttachments.Entry("src/a.kt", "private queued file marker", "ab".repeat(32))
+    private val message = ModelsStore.Submission(question, ChatAttachments.message(question, listOf(file.part)), listOf(file), profile,
+        chat.project, "chosen", "high", "cd".repeat(32))
+
+    private fun store(vfs: Vfs = NioVfs(dir), cipher: DraftCipher = this.cipher) = ApiChatRecords(DocumentStore(vfs, "docs"), cipher)
+
+    @Test fun restartPreservesTheQuestionFilesAndBindingWithOlderChatsStillReadable() {
+        val document = DocumentStore(NioVfs(dir), "docs")
+        assertIs<Outcome.Success<*>>(document.write("api-chats", ChatBook.toJson(listOf(chat))))
+        assertEquals(ApiChatRecords.Stored(listOf(chat)), store().read().valueOrNull())
+
+        val encrypted = store().seal(chat.id, message).valueOrNull()!!
+        val newer = List(ChatBook.MAX_CONVERSATIONS + 1) { chat.copy(id = ids.next(IdKinds.CORRELATION)) }
+        assertIs<Outcome.Success<Unit>>(store().write(listOf(chat) + newer, mapOf(chat.id to encrypted)))
+        val restarted = store()
+        val saved = restarted.read().valueOrNull()!!
+        assertEquals(ChatBook.MAX_CONVERSATIONS, saved.chats.size)
+        assertTrue(chat in saved.chats)
+        assertEquals(message, restarted.open(chat.id, saved.queued.getValue(chat.id)).valueOrNull())
+        assertIs<Outcome.Failure>(restarted.open(newer.first().id, encrypted))
+        val disk = dir.resolve("docs/api-chats").toFile().readText()
+        assertFalse(question in disk)
+        assertFalse(file.text in disk)
+        assertFalse(file.name in disk)
+    }
+
+    @Test fun entryMovesFromQueueToHistoryInOneWriteAndFailedWritesKeepTheQueue() {
+        val encrypted = store().seal(chat.id, message).valueOrNull()!!
+        val pending = mapOf(chat.id to encrypted)
+        assertIs<Outcome.Success<Unit>>(store().write(listOf(chat), pending))
+        val changed = chat.plus(ChatEntry(ChatRole.USER, message.text))
+        val failure = object : Vfs by NioVfs(dir) {
+            override fun write(path: String, bytes: ByteArray) { throw IOException("disk full") }
+        }
+        assertIs<Outcome.Failure>(store(failure).write(listOf(changed), emptyMap(), chat.id))
+        assertEquals(ApiChatRecords.Stored(listOf(chat), pending), store().read().valueOrNull())
+
+        assertIs<Outcome.Success<Unit>>(store().write(listOf(changed), emptyMap(), chat.id))
+        assertEquals(ApiChatRecords.Stored(listOf(changed)), store().read().valueOrNull())
+    }
+
+    @Test fun historyWritesDoNotDiscardAnUnreadableEncryptedQuestion() {
+        val encrypted = store().seal(chat.id, message).valueOrNull()!!
+        assertIs<Outcome.Success<Unit>>(store().write(listOf(chat), mapOf(chat.id to encrypted)))
+        val unavailable = store(cipher = TestCipher())
+        val saved = unavailable.read().valueOrNull()!!
+        assertIs<Outcome.Failure>(unavailable.open(chat.id, saved.queued.getValue(chat.id)))
+        val changed = chat.plus(ChatEntry(ChatRole.ASSISTANT, "Ответ сохранён"))
+        assertIs<Outcome.Success<Unit>>(unavailable.write(listOf(changed), saved.queued))
+        assertEquals(message, store().open(chat.id, store().read().valueOrNull()!!.queued.getValue(chat.id)).valueOrNull())
+    }
+
+    private class TestCipher : DraftCipher {
+        private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        override fun seal(record: String, bytes: ByteArray): Outcome<ByteArray> {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key); updateAAD(record.toByteArray()) }
+            return Outcome.success(cipher.iv + cipher.doFinal(bytes))
+        }
+        override fun open(record: String, bytes: ByteArray): Outcome<ByteArray> = try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
+                updateAAD(record.toByteArray())
+            }
+            Outcome.success(cipher.doFinal(bytes, 12, bytes.size - 12))
+        } catch (_: GeneralSecurityException) {
+            Outcome.failure(DiagCode.STORAGE_CORRUPTED, "копия не открыта")
+        }
+    }
+}

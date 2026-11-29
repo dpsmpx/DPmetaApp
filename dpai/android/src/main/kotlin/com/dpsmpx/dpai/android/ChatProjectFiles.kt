@@ -3,6 +3,7 @@ package com.dpsmpx.dpai.android
 import android.content.Context
 import com.dpsmpx.dpai.contexts.ContextProfile
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.hashing.Hashing
 import com.dpsmpx.dpai.core.ids.ProjectId
 import com.dpsmpx.dpai.core.ids.SessionId
 import com.dpsmpx.dpai.core.ids.TaskId
@@ -10,6 +11,7 @@ import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.files.FileTree
 import com.dpsmpx.dpai.files.SubTree
 import com.dpsmpx.dpai.ui.ContextTree
+import com.dpsmpx.dpai.ui.AutomationContext
 import com.dpsmpx.dpai.ui.ProjectEntry
 import com.dpsmpx.dpai.ui.TargetEntry
 import com.dpsmpx.dpai.ui.WorkspaceLocation
@@ -18,6 +20,7 @@ import com.dpsmpx.dpai.ui.WorkspacePaths
 /** Снимок выбранного места для явного вложения. Дерево открывается только на время чтения. */
 internal data class ChatProjectFiles(val project: ProjectEntry, val target: TargetEntry, val location: WorkspaceLocation, val profile: ContextProfile) {
     val root: String get() = location.path
+    val revision: String get() = Hashing.sha256(listOf(AutomationContext.revision(project, target), location.key, profile.revision).joinToString("\u0000")).hex
     fun <T> read(context: Context, use: (FileTree) -> Outcome<T>): Outcome<T> {
         val tree: FileTree = if (target.inApp) {
             val relative = WorkspacePaths.homeRelative(target, root)

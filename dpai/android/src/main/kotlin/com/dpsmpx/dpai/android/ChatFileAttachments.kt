@@ -46,7 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal class ChatFileAttachments(private val limit: Int) {
-    data class Entry(val name: String, val text: String, val project: ChatProjectFiles? = null) {
+    data class Entry(val name: String, val text: String, val projectRevision: String? = null) {
         val part: Pair<String, String> get() = name to text
     }
 
@@ -59,14 +59,14 @@ internal class ChatFileAttachments(private val limit: Int) {
 
     fun message(text: String, resolveProject: (() -> Outcome<ChatProjectFiles>)? = resolve): Outcome<String> {
         val parts = files
-        val project = parts.firstNotNullOfOrNull(Entry::project)
+        val project = parts.firstNotNullOfOrNull(Entry::projectRevision)
         if (project != null) {
             val current = when (val result = resolveProject?.invoke()) {
                 is Outcome.Failure -> return result
-                is Outcome.Success -> result.value
+                is Outcome.Success -> result.value.revision
                 null -> null
             }
-            if (current != project || parts.any { it.project != null && it.project != current }) {
+            if (current != project || parts.any { it.projectRevision != null && it.projectRevision != current }) {
                 return Outcome.failure(DiagCode.STATE_CONFLICT, "проект, дерево или профиль контекста изменились. Уберите вложения проекта и выберите их заново")
             }
         }
@@ -217,9 +217,10 @@ private fun ChatProjectPicker(state: ChatFileAttachments, onClose: () -> Unit) {
                     try {
                         val result = withContext(Dispatchers.IO) {
                             resolve(expected).then { target -> target.read(context) { tree ->
+                                val revision = target.revision
                                 Outcome.success(paths.map { path ->
                                     tree.read(path, ChatAttachments.MAX_BYTES).then { TextFile.decode(it, ChatAttachments.MAX_BYTES) }
-                                        .map { ChatFileAttachments.Entry(path, it, target) }
+                                        .map { ChatFileAttachments.Entry(path, it, revision) }
                                 })
                             } }
                         }

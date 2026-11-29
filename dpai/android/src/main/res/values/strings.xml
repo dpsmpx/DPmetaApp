@@ -352,6 +352,8 @@
     <string name="chat_attachment_empty">Доступных файлов в этой папке нет.</string>
     <string name="chat_attachment_add_count">Приложить (%1$d)</string>
     <string name="chat_scheduled">Отправится после текущего ответа</string>
+    <string name="chat_scheduled_recovered">Очередь восстановлена. Верните вопрос в черновик, чтобы проверить его перед отправкой.</string>
+    <string name="chat_scheduled_unreadable">Не удалось открыть сохранённый вопрос. Копия очереди осталась на устройстве.</string>
     <string name="chat_return_to_draft">Вернуть в черновик</string>
     <string name="cli_queue_title">Очередь сообщений</string>
     <string name="cli_queue_count">В очереди (%1$d)</string>

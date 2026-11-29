@@ -26,7 +26,7 @@ class ChatFileAttachmentsTest {
         val location = WorkspaceLocation(project.project, project.repository, target.id, ids.next(IdKinds.TASK), ids.next(IdKinds.WORKTREE), "/root/trees/task", "task")
         val place = ChatProjectFiles(project, target, location, ContextProfile())
         val staged = ChatFileAttachments(2000)
-        val fromProject = ChatFileAttachments.Entry("a.kt", "val a = 1", place)
+        val fromProject = ChatFileAttachments.Entry("a.kt", "val a = 1", place.revision)
         staged.add(Outcome.success(fromProject))
         staged.add(Outcome.success(ChatFileAttachments.Entry("notes.txt", "заметка автора")))
         staged.resolve = { Outcome.success(place) }

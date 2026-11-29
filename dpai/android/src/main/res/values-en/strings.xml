@@ -363,6 +363,8 @@
     <string name="chat_attachment_empty">No available files in this folder.</string>
     <string name="chat_attachment_add_count">Attach (%1$d)</string>
     <string name="chat_scheduled">Will send after the current reply</string>
+    <string name="chat_scheduled_recovered">Queue restored. Return the message to the draft to review it before sending.</string>
+    <string name="chat_scheduled_unreadable">The saved message could not be opened. The queue copy is still on this device.</string>
     <string name="chat_return_to_draft">Return to draft</string>
     <string name="cli_queue_title">Message queue</string>
     <string name="cli_queue_count">Queued (%1$d)</string>
