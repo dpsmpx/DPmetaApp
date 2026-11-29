@@ -546,6 +546,7 @@ internal object ApiProjectRuntime {
             append("Профиль контекста: ${contextProfile.mode}; доступные корни: ${contextProfile.roots.joinToString()}. Ограничение области не меняет грант чата. ")
             append("get_task_context готовит пакет, expand_context расширяет его внутри разрешённой области с причиной; правила и большие артефакты не усекать молча.\n")
             append("Чтобы приложить существующий файл проекта к ответу, используй Markdown-ссылку [Имя](artifact:путь/от/корня). Приводи только пути файлов текущего проекта.\n")
+            append(com.dpsmpx.dpai.providers.PollQuestion.prompt)
         }
 
         fun run(call: ToolCall, cancel: Cancel): ToolResult {

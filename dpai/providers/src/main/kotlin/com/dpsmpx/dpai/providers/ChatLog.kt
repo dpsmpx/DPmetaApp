@@ -5,6 +5,7 @@ import com.dpsmpx.dpai.core.diagnostics.DiagnosticCollector
 import com.dpsmpx.dpai.core.ids.AccountId
 import com.dpsmpx.dpai.core.ids.CorrelationId
 import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.ids.OperationId
 import com.dpsmpx.dpai.core.measure.ChatTokens
 import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
@@ -38,7 +39,10 @@ data class ChatEntry(
     val contextCommit: String? = null,
     val work: ChatWork? = null,
     val imported: Boolean = false,
+    val poll: ChatPoll? = null,
 ) {
+    val contextText: String get() = poll?.let { listOf(text, it.question.forContext()).filter(String::isNotBlank).joinToString("\n\n") } ?: text
+
     val chatWork: ChatWork? get() = if (role != ChatRole.ASSISTANT || imported) null
         else work ?: ChatWork(ChatTokens.of(inputTokens, outputTokens), null)
 }
@@ -55,20 +59,20 @@ data class Conversation(val id: CorrelationId, val profile: AccountId, val title
      * пустые реплики Anthropic отвергает.
      */
     fun context(): List<ChatMessage> = entries
-        .filter { it.text.isNotBlank() && (it.role == ChatRole.USER || it.status == EntryStatus.OK || it.status == EntryStatus.LENGTH) }
-        .map { ChatMessage(it.role, it.text) }
+        .filter { it.contextText.isNotBlank() && (it.role == ChatRole.USER || it.status == EntryStatus.OK || it.status == EntryStatus.LENGTH) }
+        .map { ChatMessage(it.role, it.contextText) }
 
     /** Смена области/байтов отзывает прошлые ответы; история в UI сохраняется полностью. */
     fun projectContext(scope: String, hashes: Map<String, String?>, allowLegacy: Boolean, maxMessages: Int,
         maxChars: Int, maxTokens: Long, commit: String? = null): Outcome<ProjectChatContext> {
         val candidates = entries.withIndex().filter { (i, e) ->
-            e.text.isNotBlank() && (e.role == ChatRole.USER || e.status == EntryStatus.OK || e.status == EntryStatus.LENGTH) &&
+            e.contextText.isNotBlank() && (e.role == ChatRole.USER || e.status == EntryStatus.OK || e.status == EntryStatus.LENGTH) &&
                 (i == entries.lastIndex && e.role == ChatRole.USER || e.contextScope == scope && (e.role == ChatRole.USER || e.contextCommit == commit) && e.contextSources.all { (p, h) -> hashes.containsKey(p) && hashes[p] == h } ||
                     allowLegacy && e.contextScope == null && e.role == ChatRole.USER)
         }
         val latest = candidates.lastOrNull()?.takeIf { it.value.role == ChatRole.USER }
             ?: return Outcome.failure(DiagCode.VALUE_INVALID, "нет текущего запроса человека")
-        fun wire(e: ChatEntry) = com.dpsmpx.dpai.core.serialization.CanonicalJson.write(JsonString(e.text))
+        fun wire(e: ChatEntry) = com.dpsmpx.dpai.core.serialization.CanonicalJson.write(JsonString(e.contextText))
         var chars = maxChars - wire(latest.value).length
         var tokens = maxTokens - com.dpsmpx.dpai.contexts.TokenEstimate.of(wire(latest.value))
         if (chars < 0 || tokens < 0) return Outcome.failure(DiagCode.CONTEXT_BUDGET_EXCEEDED, "текущий запрос человека превышает бюджет контекста")
@@ -85,8 +89,17 @@ data class Conversation(val id: CorrelationId, val profile: AccountId, val title
             val cost = com.dpsmpx.dpai.contexts.TokenEstimate.of(text)
             if (text.length <= chars && cost <= tokens) { chosen += e; chars -= text.length; tokens -= cost }
         }
-        val messages = chosen.sortedBy { it.index }.map { ChatMessage(it.value.role, it.value.text) }
+        val messages = chosen.sortedBy { it.index }.map { ChatMessage(it.value.role, it.value.contextText) }
         return Outcome.success(ProjectChatContext(messages, entries.size - messages.size))
+    }
+
+    /** Новая реплика закрывает предыдущий вопрос. Повторная отправка того же выбора невозможна. */
+    fun answerPoll(id: OperationId, option: Int?, freeText: String): Pair<Conversation, String>? {
+        val entry = entries.lastOrNull() ?: return null
+        val poll = entry.poll?.takeIf { it.id == id && it.answer == null } ?: return null
+        val answer = poll.question.answer(option, freeText) ?: return null
+        val answered = copy(entries = entries.dropLast(1) + entry.copy(poll = poll.copy(answer = answer)))
+        return answered to "Ответ на вопрос «${poll.question.text}»:\n$answer"
     }
 
     val tokens: ChatTokens get() = entries.tokensSince(earlierTokens)
@@ -108,13 +121,13 @@ private fun List<ChatEntry>.tokensSince(initial: ChatTokens): ChatTokens =
 data class ProjectChatContext(val messages: List<ChatMessage>, val omitted: Int)
 
 /**
- * Переписка чатов — документ `dpai.api-chats` v4, читает v1–v3 (`docs/DATA_MODEL.md`).
+ * Переписка чатов — документ `dpai.api-chats` v5, читает v1–v4 (`docs/DATA_MODEL.md`).
  * Пределы держат документ небольшим: старые разговоры и реплики
  * вытесняются новыми; текст длиннее [MAX_TEXT] обрезается при записи.
  */
 object ChatBook {
     const val FORMAT = "dpai.api-chats"
-    const val VERSION = 4
+    const val VERSION = 5
     const val MAX_CONVERSATIONS = 50
     const val MAX_ENTRIES = 400
     const val MAX_TEXT = 200_000
@@ -150,6 +163,7 @@ object ChatBook {
             e.inputTokens?.let { m["inputTokens"] = JsonNumber.of(it) }
             e.outputTokens?.let { m["outputTokens"] = JsonNumber.of(it) }
             e.work?.let { m["work"] = it.toJson() }
+            e.poll?.let { m["poll"] = it.toJson() }
             if (e.imported) m["imported"] = JsonBool(true)
             e.contextScope?.let { m["contextScope"] = JsonString(it) }
             e.contextCommit?.let { m["contextCommit"] = JsonString(it) }
@@ -200,6 +214,9 @@ object ChatBook {
         val output = e.optLong("outputTokens")
         val work = if (version >= 4) e.optObj("work")?.let(ChatWork::read) else null
         val imported = version >= 4 && e.optBoolean("imported") == true
+        val poll = if (version >= 5) e.optObj("poll")?.let(ChatPoll::read) else null
+        if (poll != null && (role != ChatRole.ASSISTANT || status != EntryStatus.OK || imported || model.isNullOrBlank()))
+            d.error(DiagCode.VALUE_INVALID, "вопросу нужен завершённый ответ модели", "$at.poll")
         val contextScope = e.optString("contextScope")
         val contextCommit = e.optString("contextCommit")
         if (contextCommit != null && (contextScope == null || !contextCommit.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}"))))
@@ -222,6 +239,6 @@ object ChatBook {
             d.error(DiagCode.VALUE_INVALID, "реплика неполна или значение не из перечня", at)
             return null
         }
-        return ChatEntry(role, text, model, status, note, input, output, contextScope, contextSources, contextCommit, work, imported)
+        return ChatEntry(role, text, model, status, note, input, output, contextScope, contextSources, contextCommit, work, imported, poll)
     }
 }

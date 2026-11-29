@@ -66,6 +66,7 @@ fun ChatTools(content: @Composable () -> Unit) {
 @Composable
 fun ChatMessageView(line: ChatLine, author: String? = null, metadata: List<String> = emptyList(),
                     failed: Boolean = false, streaming: Boolean = false,
+                    poll: @Composable (() -> Unit)? = null,
                     artifacts: @Composable (com.dpsmpx.dpai.ui.Rendered) -> Unit = {}) {
     val context = LocalContext.current
     val alpha = if (line.here) 1f else 0.6f
@@ -101,11 +102,12 @@ fun ChatMessageView(line: ChatLine, author: String? = null, metadata: List<Strin
                 val tap = rememberLinkTap()
                 val rendered = remember(line.text, line.mine, streaming) { if (line.mine || streaming) null else Markdown.render(line.text) }
                 val shown = remember(rendered, code, link, tap) { rendered?.let { annotated(it, code, link, tap) } }
-                Clipboard.Sensitive { SelectionContainer {
+                if (line.text.isNotBlank() || poll == null) Clipboard.Sensitive { SelectionContainer {
                     if (shown == null) Text(line.text, style = MaterialTheme.typography.bodyMedium)
                     else Text(shown, style = MaterialTheme.typography.bodyMedium)
                 } }
                 if (rendered != null) artifacts(rendered)
+                poll?.invoke()
                 if (!streaming) line.work?.let { CompletedChatWork(it) }
                 if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), style = MaterialTheme.typography.labelSmall,
                     color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)

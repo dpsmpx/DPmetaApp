@@ -11,8 +11,10 @@ import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.files.ChatAttachments
 import com.dpsmpx.dpai.providers.ChatBook
 import com.dpsmpx.dpai.providers.ChatEntry
+import com.dpsmpx.dpai.providers.ChatPoll
 import com.dpsmpx.dpai.providers.ChatRole
 import com.dpsmpx.dpai.providers.Conversation
+import com.dpsmpx.dpai.providers.PollQuestion
 import com.dpsmpx.dpai.storage.document.DocumentStore
 import com.dpsmpx.dpai.storage.vfs.NioVfs
 import com.dpsmpx.dpai.storage.vfs.Vfs
@@ -89,6 +91,24 @@ class ApiChatRecordsTest {
         val changed = chat.plus(ChatEntry(ChatRole.ASSISTANT, "Ответ сохранён"))
         assertIs<Outcome.Success<Unit>>(unavailable.write(listOf(changed), saved.queued))
         assertEquals(message, store().open(chat.id, store().read().valueOrNull()!!.queued.getValue(chat.id)).valueOrNull())
+    }
+
+    @Test fun answeringPollKeepsAnIndependentQueuedMessageAcrossRestart() {
+        val poll = ChatPoll(ids.next(IdKinds.OPERATION), PollQuestion("Что проверить?", listOf("Сборку", "Тесты"), false),
+            profile.id, "ab".repeat(32), null)
+        val open = chat.plus(ChatEntry(ChatRole.ASSISTANT, "", "model", poll = poll))
+        val waiting = mapOf(chat.id to store().seal(chat.id, message).valueOrNull()!!)
+        assertIs<Outcome.Success<Unit>>(store().write(listOf(open), waiting))
+
+        val stored = store().read().valueOrNull()!!
+        val (answered, answer) = stored.chats.single().answerPoll(poll.id, 1, "")!!
+        val continued = answered.plus(ChatEntry(ChatRole.USER, answer))
+        assertIs<Outcome.Success<Unit>>(store().write(listOf(continued), stored.queued, chat.id))
+
+        val resumed = store().read().valueOrNull()!!
+        assertEquals(ApiChatRecords.Stored(listOf(continued), waiting), resumed)
+        assertEquals("Тесты", resumed.chats.single().entries[1].poll?.answer)
+        assertEquals(message, store().open(chat.id, resumed.queued.getValue(chat.id)).valueOrNull())
     }
 
     private class TestCipher : DraftCipher {

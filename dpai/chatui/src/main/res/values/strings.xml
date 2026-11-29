@@ -24,4 +24,8 @@
     <string name="chat_time_seconds">%1$d с</string>
     <string name="chat_time_minutes">%1$d мин %2$d с</string>
     <string name="chat_time_hours">%1$d ч %2$d мин</string>
+    <string name="chat_poll_other">Свой ответ</string>
+    <string name="chat_poll_submit">Ответить</string>
+    <string name="chat_poll_answered">Ответ — %1$s</string>
+    <string name="chat_poll_closed">Опрос закрыт</string>
 </resources>

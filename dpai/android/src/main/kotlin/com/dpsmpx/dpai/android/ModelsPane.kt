@@ -759,7 +759,20 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
             items(c.entries.size, key = { it }) { i ->
                 val entry = c.entries[i]
                 val artifacts = c.project?.let { project -> entry.contextScope?.let { ChatArtifactFiles.Api(project, c.id, it) } }
-                EntryView(entry, files = artifacts)
+                val poll = entry.poll
+                val answer: ((Int?, String) -> Unit)? = if (poll != null && i == c.entries.lastIndex && poll.answer == null &&
+                    profiles.firstOrNull { it.id == poll.profile }?.let { ModelsStore.matchesPoll(c, poll, it) } == true) { option, text ->
+                    if (!sending) {
+                        sending = true
+                        scope.launch {
+                            try {
+                                note = withContext(Dispatchers.IO) { ModelsStore.answerPoll(c.id, poll.id, option, text) }
+                                fullAccess = ModelsStore.chatFullAccess(c.id)
+                            } finally { sending = false }
+                        }
+                    }
+                } else null
+                EntryView(entry, files = artifacts, pollBusy = live != null || sending, onPollAnswer = answer)
             }
             live?.let { r -> item {
                 r.handover?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
@@ -850,11 +863,17 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
 }
 
 @Composable
-private fun EntryView(e: ChatEntry, streaming: Boolean = false, files: ChatArtifactFiles? = null) {
+private fun EntryView(e: ChatEntry, streaming: Boolean = false, files: ChatArtifactFiles? = null,
+                      pollBusy: Boolean = false, onPollAnswer: ((Int?, String) -> Unit)? = null) {
     com.dpsmpx.dpai.chatui.ChatMessageView(
         line = com.dpsmpx.dpai.ui.ChatLine(e.text, "", mine = e.role == ChatRole.USER, work = e.chatWork), author = e.model,
         streaming = streaming, failed = e.status == EntryStatus.FAILED || e.status == EntryStatus.REFUSED,
         metadata = listOfNotNull(e.note),
+        poll = e.poll?.let { poll ->
+            { com.dpsmpx.dpai.chatui.ChatPollCard(poll.id.value, poll.question.text, poll.question.options,
+                if (poll.question.allowText) com.dpsmpx.dpai.providers.PollQuestion.MAX_ANSWER else 0,
+                poll.answer, pollBusy, onPollAnswer) }
+        },
         artifacts = { rendered -> if (files != null && (e.status == EntryStatus.OK || e.status == EntryStatus.LENGTH)) ChatArtifactCards(files, rendered) },
     )
 }

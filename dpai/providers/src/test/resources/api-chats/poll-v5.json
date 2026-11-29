@@ -1,0 +1,30 @@
+{
+  "format": "dpai.api-chats",
+  "version": 5,
+  "conversations": [
+    {
+      "id": "cor_01J9ZQ3K8M7N6P5R4S3T2V1W0X",
+      "profile": "acc_01J9ZQ3K8M7N6P5R4S3T2V1W0X",
+      "title": "Проверка",
+      "entries": [
+        {"role": "user", "text": "Помоги", "status": "ok"},
+        {
+          "role": "assistant",
+          "text": "",
+          "model": "model",
+          "status": "ok",
+          "poll": {
+            "id": "op_01J9ZQ3K8M7N6P5R4S3T2V1W0X",
+            "question": {
+              "question": "Что проверить?",
+              "options": ["Сборку", "Тесты"],
+              "allowText": true
+            },
+            "profile": "acc_01J9ZQ3K8M7N6P5R4S3T2V1W0X",
+            "binding": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      ]
+    }
+  ]
+}
