@@ -2831,9 +2831,7 @@ class Orchestrator(
             }
         } ?: ChatTokens()
         return sessions.sessions.values.asSequence().filter { it.task == task }.fold(origin) { total, session ->
-            val usage = session.usage
-            val observed = if (usage.turns == 0) ChatTokens() else ChatTokens.of(usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheCreationTokens)
-            total + observed.copy(incomplete = observed.incomplete || usage.unknownTurns > 0)
+            total + session.usage.chatTokens
         }
     }
 

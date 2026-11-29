@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.execution.claude
 
+import com.dpsmpx.dpai.core.measure.ChatTokens
 import com.dpsmpx.dpai.core.measure.Measure
 import com.dpsmpx.dpai.core.serialization.JsonArray
 import com.dpsmpx.dpai.core.serialization.JsonNumber
@@ -62,6 +63,14 @@ data class TurnUsage(
 
     /** Окно контекста: наибольшее среди моделей хода; неизвестно — `null`. */
     val contextWindow: Long? get() = models.mapNotNull { it.contextWindow }.maxOrNull()
+
+    /** В нормальной форме кеш отделён от входа, а токены рассуждения уже входят в выход. */
+    fun chatTokens(): ChatTokens {
+        var result = ChatTokens.of(inputTokens.orNull(), outputTokens.orNull())
+        cacheReadTokens.orNull()?.let { result += ChatTokens.of(it) }
+        cacheCreationTokens.orNull()?.let { result += ChatTokens.of(it) }
+        return result
+    }
 
     companion object {
         const val NOT_REPORTED = "провайдер не сообщил"

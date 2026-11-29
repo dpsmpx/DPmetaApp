@@ -2,6 +2,7 @@ package com.dpsmpx.dpai.sessions
 
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.measure.Measure
+import com.dpsmpx.dpai.core.measure.ChatTokens
 import com.dpsmpx.dpai.core.measure.MeasureSource
 import com.dpsmpx.dpai.core.serialization.JsonArray
 import com.dpsmpx.dpai.core.serialization.JsonBool
@@ -100,9 +101,10 @@ internal object UsageJson {
         "omittedTokens" to JsonNumber.of(t.omittedTokens), "reusedTokens" to JsonNumber.of(t.reusedTokens),
         "lastPrompt" to (t.lastPrompt?.let(::prompt) ?: JsonNull),
         "tools" to (t.tools.takeIf { it != ToolTotals.EMPTY }?.let(::toolTotals) ?: JsonNull),
+        "chatTokenTotal" to (t.chatTokenTotal?.toJson() ?: JsonNull),
     )
 
-    fun readTotals(f: JsonFields): UsageTotals? {
+    fun readTotals(f: JsonFields, version: Int): UsageTotals? {
         val turns = f.int("turns")
         val unknown = f.int("unknownTurns")
         val longs = listOf("inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "thinkingTokens", "apiCalls", "subagents", "durationMs")
@@ -126,6 +128,7 @@ internal object UsageJson {
         val last = f.optObj("lastPrompt")?.let { lf -> readPrompt(lf).also { lf.finish() } }
         val toolsField = f.optObj("tools")
         val tools = toolsField?.let(::readToolTotals)
+        val chatTotal = if (version >= 5) f.optObj("chatTokenTotal")?.let(ChatTokens::read) else null
         f.finish()
         if (turns == null || unknown == null || longs.values.any { it == null } || cost == null || estimated == null || models == null ||
             models.values.any { it == null } || compacted == null || prompts == null || promptTokens == null || omitted == null || reused == null ||
@@ -137,7 +140,7 @@ internal object UsageJson {
             turns, unknown, longs.getValue("inputTokens")!!, longs.getValue("outputTokens")!!, longs.getValue("cacheReadTokens")!!,
             longs.getValue("cacheCreationTokens")!!, longs.getValue("thinkingTokens")!!, longs.getValue("apiCalls")!!, longs.getValue("subagents")!!,
             longs.getValue("durationMs")!!, cost, estimated, models.mapValues { it.value!! }, lastContext, window, compacted,
-            prompts, promptTokens, omitted, reused, last, tools ?: ToolTotals.EMPTY,
+            prompts, promptTokens, omitted, reused, last, tools ?: ToolTotals.EMPTY, chatTotal,
         )
     }
 

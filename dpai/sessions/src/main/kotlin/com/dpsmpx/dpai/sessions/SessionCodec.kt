@@ -23,18 +23,18 @@ import com.dpsmpx.dpai.core.state.SessionState
 
 /**
  * События сессий в конвертах `dpai.event` (поток — сессия) и состояние
- * сессий в снимке `dpai.sessions-state` v3 (`docs/DATA_MODEL.md`, §4).
+ * сессий в снимке `dpai.sessions-state` v5 (`docs/DATA_MODEL.md`, §4).
  * Чтение строгое: неизвестное поле, чужой идентификатор — ошибка (D-09).
  */
 object SessionCodec {
     const val STATE_FORMAT = "dpai.sessions-state"
     /**
-     * v4: назначение сессии — роль ревью `review` (D-73), пишется, только
+     * v5: неполные замеры токенов чата; v4: назначение сессии — роль ревью `review` (D-73), пишется, только
      * если есть; v3: инструменты ходов `usage.tools` (D-41); v2 — расход
      * сессии `usage` (D-40); прежние читаются — чего в них нет, того нет и
      * в состоянии.
      */
-    const val STATE_VERSION = 4
+    const val STATE_VERSION = 5
 
     fun type(e: SessionEvent): EventType = when (e) {
         is SessionEvent.Created -> EventType.SESSION_CREATED
@@ -186,7 +186,7 @@ object SessionCodec {
     fun decodeState(json: JsonObject): Outcome<SessionsState> {
         val d = DiagnosticCollector()
         val f = JsonFields(json, "$", d)
-        FormatHeader.read(f, STATE_FORMAT, 1..STATE_VERSION, d) ?: return Outcome.Failure(d.all)
+        val version = FormatHeader.read(f, STATE_FORMAT, 1..STATE_VERSION, d) ?: return Outcome.Failure(d.all)
         val records = f.array("sessions")?.items.orEmpty().mapIndexedNotNull { i, item ->
             val o = item as? JsonObject ?: return@mapIndexedNotNull null.also { d.error(DiagCode.FIELD_TYPE, "ожидался объект", "$.sessions[$i]") }
             val r = JsonFields(o, "$.sessions[$i]", d)
@@ -208,7 +208,7 @@ object SessionCodec {
                     turn = r.int("turn")!!,
                     lastReason = r.optString("lastReason")?.let { n -> DiagCode.entries.first { it.name == n } },
                     agentSequence = r.long("agentSequence")!!,
-                    usage = r.optObj("usage")?.let { u -> UsageJson.readTotals(u) ?: error("расход не читается") } ?: UsageTotals.EMPTY,
+                    usage = r.optObj("usage")?.let { u -> UsageJson.readTotals(u, version) ?: error("расход не читается") } ?: UsageTotals.EMPTY,
                     review = r.optString("review"),
                 )
             }.getOrNull()

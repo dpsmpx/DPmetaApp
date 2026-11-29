@@ -191,12 +191,8 @@ class SessionDriver(private val sessions: Sessions, private val runner: ClaudeRu
                     val t = u.result
                     turns += t
                     val usage = t.usage
-                    val tokens = listOfNotNull(usage.cacheReadTokens.orNull(), usage.cacheCreationTokens.orNull())
-                        .fold(com.dpsmpx.dpai.core.measure.ChatTokens.of(usage.inputTokens.orNull(), usage.outputTokens.orNull())) { sum, extra ->
-                            sum + com.dpsmpx.dpai.core.measure.ChatTokens.of(extra)
-                        }
                     chat += ChatPiece(ChatPiece.Kind.FINISHED, "", now, com.dpsmpx.dpai.core.measure.ChatWork(
-                        tokens, usage.durationMs.orNull()?.takeIf { it >= 0 },
+                        usage.chatTokens(), usage.durationMs.orNull()?.takeIf { it >= 0 },
                     ))
                     emit(
                         listOf(

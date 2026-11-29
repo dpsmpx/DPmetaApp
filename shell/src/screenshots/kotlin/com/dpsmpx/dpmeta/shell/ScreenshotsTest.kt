@@ -13,6 +13,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.dpsmpx.dpai.core.clock.ManualClock
 import com.dpsmpx.dpai.core.clock.Timestamp
+import com.dpsmpx.dpai.core.measure.ChatTokens
+import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.measure.Measure
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpmeta.app.screens.Screens
@@ -128,7 +130,12 @@ class ScreenshotsTest {
                 androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize()) {
                     com.dpsmpx.dpai.chatui.ChatHeader(name, subtitle = "Sample project", onBack = {})
                     com.dpsmpx.dpai.chatui.ChatMessageView(com.dpsmpx.dpai.ui.ChatLine("Проверь проект", "", mine = true))
-                    com.dpsmpx.dpai.chatui.ChatMessageView(com.dpsmpx.dpai.ui.ChatLine("## Проверка\n```kotlin\nval result = 42\n```\nГотово", ""), streaming = streaming)
+                    val usage = ChatWork(ChatTokens(8200), 38_000)
+                    com.dpsmpx.dpai.chatui.ChatMessageView(
+                        com.dpsmpx.dpai.ui.ChatLine("## Проверка\n```kotlin\nval result = 42\n```\nГотово", "", work = usage.takeUnless { streaming }),
+                        streaming = streaming,
+                    )
+                    com.dpsmpx.dpai.chatui.ChatTotalUsage(ChatTokens(1_220_000, incomplete = true))
                     com.dpsmpx.dpai.chatui.ChatComposer(if (queued) (1..30).joinToString("\n") { "Строка $it длинного черновика" } else "Следующий вопрос", {}, {}, canSend = !streaming,
                         queued = queued, onStop = if (queued || streaming) ({}) else null)
                 }

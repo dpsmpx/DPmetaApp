@@ -41,7 +41,7 @@ class OpenAiCompatibleProviderTest {
         assertEquals("Authorization", t.last.secret!!.name)
         assertEquals("Bearer ", t.last.secret!!.prefix)
         assertEquals(
-            """{"max_completion_tokens":1000,"messages":[{"content":"Коротко","role":"system"},{"content":"Привет","role":"user"}],"model":"gpt-x","stream":true}""",
+            """{"max_completion_tokens":1000,"messages":[{"content":"Коротко","role":"system"},{"content":"Привет","role":"user"}],"model":"gpt-x","stream":true,"stream_options":{"include_usage":true}}""",
             t.bodyOf(),
         )
         assertFalse(keyText in t.bodyOf() || keyText in t.last.url.toString())

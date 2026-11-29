@@ -14,6 +14,8 @@ import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.ids.ProviderSessionId
 import com.dpsmpx.dpai.core.ids.SessionId
 import com.dpsmpx.dpai.core.ids.TaskId
+import com.dpsmpx.dpai.core.measure.ChatTokens
+import com.dpsmpx.dpai.core.measure.Measure
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.CanonicalJson
 import com.dpsmpx.dpai.core.serialization.JsonObject
@@ -21,6 +23,7 @@ import com.dpsmpx.dpai.core.serialization.JsonNumber
 import com.dpsmpx.dpai.core.events.EventType
 import com.dpsmpx.dpai.execution.claude.ToolCount
 import com.dpsmpx.dpai.execution.claude.TurnTools
+import com.dpsmpx.dpai.execution.claude.TurnUsage
 import com.dpsmpx.dpai.core.serialization.JsonParser
 import com.dpsmpx.dpai.core.state.HeartbeatFreshness
 import com.dpsmpx.dpai.core.state.SessionState
@@ -303,7 +306,7 @@ class SessionsTest {
         val json = CanonicalJson.write(SessionCodec.encodeState(state))
         assertEquals(state, SessionCodec.decodeState(JsonParser().parse(json).valueOrNull() as JsonObject).valueOrNull())
         val work = state.sessions.getValue(id).copy(review = null)
-        val v3 = CanonicalJson.write(SessionCodec.encodeState(SessionsState(mapOf(id to work)))).replace("\"version\":4", "\"version\":3")
+        val v3 = CanonicalJson.write(SessionCodec.encodeState(SessionsState(mapOf(id to work)))).replace("\"version\":${SessionCodec.STATE_VERSION}", "\"version\":3")
         assertEquals(work, SessionCodec.decodeState(JsonParser().parse(v3).valueOrNull() as JsonObject).valueOrNull()!!.sessions.getValue(id))
     }
 
@@ -336,8 +339,24 @@ class SessionsTest {
         assertEquals(state, SessionCodec.decodeState(JsonParser().parse(json).valueOrNull() as JsonObject).valueOrNull())
         // Снимок v1 (до D-40) читается: расхода в нём нет.
         val bare = SessionsState(state.sessions.mapValues { it.value.copy(usage = UsageTotals.EMPTY) })
-        val v1 = CanonicalJson.write(SessionCodec.encodeState(bare)).replace("\"version\":4", "\"version\":1")
+        val v1 = CanonicalJson.write(SessionCodec.encodeState(bare)).replace("\"version\":${SessionCodec.STATE_VERSION}", "\"version\":1")
         assertEquals(bare, SessionCodec.decodeState(JsonParser().parse(v1).valueOrNull() as JsonObject).valueOrNull())
+    }
+
+    @Test
+    fun chatTotalsRetainCachedTokensAndMarkIncompleteTurns() {
+        slots(1)
+        val session = newSession()
+        val missing = TurnUsage.unknown("частичный замер")
+        val cacheOnly = missing.copy(cacheReadTokens = Measure.observed(3600L))
+        val withOutput = missing.copy(outputTokens = Measure.observed(25L))
+        val complete = missing.copy(inputTokens = Measure.observed(4000L), outputTokens = Measure.observed(500L),
+            thinkingTokens = Measure.observed(200L))
+        apply(listOf(cacheOnly, withOutput, complete).mapIndexed { i, usage -> SessionEvent.TurnUsage(session, i + 1, usage, clock.now()) })
+        val expected = ChatTokens(8125, incomplete = true)
+        assertEquals(expected, state.sessions.getValue(session).usage.chatTokens)
+        val restored = SessionCodec.decodeState(SessionCodec.encodeState(state)).valueOrNull()!!
+        assertEquals(expected, restored.sessions.getValue(session).usage.chatTokens)
     }
 
     @Test
@@ -364,7 +383,7 @@ class SessionsTest {
         assertEquals(state, SessionCodec.decodeState(JsonParser().parse(json).valueOrNull() as JsonObject).valueOrNull())
         // Снимок v2 (D-40, до D-41) читается: инструментов в нём нет.
         val noTools = SessionsState(state.sessions.mapValues { it.value.copy(usage = it.value.usage.copy(tools = ToolTotals.EMPTY)) })
-        val v2 = CanonicalJson.write(SessionCodec.encodeState(noTools)).replace("\"version\":4", "\"version\":2")
+        val v2 = CanonicalJson.write(SessionCodec.encodeState(noTools)).replace("\"version\":${SessionCodec.STATE_VERSION}", "\"version\":2")
         assertEquals(noTools, SessionCodec.decodeState(JsonParser().parse(v2).valueOrNull() as JsonObject).valueOrNull())
         // Испорченный замер — ошибка чтения, а не нули.
         val bad = SessionCodec.payload(SessionEvent.TurnTools(s, 3, t2, clock.now())).let { p ->

@@ -1,6 +1,7 @@
 package com.dpsmpx.dpai.sessions
 
 import com.dpsmpx.dpai.core.measure.Measure
+import com.dpsmpx.dpai.core.measure.ChatTokens
 import com.dpsmpx.dpai.core.measure.MeasureSource
 import com.dpsmpx.dpai.execution.claude.ToolCount
 import com.dpsmpx.dpai.execution.claude.TurnTools
@@ -104,12 +105,23 @@ data class UsageTotals(
     val lastPrompt: PromptFacts? = null,
     /** Инструменты ходов — замер оркестратора (D-41), отдельно от слов провайдера. */
     val tools: ToolTotals = ToolTotals.EMPTY,
+    /** Сохраняется отдельно, когда старые поля теряют часть замера или признак неполноты. */
+    val chatTokenTotal: ChatTokens? = null,
 ) {
+    val chatTokens: ChatTokens get() = chatTokenTotal ?: legacyChatTokens()
+
+    private fun legacyChatTokens(): ChatTokens {
+        val known = if (turns == 0) ChatTokens() else ChatTokens.of(inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens)
+        return known.copy(incomplete = known.incomplete || unknownTurns > 0)
+    }
+
     /** Свёртка расхода хода: известное — в суммы, неизвестного хода — счётчик. */
     fun plus(u: TurnUsage): UsageTotals {
         fun Measure<Long>.v(): Long = orNull() ?: 0
+        val chatTotal = chatTokens + u.chatTokens()
+        fun UsageTotals.withChatTotal() = copy(chatTokenTotal = chatTotal.takeUnless { it == legacyChatTokens() })
         if (u.inputTokens is Measure.Unknown && u.outputTokens is Measure.Unknown) {
-            return copy(unknownTurns = unknownTurns + 1, compacted = compacted || u.compacted)
+            return copy(unknownTurns = unknownTurns + 1, compacted = compacted || u.compacted).withChatTotal()
         }
         val cost = u.costUsd as? Measure.Known
         return copy(
@@ -131,7 +143,7 @@ data class UsageTotals(
             lastContextTokens = u.contextTokens.orNull() ?: lastContextTokens,
             contextWindow = u.contextWindow ?: contextWindow,
             compacted = compacted || u.compacted,
-        )
+        ).withChatTotal()
     }
 
     fun plus(t: TurnTools): UsageTotals = copy(tools = tools.plus(t))
