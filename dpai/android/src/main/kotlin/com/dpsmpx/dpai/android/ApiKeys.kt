@@ -32,6 +32,10 @@ object ApiKeys {
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /** Отпечаток зашифрованной записи отличает смену ключа. Сам ключ остаётся в Keystore. */
+    internal fun revision(context: Context, id: AccountId): String? =
+        prefs(context).getString(id.value, null)?.let { com.dpsmpx.dpai.core.hashing.Hashing.sha256(it).hex }
+
     @Synchronized
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

@@ -24,7 +24,7 @@ import com.dpsmpx.dpmeta.metrics.MetricPoint
 object AskActions {
     /** API-профиль Anthropic глазами пульта: id, имя, модель профиля, есть ли ключ. */
     /** [color] — ключ цвета профиля (кружок у имени, D-83), без цвета — `null`. */
-    data class Profile(val id: String, val name: String, val model: String, val hasKey: Boolean, val color: String? = null)
+    data class Profile(val id: String, val name: String, val model: String, val hasKey: Boolean, val color: String? = null, val binding: String? = null)
 
     data class Model(val id: String, val name: String?)
 
@@ -34,7 +34,8 @@ object AskActions {
     /** Реплика для запроса: человек или модель, текст. */
     data class Turn(val user: Boolean, val text: String)
 
-    data class Request(val profile: String, val model: String, val effort: String?, val system: String, val turns: List<Turn>, val tools: List<Tool>)
+    data class Request(val profile: String, val model: String, val effort: String?, val system: String, val turns: List<Turn>,
+                       val tools: List<Tool>, val binding: String? = null)
 
     enum class Stop { END, LENGTH, REFUSAL, OTHER }
 
@@ -59,8 +60,24 @@ object AskActions {
         val fileText: String? = null,
     )
 
-    /** Что сохраняется: переписка и выбор автора — профиль, модель, effort. */
-    data class Saved(val entries: List<Entry> = emptyList(), val profile: String? = null, val model: String? = null, val effort: String? = null)
+    data class Prompt(val profile: String, val model: String, val effort: String?, val question: String, val file: String?, val fileText: String?,
+                      val binding: String?) {
+        fun refusal(): String? = when {
+            question.isBlank() -> "Введите вопрос"
+            profile.isBlank() || model.isBlank() || effort != null && effort !in EFFORTS -> "Проверьте профиль, модель и глубину ответа"
+            (file == null) != (fileText == null) -> "Файл вопроса недоступен"
+            else -> fileText?.let(::fileRefusal)
+        }
+    }
+
+    /** Переписка, выбор автора и один отложенный вопрос в том же зашифрованном документе. */
+    data class Saved(val entries: List<Entry> = emptyList(), val profile: String? = null, val model: String? = null, val effort: String? = null,
+                     val queued: Prompt? = null)
+
+    fun deliveredAfter(answer: Outcome<Answer>, stopped: Boolean): Boolean = when (answer.valueOrNull()?.stop) {
+        Stop.END, Stop.LENGTH -> !stopped
+        else -> false
+    }
 
     /** Срез для инструментов — на момент вопроса. */
     data class Snapshot(val state: EcosystemState?, val feed: List<FeedEvent>, val history: List<MetricPoint>, val now: Timestamp)
@@ -238,10 +255,10 @@ object AskActions {
         return (if (out.length > MAX_TOOL_CHARS) out.take(MAX_TOOL_CHARS) + "\n… (обрезано: длиннее $MAX_TOOL_CHARS знаков)" else out) to false
     }
 
-    // --- Хранение (документ `dpmeta.ask` v1; файл шифруется хранилищем) ---
+    // --- Хранение (документ `dpmeta.ask`; файл шифруется хранилищем) ---
 
     const val FORMAT: String = "dpmeta.ask"
-    const val VERSION: Int = 1
+    const val VERSION: Int = 2
 
     fun toJson(s: Saved): JsonObject = JsonObject(
         linkedMapOf<String, JsonValue>(
@@ -251,6 +268,16 @@ object AskActions {
             s.profile?.let { m["profile"] = JsonString(it) }
             s.model?.let { m["model"] = JsonString(it) }
             s.effort?.let { m["effort"] = JsonString(it) }
+            s.queued?.let { q ->
+                m["queued"] = JsonObject(linkedMapOf<String, JsonValue>(
+                    "profile" to JsonString(q.profile), "model" to JsonString(q.model), "question" to JsonString(q.question),
+                ).apply {
+                    q.effort?.let { put("effort", JsonString(it)) }
+                    q.file?.let { put("file", JsonString(it)) }
+                    q.fileText?.let { put("fileText", JsonString(it)) }
+                    q.binding?.let { put("binding", JsonString(it)) }
+                })
+            }
             m["entries"] = JsonArray(
                 s.entries.takeLast(MAX_ENTRIES).map { e ->
                     JsonObject(
@@ -278,7 +305,7 @@ object AskActions {
         val o = v as? JsonObject ?: return Outcome.failure(DiagCode.FORMAT_UNRECOGNIZED, "история — не объект", FORMAT)
         if ((o["format"] as? JsonString)?.value != FORMAT) return Outcome.failure(DiagCode.FORMAT_UNRECOGNIZED, "не история «Спросить Claude»", FORMAT)
         val version = (o["version"] as? JsonNumber)?.toLongExact()
-        if (version != VERSION.toLong()) return Outcome.failure(DiagCode.FORMAT_VERSION_UNSUPPORTED, "версия $version не поддержана", FORMAT)
+        if (version == null || version !in 1L..VERSION.toLong()) return Outcome.failure(DiagCode.FORMAT_VERSION_UNSUPPORTED, "версия $version не поддержана", FORMAT)
         fun str(x: JsonObject, k: String) = (x[k] as? JsonString)?.value
         val entries = (o["entries"] as? JsonArray)?.items.orEmpty().mapIndexed { i, item ->
             val e = item as? JsonObject ?: return Outcome.failure(DiagCode.FIELD_TYPE, "запись — не объект", "$FORMAT:entries[$i]")
@@ -293,6 +320,15 @@ object AskActions {
                 (e["inputTokens"] as? JsonNumber)?.toLongExact(), (e["outputTokens"] as? JsonNumber)?.toLongExact(), str(e, "file"), str(e, "fileText"),
             )
         }
-        return Outcome.success(Saved(entries, str(o, "profile"), str(o, "model"), str(o, "effort")?.takeIf { it in EFFORTS }))
+        val queued = o["queued"]?.let { raw ->
+            val bad = Outcome.failure(DiagCode.VALUE_INVALID, "отложенный вопрос не прочитан", FORMAT)
+            val q = raw as? JsonObject ?: return bad
+            if (version == 1L || q.fields.values.any { it !is JsonString }) return bad
+            val prompt = Prompt(str(q, "profile") ?: return bad, str(q, "model") ?: return bad, str(q, "effort"),
+                str(q, "question") ?: return bad, str(q, "file"), str(q, "fileText"), str(q, "binding"))
+            if (prompt.refusal() != null) return bad
+            prompt
+        }
+        return Outcome.success(Saved(entries, str(o, "profile"), str(o, "model"), str(o, "effort")?.takeIf { it in EFFORTS }, queued))
     }
 }

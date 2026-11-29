@@ -10,6 +10,7 @@ import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpmeta.app.screens.AskActions
+import java.util.concurrent.Executors
 
 /**
  * Разговор «Спросить Claude» (F-21) — один на процесс: ответ идёт в своём потоке и
@@ -18,10 +19,12 @@ import com.dpsmpx.dpmeta.app.screens.AskActions
  */
 object AskSession {
     /** Ответ, который идёт сейчас: текст до сих пор и что модель читает. */
-    data class Running(val text: String = "", val step: String? = null)
+    data class Running(val id: Long, val text: String = "", val step: String? = null)
 
     /** Мост к «AI»: вопрос с инструментами; его даёт активность (оболочка `:shell`). */
-    fun interface Bridge {
+    interface Bridge {
+        fun binding(profile: String): String?
+
         fun ask(
             request: AskActions.Request,
             onCancel: (() -> Unit) -> Unit,
@@ -52,106 +55,235 @@ object AskSession {
         private set
     var running by mutableStateOf<Running?>(null)
         private set
+    var saving by mutableStateOf(false)
+        private set
+    var queueProblem by mutableStateOf<String?>(null)
+        private set
 
-    /** История не прочитана или не записана — строкой; новая запись заменит испорченный файл. */
+    /** История или очередь не прочитана либо не записана. */
     var problem by mutableStateOf<String?>(null)
         private set
 
     private val main = Handler(Looper.getMainLooper())
+    private val disk = Executors.newSingleThreadExecutor { r -> Thread(r, "dpmeta-ask-store").apply { isDaemon = true } }
     private var store: AskStore? = null
+    private var loadStarted = false
+    private var sequence = 0L
+    private var queuedAfter: Long? = null
+    private var finishAfterSave: (() -> Unit)? = null
+    private var active: Call? = null
 
-    @Volatile
-    private var cancel: (() -> Unit)? = null
-
-    /** Чтение истории — один раз на процесс, с фонового потока. */
-    fun load(store: AskStore) {
-        if (this.store != null) return
-        this.store = store
-        Thread {
-            val r = store.load()
-            main.post {
-                saved = r.valueOrNull() ?: AskActions.Saved()
-                if (r is Outcome.Failure) problem = r.errors.first().message.replaceFirstChar { it.uppercase() } + ". Новый вопрос начнёт историю заново."
-            }
-        }.start()
+    private class Call {
+        @Volatile var stopped = false
+            private set
+        private var cancel: (() -> Unit)? = null
+        @Synchronized fun install(action: () -> Unit) {
+            cancel = action
+            if (stopped) action()
+        }
+        @Synchronized fun stop() {
+            stopped = true
+            cancel?.invoke()
+        }
     }
 
-    private fun persist(next: AskActions.Saved) {
-        saved = next
-        val s = store ?: return
-        Thread {
+    /** Чтение истории — один раз на процесс, с фонового потока. */
+    internal fun load(store: AskStore) {
+        if (loadStarted) return
+        loadStarted = true
+        disk.execute {
+            val r = store.load()
+            main.post {
+                when (r) {
+                    is Outcome.Success -> {
+                        this.store = store
+                        saved = r.value
+                        if (r.value.queued != null) queueProblem = "Очередь восстановлена. Верните вопрос в черновик перед отправкой."
+                    }
+                    is Outcome.Failure -> problem = r.errors.first().message.replaceFirstChar { it.uppercase() } + ". Копия сохранена на устройстве."
+                }
+            }
+        }
+    }
+
+    private fun persist(next: AskActions.Saved, done: (Outcome<Unit>) -> Unit = {}) {
+        val s = store
+        if (s == null || saving) {
+            done(refused("Подождите сохранения переписки"))
+            return
+        }
+        saving = true
+        disk.execute {
             val r = s.save(next)
-            main.post { problem = (r as? Outcome.Failure)?.errors?.first()?.message?.replaceFirstChar { it.uppercase() } }
-        }.start()
+            main.post {
+                saving = false
+                if (r is Outcome.Success) saved = next
+                problem = (r as? Outcome.Failure)?.errors?.first()?.message?.replaceFirstChar { it.uppercase() }
+                val settled = finishAfterSave
+                finishAfterSave = null
+                done(r)
+                settled?.invoke()
+            }
+        }
     }
 
     /** Выбор автора: профиль, модель, effort — запоминается вместе с историей. */
     fun choose(profile: String?, model: String?, effort: String?) {
         val s = saved ?: return
+        if (running != null || s.queued != null) return
         persist(s.copy(profile = profile, model = model, effort = effort))
     }
 
     /** «Новый разговор»: история стирается; идущий ответ прерывается. */
     fun clear() {
+        val s = saved ?: return
+        if (saving) return
         stop()
-        val s = saved ?: return
-        persist(s.copy(entries = emptyList()))
+        persist(s.copy(entries = emptyList(), queued = null)) { result ->
+            if (result is Outcome.Success) forgetQueue()
+        }
     }
 
-    fun stop() {
-        cancel?.invoke()
+    fun stop() { active?.stop() }
+
+    fun returnToDraft(expected: AskActions.Prompt, done: (Outcome<AskActions.Prompt>) -> Unit) {
+        val s = saved
+        if (s == null || s.queued !== expected) {
+            done(refused("Отложенный вопрос уже изменился"))
+            return
+        }
+        persist(s.copy(queued = null, profile = expected.profile, model = expected.model, effort = expected.effort)) { result ->
+            when (result) {
+                is Outcome.Success -> {
+                    forgetQueue()
+                    done(Outcome.success(expected))
+                }
+                is Outcome.Failure -> done(result)
+            }
+        }
     }
 
-    /**
-     * Вопрос: запись в историю сразу, ответ — потоком. [file] и [fileText] — файл,
-     * который автор сам приложил; иначе в запрос идут только срез и инструменты чтения.
-     */
-    fun send(bridge: Bridge, profile: AskActions.Profile, model: String, effort: String?, snap: AskActions.Snapshot, question: String, file: String?, fileText: String?) {
-        val s = saved ?: return
-        if (running != null || question.isBlank()) return
-        val asked = AskActions.Entry(true, question.trim(), Clock.SYSTEM.now().epochMillis, file = file, fileText = fileText)
-        val withQuestion = s.copy(entries = (s.entries + asked).takeLast(AskActions.MAX_ENTRIES), profile = profile.id, model = model, effort = effort)
-        persist(withQuestion)
-        running = Running()
+    /** Поставить вопрос в отсрочку можно только после ответа, который виден в этот момент. */
+    fun send(bridge: Bridge, snapshot: () -> AskActions.Snapshot, prompt: AskActions.Prompt, after: Long?, done: (Outcome<Unit>) -> Unit) {
+        val current = saved
+        val error = when {
+            current == null -> "Хранилище переписки недоступно"
+            current.queued != null -> "В очереди уже есть вопрос"
+            running?.id != after || active?.stopped == true -> "Состояние ответа изменилось. Проверьте кнопку и повторите отправку"
+            after != null && prompt.binding == null -> "Профиль и режим ИИ недоступны. Откройте чат снова"
+            else -> prompt.refusal()
+        }
+        if (error != null || current == null) {
+            done(refused(error ?: "Переписка недоступна"))
+            return
+        }
+        if (after == null) start(current, bridge, snapshot, prompt, fromQueue = false, done)
+        else persist(current.copy(queued = prompt)) { result ->
+            if (result is Outcome.Success) queuedAfter = after
+            done(result)
+        }
+    }
+
+    private fun forgetQueue() {
+        queuedAfter = null
+        queueProblem = null
+    }
+
+    private fun start(current: AskActions.Saved, bridge: Bridge, snapshot: () -> AskActions.Snapshot, prompt: AskActions.Prompt,
+                      fromQueue: Boolean, done: (Outcome<Unit>) -> Unit = {}) {
+        val asked = AskActions.Entry(true, prompt.question.trim(), Clock.SYSTEM.now().epochMillis, file = prompt.file, fileText = prompt.fileText)
+        val next = current.copy(entries = (current.entries + asked).takeLast(AskActions.MAX_ENTRIES), profile = prompt.profile,
+            model = prompt.model, effort = prompt.effort, queued = null)
+        // Вопрос становится историей и выходит из очереди одной записью до сетевого вызова.
+        persist(next) { result ->
+            if (result is Outcome.Success) {
+                forgetQueue()
+                launch(bridge, snapshot, prompt, asked, next, fromQueue)
+            } else if (fromQueue) queueProblem = result.errors.first().message
+            done(result)
+        }
+    }
+
+    private fun launch(bridge: Bridge, snapshot: () -> AskActions.Snapshot, prompt: AskActions.Prompt, asked: AskActions.Entry,
+                       current: AskActions.Saved, fromQueue: Boolean) {
+        val id = ++sequence
+        val call = Call()
+        val snap = snapshot()
+        active = call
+        running = Running(id)
         watcher?.started()
-        val request = AskActions.Request(profile.id, model, effort, AskActions.system(snap), AskActions.turns(withQuestion.entries), AskActions.TOOLS)
+        val request = AskActions.Request(prompt.profile, prompt.model, prompt.effort, AskActions.system(snap),
+            AskActions.turns(current.entries), AskActions.TOOLS, prompt.binding.takeIf { fromQueue })
         Thread {
             val text = StringBuilder()
             val r = try {
                 bridge.ask(
                     request,
-                    onCancel = { cancel = it },
+                    onCancel = call::install,
                     onText = { piece ->
                         val now = synchronized(text) { text.append(piece).toString() }
-                        main.post { if (running != null) running = Running(now) }
+                        main.post { if (running?.id == id) running = Running(id, now) }
                     },
                     tool = { name, input ->
-                        main.post { running = running?.copy(step = "Читаю данные: " + (AskActions.TOOLS.firstOrNull { it.name == name }?.let { stepTitle(it.name) } ?: name)) }
+                        main.post { if (running?.id == id) running = running?.copy(step = "Читаю данные: " + stepTitle(name)) }
                         AskActions.run(snap, name, input)
                     },
                 )
             } catch (e: RuntimeException) {
                 Outcome.failure(DiagCode.INTERNAL_ERROR, "сбой: ${e.javaClass.simpleName}", "ask")
             }
-            cancel = null
             val at = Clock.SYSTEM.now().epochMillis
             val entry = when (r) {
-                is Outcome.Success -> AskActions.entry(r.value, model, at)
+                is Outcome.Success -> AskActions.entry(r.value, prompt.model, at)
                 is Outcome.Failure -> {
                     val e = r.errors.first()
                     val note = if (e.code == DiagCode.CANCELLED_BY_USER) "прервано" else "ответ не получен: ${e.message}"
-                    AskActions.Entry(false, synchronized(text) { text.toString() }, at, model, note, failed = true)
+                    AskActions.Entry(false, synchronized(text) { text.toString() }, at, prompt.model, note, failed = true)
                 }
             }
             main.post {
-                running = null
-                watcher?.finished(r is Outcome.Success, profile.id)
-                // «Новый разговор» во время ответа: история уже пуста — ответ на стёртый вопрос не возвращается.
-                val latest = saved ?: return@post
-                if (latest.entries.lastOrNull() == asked) persist(latest.copy(entries = (latest.entries + entry).takeLast(AskActions.MAX_ENTRIES)))
+                val finish = { finish(id, call, asked, entry, r, bridge, snapshot, prompt.profile) }
+                if (saving) finishAfterSave = finish else finish()
             }
         }.start()
     }
+
+    private fun finish(id: Long, call: Call, asked: AskActions.Entry, entry: AskActions.Entry, answer: Outcome<AskActions.Answer>,
+                       bridge: Bridge, snapshot: () -> AskActions.Snapshot, profile: String) {
+        if (running?.id != id) return
+        val latest = saved
+        fun settled(savedAnswer: Boolean) {
+            running = null
+            active = null
+            watcher?.finished(savedAnswer && answer.isSuccess, profile)
+            if (queuedAfter != id) return
+            queuedAfter = null
+            val queued = saved?.queued ?: return
+            if (savedAnswer && AskActions.deliveredAfter(answer, call.stopped)) {
+                resumeQueued(bridge, snapshot, queued)
+            } else queueProblem = "Предыдущий ответ прерван или не сохранён. Верните вопрос в черновик."
+        }
+        if (latest == null || latest.entries.lastOrNull() != asked) {
+            settled(false)
+            return
+        }
+        persist(latest.copy(entries = (latest.entries + entry).takeLast(AskActions.MAX_ENTRIES))) { settled(it.isSuccess) }
+    }
+
+    private fun resumeQueued(bridge: Bridge, snapshot: () -> AskActions.Snapshot, prompt: AskActions.Prompt) {
+        disk.execute {
+            val binding = runCatching { bridge.binding(prompt.profile) }.getOrNull()
+            main.post {
+                val current = saved ?: return@post
+                if (current.queued !== prompt || running != null) return@post
+                if (binding == null || binding != prompt.binding || saving) {
+                    queueProblem = "Профиль или режим ИИ нужно проверить. Верните вопрос в черновик."
+                } else start(current, bridge, snapshot, prompt, fromQueue = true)
+            }
+        }
+    }
+
+    private fun refused(message: String) = Outcome.failure(DiagCode.STATE_CONFLICT, message)
 
     private fun stepTitle(tool: String): String = when (tool) {
         "ecosystem_summary" -> "сводка и проекты"

@@ -88,6 +88,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.Alignment
+import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -380,8 +382,9 @@ interface Loader {
     /** Открыть историю разговора (читается один раз на процесс). */
     fun askOpen() {}
 
-    /** Вопрос: срез для инструментов берётся на момент отправки; [file] — приложенный автором файл. */
-    fun askSend(profile: AskActions.Profile, model: String, effort: String?, question: String, file: String?, fileText: String?) {}
+    /** Срез для инструментов берётся при отправке. [after] задаёт ответ, которого ждёт вопрос. */
+    fun askSend(prompt: AskActions.Prompt, after: Long?, done: (Outcome<Unit>) -> Unit) =
+        done(Outcome.failure(DiagCode.UNSUPPORTED, "помощник недоступен", "ask"))
 
     /** Маршруты Claude Code (F-22) — из подсистемы «AI» через оболочку; без оболочки — пусто. */
     fun routes(done: (List<RouteActions.Route>) -> Unit) = done(emptyList())
@@ -2392,6 +2395,9 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
     LaunchedEffect(Unit) { loader.askProfiles { profiles = it } }
     val saved = AskSession.saved
     val running = AskSession.running
+    val pending = saved?.queued
+    val saving = AskSession.saving
+    val canChoose = running == null && pending == null && !saving
     val ready = profiles.orEmpty().filter { it.hasKey }
     val profile = ready.firstOrNull { it.id == saved?.profile } ?: ready.firstOrNull()
     var models by remember(profile?.id) { mutableStateOf<Outcome<List<AskActions.Model>>?>(null) }
@@ -2407,13 +2413,16 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
     val draftKey = "pult:${Nav.encode(nav)}"
     var asking by rememberSaveable(draftKey) { mutableStateOf(com.dpsmpx.dpai.ui.ChatDrafts.get(draftKey).orEmpty()) }
     androidx.compose.runtime.SideEffect { com.dpsmpx.dpai.ui.ChatDrafts.set(draftKey, asking) }
+    var submissionProblem by remember(draftKey) { mutableStateOf<String?>(null) }
     var clearing by remember { mutableStateOf(false) }
     // Файл — только явным выбором: экран открыт из документа; «Убрать» — вопрос без него.
     var withFile by rememberSaveable(nav) { mutableStateOf(nav.path != null) }
+    var returnedFile by remember(draftKey) { mutableStateOf<Pair<String, String>?>(null) }
     var file by remember(nav) { mutableStateOf<Outcome<String>?>(null) }
     LaunchedEffect(nav) { if (nav.project != null && nav.path != null) loader.document(nav.project, nav.path) { file = it } }
     val fileText = (file as? Outcome.Success)?.value
     val fileWhy = fileText?.let(AskActions::fileRefusal)
+    val attached = returnedFile ?: if (nav.path != null && withFile && fileText != null) "${nav.project}:${nav.path}" to fileText else null
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     val entries = saved?.entries.orEmpty()
     LaunchedEffect(entries.size, running != null) { if (entries.isNotEmpty() || running != null) list.animateScrollToItem(entries.size + 1) }
@@ -2421,18 +2430,20 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
         AlertDialog(
             onDismissRequest = { clearing = false },
             title = { Text("Новый разговор?") },
-            text = { Text("Прежние вопросы и ответы сотрутся с телефона. Вернуть их нельзя.") },
-            confirmButton = { TextButton(onClick = { clearing = false; AskSession.clear() }) { Text("Стереть", color = MaterialTheme.colorScheme.error) } },
+            text = { Text(if (pending == null) "Прежние вопросы и ответы сотрутся с телефона. Вернуть их нельзя."
+                else "Переписка и отложенный вопрос будут удалены с телефона.") },
+            confirmButton = { TextButton(enabled = !saving, onClick = { clearing = false; AskSession.clear() }) { Text("Стереть", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { clearing = false }) { Text("Отмена") } },
         )
     }
     Column(Modifier.fillMaxSize()) {
         com.dpsmpx.dpai.chatui.ChatHeader(title = "Спросить Claude", subtitle = profile?.let { "${it.name} · $model" }, onBack = onBack,
-            actions = { if (entries.isNotEmpty()) TextButton(onClick = { clearing = true }) { Text("Новый разговор") } })
+            actions = { if (entries.isNotEmpty() || pending != null) TextButton(enabled = !saving, onClick = { clearing = true }) { Text("Новый разговор") } })
         LazyColumn(Modifier.weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item(key = "head") {
                 AskSession.problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 when {
+                    saved == null && AskSession.problem != null -> Unit
                     profiles == null || saved == null -> Text("Читаю профили и историю…", style = MaterialTheme.typography.bodySmall)
                     ready.isEmpty() -> Text("Нет API-профиля Anthropic с ключом. Добавить: AI → Модели → Добавить профиль.", style = MaterialTheme.typography.bodySmall)
                     else -> com.dpsmpx.dpai.chatui.ChatTools {
@@ -2441,19 +2452,19 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     for (p in ready) {
                                         FilterChip(
-                                            selected = p.id == profile?.id, enabled = running == null, onClick = { AskSession.choose(p.id, null, effort) },
+                                            selected = p.id == profile?.id, enabled = canChoose, onClick = { AskSession.choose(p.id, null, effort) },
                                             label = { ProfileName(p.name, p.color) },
                                         )
                                     }
                                 }
                             }
-                            TextButton(enabled = running == null, onClick = { pickModel = !pickModel }) { Text("Модель: $model " + if (pickModel) "▴" else "▾") }
+                            TextButton(enabled = canChoose, onClick = { pickModel = !pickModel }) { Text("Модель: $model " + if (pickModel) "▴" else "▾") }
                             if (pickModel) {
                                 when (val m = models) {
                                     null -> Text("Читаю список моделей…", style = MaterialTheme.typography.bodySmall)
                                     is Outcome.Failure -> Text("Список моделей не получен: ${m.errors.first().message}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                                     is Outcome.Success -> for (x in m.value) {
-                                        Row(Modifier.fillMaxWidth().toggleable(value = x.id == model, role = Role.RadioButton) { AskSession.choose(profile?.id, x.id, effort); pickModel = false }.padding(vertical = 4.dp)) {
+                                        Row(Modifier.fillMaxWidth().toggleable(value = x.id == model, enabled = canChoose, role = Role.RadioButton) { AskSession.choose(profile?.id, x.id, effort); pickModel = false }.padding(vertical = 4.dp)) {
                                             Text((if (x.id == model) "● " else "○ ") + (x.name?.let { "$it (${x.id})" } ?: x.id), style = MaterialTheme.typography.bodySmall)
                                         }
                                     }
@@ -2461,8 +2472,8 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
                             }
                             Text("Глубина ответа", style = MaterialTheme.typography.labelMedium)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(selected = effort == null, enabled = running == null, onClick = { AskSession.choose(profile?.id, model, null) }, label = { Text("как у модели") })
-                                for (e in AskActions.EFFORTS) FilterChip(selected = effort == e, enabled = running == null, onClick = { AskSession.choose(profile?.id, model, e) }, label = { Text(e) })
+                                FilterChip(selected = effort == null, enabled = canChoose, onClick = { AskSession.choose(profile?.id, model, null) }, label = { Text("как у модели") })
+                                for (e in AskActions.EFFORTS) FilterChip(selected = effort == e, enabled = canChoose, onClick = { AskSession.choose(profile?.id, model, e) }, label = { Text(e) })
                             }
                         }
                     }
@@ -2488,30 +2499,65 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
             }
         }
 
-        if (nav.path != null && withFile) {
+        if (pending != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(AskSession.queueProblem ?: "Отправится после текущего ответа", style = MaterialTheme.typography.labelSmall)
+                    pending.file?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall) }
+                }
+                TextButton(enabled = !saving, onClick = {
+                    AskSession.returnToDraft(pending) { result ->
+                        when (result) {
+                            is Outcome.Failure -> submissionProblem = result.errors.first().message
+                            is Outcome.Success -> {
+                                val q = result.value
+                                asking = q.question
+                                com.dpsmpx.dpai.ui.ChatDrafts.set(draftKey, q.question)
+                                returnedFile = q.file?.let { name -> q.fileText?.let { name to it } }
+                                withFile = false
+                                submissionProblem = null
+                            }
+                        }
+                    }
+                }) { Text("Вернуть в черновик") }
+            }
+        } else if (returnedFile != null || nav.path != null && withFile) {
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text(
-                    "Файл: ${nav.project}:${nav.path}" + when {
+                    returnedFile?.first ?: ("Файл: ${nav.project}:${nav.path}" + when {
                         file == null -> " — читаю…"
                         file is Outcome.Failure -> " — не прочитан"
                         fileWhy != null -> " — $fileWhy"
                         else -> " (${fileText?.length ?: 0} знаков)"
-                    },
+                    }),
                     Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                    color = if (file is Outcome.Failure || fileWhy != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    color = if (returnedFile == null && (file is Outcome.Failure || fileWhy != null)) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                 )
-                TextButton(onClick = { withFile = false }) { Text("Убрать") }
+                TextButton(enabled = !saving, onClick = { withFile = false; returnedFile = null }) { Text("Убрать") }
             }
         }
-        val fileReady = !(nav.path != null && withFile) || (fileText != null && fileWhy == null)
+        submissionProblem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        val fileReady = returnedFile != null || !(nav.path != null && withFile) || (fileText != null && fileWhy == null)
+        val canCompose = pending == null && !saving
         com.dpsmpx.dpai.chatui.ChatComposer(
-            value = asking, onValueChange = { asking = it }, canSend = running == null && profile != null && saved != null && fileReady,
+            value = pending?.question ?: asking, onValueChange = { if (canCompose) asking = it }, canEdit = canCompose,
+            canSend = canCompose && profile != null && saved != null && fileReady, queued = running != null,
             onStop = if (running != null) ({ AskSession.stop() }) else null,
             onSend = {
                 val p = profile ?: return@ChatComposer
-                val attach = nav.path != null && withFile
-                loader.askSend(p, model, effort, asking, if (attach) "${nav.project}:${nav.path}" else null, if (attach) fileText else null)
-                asking = ""; withFile = false
+                val prompt = AskActions.Prompt(p.id, model, effort, asking, attached?.first, attached?.second, p.binding)
+                loader.askSend(prompt, running?.id) { result ->
+                    when (result) {
+                        is Outcome.Failure -> submissionProblem = result.errors.first().message
+                        is Outcome.Success -> {
+                            asking = ""
+                            com.dpsmpx.dpai.ui.ChatDrafts.set(draftKey, null)
+                            withFile = false
+                            returnedFile = null
+                            submissionProblem = null
+                        }
+                    }
+                }
             },
         )
     }

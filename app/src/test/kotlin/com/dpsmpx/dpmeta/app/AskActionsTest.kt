@@ -137,9 +137,19 @@ class AskActionsTest {
         val text = CanonicalJson.write(AskActions.toJson(saved))
         assertEquals(saved, AskActions.fromJson(JsonParser().parse(text).valueOrNull()!!).valueOrNull())
         fun read(json: String) = AskActions.fromJson(JsonParser().parse(json).valueOrNull()!!)
-        assertEquals(DiagCode.FORMAT_VERSION_UNSUPPORTED, assertIs<Outcome.Failure>(read("""{"format":"dpmeta.ask","version":2,"entries":[]}""")).errors.single().code)
+        assertEquals(DiagCode.FORMAT_VERSION_UNSUPPORTED, assertIs<Outcome.Failure>(read("""{"format":"dpmeta.ask","version":3,"entries":[]}""")).errors.single().code)
         assertEquals(DiagCode.FORMAT_UNRECOGNIZED, assertIs<Outcome.Failure>(read("""{"format":"dpai.api-chats","version":1}""")).errors.single().code)
         assertEquals(DiagCode.VALUE_INVALID, assertIs<Outcome.Failure>(read("""{"format":"dpmeta.ask","version":1,"entries":[{"role":"system","text":"x","at":1}]}""")).errors.single().code)
         assertEquals(null, read("""{"format":"dpmeta.ask","version":1,"effort":"ultra","entries":[]}""").valueOrNull()!!.effort, "неизвестный effort — умолчание модели")
+    }
+
+    @Test
+    fun onlyAnUninterruptedCompletedAnswerReleasesTheNextQuestion() {
+        for (reason in AskActions.Stop.entries) {
+            val answer = Outcome.success(AskActions.Answer("ответ", reason, null, null, null))
+            assertEquals(reason == AskActions.Stop.END || reason == AskActions.Stop.LENGTH, AskActions.deliveredAfter(answer, stopped = false))
+            assertFalse(AskActions.deliveredAfter(answer, stopped = true))
+        }
+        assertFalse(AskActions.deliveredAfter(Outcome.failure(DiagCode.NETWORK_UNREACHABLE, "сеть недоступна"), stopped = false))
     }
 }

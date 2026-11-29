@@ -1,8 +1,12 @@
 package com.dpsmpx.dpai.android
 
 import android.content.Context
+import com.dpsmpx.dpai.accounts.AiAdmission
+import com.dpsmpx.dpai.accounts.ApiProfile
+import com.dpsmpx.dpai.accounts.ApiProfileBook
 import com.dpsmpx.dpai.accounts.ProviderKind
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.hashing.Hashing
 import com.dpsmpx.dpai.core.measure.Measure
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.JsonObject
@@ -25,7 +29,7 @@ import com.dpsmpx.dpai.providers.ToolSpec
 object PultAsk {
     /** API-профиль Anthropic глазами пульта. */
     /** [color] — ключ цвета профиля (`ProfileColors`, `DPmetaApp:D-83`), без цвета — `null`. */
-    data class Profile(val id: String, val name: String, val model: String, val hasKey: Boolean, val color: String? = null)
+    data class Profile(val id: String, val name: String, val model: String, val hasKey: Boolean, val color: String? = null, val binding: String? = null)
 
     data class Tool(val name: String, val description: String, val schema: JsonObject)
 
@@ -39,7 +43,13 @@ object PultAsk {
         ModelsStore.init(context)
         ProfileMarks.init(context)
         return ModelsStore.profiles.value.filter { it.kind == ProviderKind.ANTHROPIC }
-            .map { Profile(it.id.value, it.name, it.model, ModelsStore.hasKey(it.id), ProfileMarks.colors.value[it.id.value]) }
+            .map { Profile(it.id.value, it.name, it.model, ModelsStore.hasKey(it.id), ProfileMarks.colors.value[it.id.value], binding(context, it)) }
+    }
+
+    private fun binding(context: Context, profile: ApiProfile): String? {
+        val key = ApiKeys.revision(context, profile.id) ?: return null
+        val config = Hashing.sha256(ApiProfileBook.toJson(listOf(profile))).hex
+        return Hashing.sha256(listOf(config, key, AiAdmission.global.snapshot().revision).joinToString("\u0000")).hex
     }
 
     /** Модели профиля — из Models API: id и имя для экрана. */
@@ -68,15 +78,25 @@ object PultAsk {
         onCancel: (() -> Unit) -> Unit,
         onText: (String) -> Unit,
         runTool: (String, JsonObject) -> Pair<String, Boolean>,
+        expectedBinding: String? = null,
     ): Outcome<Answer> {
         ModelsStore.init(context)
         val p = ModelsStore.profiles.value.firstOrNull { it.id.value == profileId && it.kind == ProviderKind.ANTHROPIC }
             ?: return Outcome.failure(DiagCode.VALUE_INVALID, "профиль не найден — удалён?", "ask")
-        val provider = ModelsStore.provider(p) as? ToolChat
-            ?: return Outcome.failure(DiagCode.UNSUPPORTED, "провайдер профиля не умеет инструменты", "ask")
         val cancel = Cancel()
         onCancel { cancel.cancel() }
-        val request = ChatRequest(model, turns.map { ChatMessage(if (it.user) ChatRole.USER else ChatRole.ASSISTANT, it.text) }, system, p.maxOutputTokens, effort)
+        fun authorize(): Outcome<Unit> = when {
+            cancel.cancelled -> Outcome.failure(DiagCode.CANCELLED_BY_USER, "ответ прерван", "ask")
+            expectedBinding != null && (p !in ModelsStore.profiles.value || binding(context, p) != expectedBinding) ->
+                Outcome.failure(DiagCode.STATE_CONFLICT, "Профиль, ключ или режим ИИ изменились", "ask")
+            else -> Outcome.success(Unit)
+        }
+        val allowed = authorize()
+        if (allowed is Outcome.Failure) return allowed
+        val provider = ModelsStore.provider(p) as? ToolChat
+            ?: return Outcome.failure(DiagCode.UNSUPPORTED, "провайдер профиля не умеет инструменты", "ask")
+        val request = ChatRequest(model, turns.map { ChatMessage(if (it.user) ChatRole.USER else ChatRole.ASSISTANT, it.text) }, system,
+            p.maxOutputTokens, effort, beforeSend = ::authorize)
         val specs = tools.map { ToolSpec(it.name, it.description, it.schema) }
         val r = runCatching {
             provider.chatWithTools(request, specs, cancel, onText) { call ->

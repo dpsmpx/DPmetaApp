@@ -931,11 +931,23 @@ open class PultActivity : ComponentActivity() {
         override fun askOpen() =
             com.dpsmpx.dpmeta.app.data.AskSession.load(com.dpsmpx.dpmeta.app.data.AskStore(NioVfs(noBackupFilesDir.toPath().resolve("dpmeta"))))
 
-        override fun askSend(profile: com.dpsmpx.dpmeta.app.screens.AskActions.Profile, model: String, effort: String?, question: String, file: String?, fileText: String?) {
-            val v = view.value
-            val snap = com.dpsmpx.dpmeta.app.screens.AskActions.Snapshot(v.state, v.feed, v.history, com.dpsmpx.dpai.core.clock.Clock.SYSTEM.now())
-            debugLog("спросить", "вопрос: профиль ${profile.name}, модель $model, знаков ${question.length}" + if (file != null) ", с файлом" else "")
-            com.dpsmpx.dpmeta.app.data.AskSession.send({ r, c, t, tool -> this@PultActivity.ask(r, c, t, tool) }, profile, model, effort, snap, question, file, fileText)
+        override fun askSend(prompt: com.dpsmpx.dpmeta.app.screens.AskActions.Prompt, after: Long?, done: (Outcome<Unit>) -> Unit) {
+            val bridge = object : com.dpsmpx.dpmeta.app.data.AskSession.Bridge {
+                override fun binding(profile: String): String? =
+                    this@PultActivity.askProfiles().firstOrNull { it.id == profile && it.hasKey }?.binding
+
+                override fun ask(
+                    request: com.dpsmpx.dpmeta.app.screens.AskActions.Request,
+                    onCancel: (() -> Unit) -> Unit,
+                    onText: (String) -> Unit,
+                    tool: (String, com.dpsmpx.dpai.core.serialization.JsonObject) -> Pair<String, Boolean>,
+                ): Outcome<com.dpsmpx.dpmeta.app.screens.AskActions.Answer> = this@PultActivity.ask(request, onCancel, onText, tool)
+            }
+            debugLog("спросить", "вопрос: модель ${prompt.model}, знаков ${prompt.question.length}" + if (prompt.file != null) ", с файлом" else "")
+            com.dpsmpx.dpmeta.app.data.AskSession.send(bridge, {
+                val v = view.value
+                com.dpsmpx.dpmeta.app.screens.AskActions.Snapshot(v.state, v.feed, v.history, com.dpsmpx.dpai.core.clock.Clock.SYSTEM.now())
+            }, prompt, after, done)
         }
 
         /** Работа без токена GitHub — в пуле, итог — на главном потоке. */

@@ -1,0 +1,44 @@
+package com.dpsmpx.dpmeta.app
+
+import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.storage.vfs.NioVfs
+import com.dpsmpx.dpai.storage.vfs.Vfs
+import com.dpsmpx.dpmeta.app.data.AskStore
+import com.dpsmpx.dpmeta.app.screens.AskActions
+import java.io.IOException
+import java.nio.file.Path
+import javax.crypto.KeyGenerator
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import org.junit.jupiter.api.io.TempDir
+
+class AskStoreTest {
+    @TempDir lateinit var dir: Path
+    private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+
+    @Test
+    fun queuedQuestionSurvivesReopeningAndAnInterruptedWrite() {
+        val vfs = NioVfs(dir)
+        val store = AskStore(vfs, keyProvider = { key })
+        val prior = AskActions.Entry(true, "Первый вопрос", 1)
+        val prompt = AskActions.Prompt("profile", "model", "high", "Отложенный вопрос 🧩", "Alpha:README.md",
+            "private snapshot", "ac".repeat(32))
+        val saved = AskActions.Saved(listOf(prior), queued = prompt)
+        assertIs<Outcome.Success<Unit>>(store.save(saved))
+        val disk = vfs.read("ask.sealed")!!.decodeToString()
+        assertFalse(prompt.question in disk)
+        assertFalse("private snapshot" in disk)
+        assertEquals(saved, AskStore(NioVfs(dir), keyProvider = { key }).load().valueOrNull())
+
+        val delivered = saved.copy(entries = listOf(prior, AskActions.Entry(true, prompt.question, 2, file = prompt.file, fileText = prompt.fileText)), queued = null)
+        val torn = object : Vfs by vfs {
+            override fun rename(from: String, to: String) { throw IOException("replacement failed") }
+        }
+        assertIs<Outcome.Failure>(AskStore(torn, keyProvider = { key }).save(delivered))
+        assertEquals(saved, store.load().valueOrNull())
+        assertIs<Outcome.Success<Unit>>(store.save(delivered))
+        assertEquals(delivered, store.load().valueOrNull())
+    }
+}

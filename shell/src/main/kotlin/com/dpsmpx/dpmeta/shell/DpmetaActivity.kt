@@ -144,7 +144,7 @@ class DpmetaActivity : PultActivity() {
 
     /** «Спросить Claude» (F-21): профили Anthropic и ход с инструментами — у подсистемы «AI» (`DP_AI_Orcestrator:D-118`). */
     override fun askProfiles(): List<AskActions.Profile> =
-        PultAsk.profiles(applicationContext).map { AskActions.Profile(it.id, it.name, it.model, it.hasKey, it.color) }
+        PultAsk.profiles(applicationContext).map { AskActions.Profile(it.id, it.name, it.model, it.hasKey, it.color, it.binding) }
 
     override fun askModels(profile: String): Outcome<List<AskActions.Model>> =
         when (val r = PultAsk.models(applicationContext, profile)) {
@@ -162,7 +162,7 @@ class DpmetaActivity : PultActivity() {
             applicationContext, request.profile, request.model, request.effort, request.system,
             request.turns.map { PultAsk.Turn(it.user, it.text) },
             request.tools.map { PultAsk.Tool(it.name, it.description, it.schema) },
-            onCancel, onText, tool,
+            onCancel, onText, tool, expectedBinding = request.binding,
         )
         return when (r) {
             is Outcome.Failure -> r

@@ -23,8 +23,9 @@ import javax.crypto.spec.GCMParameterSpec
  * Ключ не требует входа на каждое чтение: приложение уже за PIN (D-59), а секретов в
  * переписке нет — ключи API остаются в подсистеме «AI».
  */
-class AskStore(private val vfs: Vfs, private val path: String = "ask.sealed") {
+internal class AskStore(private val vfs: Vfs, private val path: String = "ask.sealed", private val keyProvider: (() -> SecretKey)? = null) {
     private fun key(): SecretKey {
+        keyProvider?.let { return it() }
         val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
         (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
@@ -38,7 +39,7 @@ class AskStore(private val vfs: Vfs, private val path: String = "ask.sealed") {
         return gen.generateKey()
     }
 
-    /** Нет файла — пустая история. Не расшифрован или не разобран — отказ: новая запись его заменит. */
+    /** Нет файла — пустая история. Ошибка чтения оставляет историю и очередь на устройстве. */
     fun load(): Outcome<AskActions.Saved> {
         val sealed = try {
             vfs.read(path)
@@ -58,20 +59,38 @@ class AskStore(private val vfs: Vfs, private val path: String = "ask.sealed") {
             }
         } catch (e: GeneralSecurityException) {
             Outcome.failure(DiagCode.STORAGE_CORRUPTED, "история не расшифрована: ${e.javaClass.simpleName}", path)
+        } catch (_: java.security.ProviderException) {
+            Outcome.failure(DiagCode.STORAGE_IO_FAILED, "Keystore недоступен", path)
+        } catch (e: IOException) {
+            Outcome.failure(DiagCode.STORAGE_IO_FAILED, "хранилище ключа недоступно", path)
         }
     }
 
-    fun save(saved: AskActions.Saved): Outcome<Unit> = try {
+    fun save(saved: AskActions.Saved): Outcome<Unit> {
+        val text = CanonicalJson.write(AskActions.toJson(saved))
+        if (text.length > JsonParser.Limits().maxChars) {
+            return Outcome.failure(DiagCode.JSON_TOO_LARGE, "история и очередь превышают предел хранения", path)
+        }
+        return write(text)
+    }
+
+    private fun write(text: String): Outcome<Unit> = try {
         val c = Cipher.getInstance(TRANSFORMATION).apply {
             init(Cipher.ENCRYPT_MODE, key())
             updateAAD(path.toByteArray(Charsets.UTF_8))
         }
-        val sealed = c.iv + c.doFinal(CanonicalJson.write(AskActions.toJson(saved)).toByteArray(Charsets.UTF_8))
+        val sealed = c.iv + c.doFinal(text.toByteArray(Charsets.UTF_8))
+        val entry = "$path.tmp"
         vfs.mkdirs("")
-        vfs.write(path, sealed)
+        vfs.write(entry, sealed)
+        vfs.fsync(entry)
+        vfs.rename(entry, path)
+        vfs.fsyncDir("")
         Outcome.success(Unit)
     } catch (e: GeneralSecurityException) {
         Outcome.failure(DiagCode.STORAGE_IO_FAILED, "история не зашифрована: ${e.javaClass.simpleName}", path)
+    } catch (_: java.security.ProviderException) {
+        Outcome.failure(DiagCode.STORAGE_IO_FAILED, "Keystore недоступен", path)
     } catch (e: IOException) {
         Outcome.failure(DiagCode.STORAGE_IO_FAILED, "история не записана: ${e.javaClass.simpleName}", path)
     }
