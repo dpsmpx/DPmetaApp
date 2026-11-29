@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import com.dpsmpx.dpai.accounts.ApiProfile
 import com.dpsmpx.dpai.accounts.ApiProfileBook
+import com.dpsmpx.dpai.accounts.ProviderKind
 import com.dpsmpx.dpai.accounts.Routine
 import com.dpsmpx.dpai.accounts.RoutineBook
 import com.dpsmpx.dpai.core.clock.Clock
@@ -642,9 +643,17 @@ object ModelsStore {
                 val ready = authorize()
                 if (ready is Outcome.Failure) return@runCatching ready
                 val project = withUser.project
-                if (project == null) selectedProvider.chat(ChatRequest(choice.model, withUser.context(), PollQuestion.prompt, attempt.profile.maxOutputTokens,
-                    effort = choice.effort, beforeSend = ::authorize), cancel, onText)
-                else when (val opened = ApiProjectRuntime.open(app, project, EnvironmentApprovalBroker.chat(conversationId.value))) {
+                if (project == null) {
+                    val history = withUser.context()
+                    val request = ChatRequest(choice.model, history, PollQuestion.prompt, attempt.profile.maxOutputTokens,
+                        effort = choice.effort, beforeSend = ::authorize)
+                    // Некоторые шаблоны llama.cpp и OpenAI-совместимые модели принимают только user/assistant.
+                    val compatible = if (attempt.profile.kind == ProviderKind.OPENAI_COMPATIBLE && history.lastOrNull()?.role == ChatRole.USER) {
+                        val prompt = ChatMessage(ChatRole.USER, "${PollQuestion.prompt}\n\nUser message:\n$text")
+                        request.copy(messages = history.dropLast(1) + prompt, system = null)
+                    } else request
+                    selectedProvider.chat(compatible, cancel, onText)
+                } else when (val opened = ApiProjectRuntime.open(app, project, EnvironmentApprovalBroker.chat(conversationId.value))) {
                     is Outcome.Failure -> opened
                     is Outcome.Success -> {
                         val tools = selectedProvider as? com.dpsmpx.dpai.providers.ToolChat
