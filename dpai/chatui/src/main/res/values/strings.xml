@@ -18,4 +18,10 @@
     <string name="chat_artifact_saved">Сохранено в выбранную папку</string>
     <string name="chat_artifact_no_folder">Системное окно папки недоступно</string>
     <string name="chat_artifact_close">Закрыть</string>
+    <string name="chat_turn_usage">%1$s ток. · %2$s</string>
+    <string name="chat_token_total">Всего в чате %1$s ток.</string>
+    <string name="chat_time_ms">%1$d мс</string>
+    <string name="chat_time_seconds">%1$d с</string>
+    <string name="chat_time_minutes">%1$d мин %2$d с</string>
+    <string name="chat_time_hours">%1$d ч %2$d мин</string>
 </resources>

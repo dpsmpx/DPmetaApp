@@ -23,6 +23,14 @@ class ChatScreensTest {
     private val task = TaskRecord(id, "Отчёт", "собрать отчёт", Priority.NORMAL, emptySet(), emptySet(), TaskPolicy(), Timestamp(1_000), state = TaskState.RUNNING)
 
     @Test
+    fun chatUsageUsesIntegerSuffixesAndMarksPartialCounts() {
+        fun show(count: Long) = ChatUsageText.tokens(com.dpsmpx.dpai.core.measure.ChatTokens(count))
+        assertEquals(listOf("0", "999", "1k", "999k", "1m", "2b"), listOf(0L, 999L, 1999L, 999_999L, 1_000_000L, 2_500_000_000L).map(::show))
+        assertEquals("≥2k", ChatUsageText.tokens(com.dpsmpx.dpai.core.measure.ChatTokens(2001, incomplete = true)))
+        assertEquals("?", ChatUsageText.tokens(com.dpsmpx.dpai.core.measure.ChatTokens(incomplete = true)))
+    }
+
+    @Test
     fun taskStartedBeforeChatGetsGoalAndOldTurnOutputs() {
         val turns = listOf(TurnMessage(session, 1, Timestamp(5_000), "COMPLETED", null, "старый итог"), TurnMessage(session, 2, Timestamp(9_000), "COMPLETED", null, "уже в чате"))
         val chat = listOf(TaskChat.entry(Timestamp(8_000), ChatRole.EVENT, "попытка 2"), TaskChat.entry(Timestamp(9_000), ChatRole.ASSISTANT, "уже в чате"))

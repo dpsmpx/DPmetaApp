@@ -53,6 +53,7 @@ object CommandCodec {
                 str("reviewExecutor", c.policy.reviewExecutor?.key)
                 if (c.scope.isNotEmpty()) f["scope"] = JsonArray(c.scope.sorted().map(::JsonString))
                 if (c.dependencies.isNotEmpty()) f["dependsOn"] = JsonArray(c.dependencies.map { JsonString(it.value) }.sortedBy { it.value })
+                if (!c.earlierChatTokens.empty) f["earlierChatTokens"] = c.earlierChatTokens.toJson()
             }
             is Command.SetScope -> { id("task", c.task); f["scope"] = JsonArray(c.scope.sorted().map(::JsonString)) }
             is Command.SetDependencies -> { id("task", c.task); f["dependsOn"] = JsonArray(c.dependencies.map { JsonString(it.value) }.sortedBy { it.value }) }
@@ -152,7 +153,8 @@ object CommandCodec {
                 }
                 val scope = strings("scope", required = false)?.toSet()
                 val deps = taskIds("dependsOn", required = false)
-                if (title != null && objective != null && policy != null && scope != null && deps != null) Command.AddTask(title, objective, priority, policy, scope, deps, key) else null
+                val earlier = f.optObj("earlierChatTokens")?.let(com.dpsmpx.dpai.core.measure.ChatTokens::read) ?: com.dpsmpx.dpai.core.measure.ChatTokens()
+                if (title != null && objective != null && policy != null && scope != null && deps != null) Command.AddTask(title, objective, priority, policy, scope, deps, key, earlier) else null
             }
             "task.scope" -> task()?.let { t -> strings("scope", required = true)?.let { Command.SetScope(t, it.toSet(), key) } }
             "task.dependencies" -> task()?.let { t -> taskIds("dependsOn", required = true)?.let { Command.SetDependencies(t, it, key) } }

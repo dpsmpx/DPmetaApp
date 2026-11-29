@@ -755,7 +755,7 @@ private fun SessionPane(screen: SessionScreen?, model: DemoModel, events: Boolea
             item {
                 // Сессия ревью (D-73) — с ролью: она только читает, её не продолжают запросом.
                 screen.line?.let { l -> Text(listOfNotNull(l.review, l.state, l.next).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                screen.usage?.let { Text("Расход: $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                if (events) screen.usage?.let { Text("Расход: $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             if (events) {
                 // Ключи по содержимому (AI:A-25): обрезка начала ленты не перерисовывает её целиком.
@@ -769,7 +769,7 @@ private fun SessionPane(screen: SessionScreen?, model: DemoModel, events: Boolea
                 }
             } else {
                 if (screen.chat.isEmpty()) item { Text("Сообщений пока нет: лента пишется с этой версии приложения.", style = MaterialTheme.typography.bodySmall) }
-                val keys = contentKeys(screen.chat) { "${it.time}|${it.mine}|${it.event}|${it.thinking}|${it.assistantSession?.value}|${it.text.hashCode()}" }
+                val keys = contentKeys(screen.chat) { "${it.time}|${it.mine}|${it.event}|${it.thinking}|${it.assistantSession?.value}|${it.text.hashCode()}|${it.work.hashCode()}" }
                 items(screen.chat.size, key = { "c:${keys[it]}" }) { i ->
                     val line = screen.chat[i]
                     com.dpsmpx.dpai.chatui.ChatMessageView(line, author = screen.executor.title.takeIf { line.here }, artifacts = { rendered ->
@@ -785,6 +785,7 @@ private fun SessionPane(screen: SessionScreen?, model: DemoModel, events: Boolea
             }
         }
         HorizontalDivider()
+        if (!events) com.dpsmpx.dpai.chatui.ChatTotalUsage(screen.chatTokens)
         ChatInput(screen, model, inputMax)
     }
     }

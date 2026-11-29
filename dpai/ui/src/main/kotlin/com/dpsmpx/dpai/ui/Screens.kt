@@ -101,6 +101,7 @@ data class SessionScreen(
     /** Исполнитель сессии — исполнитель её слота (D-100): от него подсказка поля и варианты модели (AI:A-10). */
     val executor: com.dpsmpx.dpai.core.ids.Executor = com.dpsmpx.dpai.core.ids.Executor.CLAUDE,
     val queued: List<QueuedMessage> = emptyList(),
+    val chatTokens: com.dpsmpx.dpai.core.measure.ChatTokens = com.dpsmpx.dpai.core.measure.ChatTokens(),
 )
 
 /** Состояние сессии одним знаком в заголовке окна (D-61): идёт, готово, ошибка или ждёт. */
@@ -120,6 +121,7 @@ data class ChatLine(
     val event: Boolean = false,
     val here: Boolean = true,
     val assistantSession: SessionId? = null,
+    val work: com.dpsmpx.dpai.core.measure.ChatWork? = null,
 )
 
 /** Действие человека с сессией (D-42, п. 3). */
@@ -267,6 +269,7 @@ object Screens {
                 event = e.role == com.dpsmpx.dpai.orchestrator.ChatRole.EVENT,
                 here = e.session == null || session == null || e.session == session,
                 assistantSession = e.session.takeIf { e.role == com.dpsmpx.dpai.orchestrator.ChatRole.ASSISTANT },
+                work = e.work,
             )
         }
     }

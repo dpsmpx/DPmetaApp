@@ -2,6 +2,8 @@ package com.dpsmpx.dpai.providers
 
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.measure.ChatTokens
+import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.JsonParser
 import kotlin.test.Test
@@ -108,8 +110,22 @@ class ChatLogTest {
         val changed = back.projectContext(scope, mapOf("src/A.kt" to "d".repeat(64)), false, 20, 10_000, 5000).valueOrNull()!!
         assertEquals(listOf("исходная цель", "продолжай"), changed.messages.map { it.text })
         assertEquals(5, back.entries.size, "видимая история сохранена")
-        val oldVersion = com.dpsmpx.dpai.core.serialization.CanonicalJson.write(ChatBook.toJson(listOf(stamped))).replace("\"version\":3", "\"version\":2")
+        val oldVersion = com.dpsmpx.dpai.core.serialization.CanonicalJson.write(ChatBook.toJson(listOf(stamped))).replace("\"version\":${ChatBook.VERSION}", "\"version\":2")
         assertIs<Outcome.Failure>(ChatBook.fromJson(JsonParser().parse(oldVersion).valueOrNull()!!))
+    }
+
+    @Test fun totalsSurviveHistoryEvictionAndModelHandoff() {
+        val imported = ChatHandoff.importMessages(listOf(ChatMessage(ChatRole.ASSISTANT, "прежний текст")))
+        val old = conversation.copy(entries = imported, earlierTokens = ChatTokens(10_000))
+        val a = ChatEntry(ChatRole.ASSISTANT, "A", model = "first", work = ChatWork(ChatTokens(2_000), 1200))
+        val b = ChatEntry(ChatRole.ASSISTANT, "B", model = "second", work = ChatWork(ChatTokens(3_000, incomplete = true), 2300))
+        val current = old.plus(a).plus(b)
+        val read = ChatBook.fromJson(ChatBook.toJson(listOf(current))).valueOrNull()!!.single()
+        assertEquals(current, read)
+        assertEquals(ChatTokens(15_000, incomplete = true), read.tokens)
+        val trimmed = (1..ChatBook.MAX_ENTRIES).fold(read) { c, _ -> c.plus(ChatEntry(ChatRole.USER, "ещё")) }
+        assertEquals(read.tokens, trimmed.tokens)
+        assertEquals(trimmed, ChatBook.fromJson(ChatBook.toJson(listOf(trimmed))).valueOrNull()!!.single())
     }
 
     @Test fun projectHistoryKeepsCurrentRequestAndExplainsBudgetOmissions() {

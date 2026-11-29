@@ -69,6 +69,10 @@ fun ChatMessageView(line: ChatLine, author: String? = null, metadata: List<Strin
     val context = LocalContext.current
     val alpha = if (line.here) 1f else 0.6f
     if (line.event) {
+        line.work?.let {
+            CompletedChatWork(it, Modifier.fillMaxWidth().padding(vertical = 2.dp), TextAlign.Center)
+            return
+        }
         Text(listOf(line.time, line.text).filter(String::isNotBlank).joinToString(" · "), Modifier.fillMaxWidth().padding(vertical = 2.dp),
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
@@ -101,6 +105,7 @@ fun ChatMessageView(line: ChatLine, author: String? = null, metadata: List<Strin
                     else Text(shown, style = MaterialTheme.typography.bodyMedium)
                 } }
                 if (rendered != null) artifacts(rendered)
+                if (!streaming) line.work?.let { CompletedChatWork(it) }
                 if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), style = MaterialTheme.typography.labelSmall,
                     color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {

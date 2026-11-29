@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.dpsmpx.dpai.core.clock.Clock
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.measure.ChatTokens
+import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpmeta.app.screens.AskActions
@@ -192,7 +194,7 @@ object AskSession {
     private fun start(current: AskActions.Saved, bridge: Bridge, snapshot: () -> AskActions.Snapshot, prompt: AskActions.Prompt,
                       fromQueue: Boolean, done: (Outcome<Unit>) -> Unit = {}) {
         val asked = AskActions.Entry(true, prompt.question.trim(), Clock.SYSTEM.now().epochMillis, file = prompt.file, fileText = prompt.fileText)
-        val next = current.copy(entries = (current.entries + asked).takeLast(AskActions.MAX_ENTRIES), profile = prompt.profile,
+        val next = current.plus(asked).copy(profile = prompt.profile,
             model = prompt.model, effort = prompt.effort, queued = null)
         // Вопрос становится историей и выходит из очереди одной записью до сетевого вызова.
         persist(next) { result ->
@@ -212,9 +214,12 @@ object AskSession {
         active = call
         running = Running(id)
         watcher?.started()
-        val request = AskActions.Request(prompt.profile, prompt.model, prompt.effort, AskActions.system(snap, AskActions.attachedDocument(asked)),
-            AskActions.turns(current.entries), AskActions.TOOLS, prompt.binding.takeIf { fromQueue })
         Thread {
+            val started = Clock.SYSTEM.monotonicNanos()
+            var measured = ChatTokens()
+            val request = AskActions.Request(prompt.profile, prompt.model, prompt.effort, AskActions.system(snap, AskActions.attachedDocument(asked)),
+                AskActions.turns(current.entries), AskActions.TOOLS, prompt.binding.takeIf { fromQueue },
+                onToolRoundUsage = { input, output -> measured += ChatTokens.of(input, output) })
             val text = StringBuilder()
             val r = try {
                 bridge.ask(
@@ -240,6 +245,13 @@ object AskSession {
                     val note = if (e.code == DiagCode.CANCELLED_BY_USER) "прервано" else "ответ не получен: ${e.message}"
                     AskActions.Entry(false, synchronized(text) { text.toString() }, at, prompt.model, note, failed = true)
                 }
+            }.let { e ->
+                val tokens = when {
+                    measured.empty -> ChatTokens.of(e.inputTokens, e.outputTokens)
+                    r is Outcome.Failure -> measured.copy(incomplete = true)
+                    else -> measured
+                }
+                e.copy(work = ChatWork(tokens, ((Clock.SYSTEM.monotonicNanos() - started) / 1_000_000).coerceAtLeast(0)))
             }
             main.post {
                 val finish = { finish(id, call, asked, entry, r, bridge, snapshot, prompt.profile) }
@@ -267,7 +279,7 @@ object AskSession {
             settled(false)
             return
         }
-        persist(latest.copy(entries = (latest.entries + entry).takeLast(AskActions.MAX_ENTRIES))) { settled(it.isSuccess) }
+        persist(latest.plus(entry)) { settled(it.isSuccess) }
     }
 
     private fun resumeQueued(bridge: Bridge, snapshot: () -> AskActions.Snapshot, prompt: AskActions.Prompt) {

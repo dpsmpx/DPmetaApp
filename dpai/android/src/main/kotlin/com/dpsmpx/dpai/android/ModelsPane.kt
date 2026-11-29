@@ -644,7 +644,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                                             com.dpsmpx.dpai.providers.ChatHandoff.prompt(c)
                                         when (val form = com.dpsmpx.dpai.ui.NewTaskForm.command(title, objective, key, executor = executor)) {
                                             is Outcome.Failure -> form
-                                            is Outcome.Success -> model.addTask(form.value)
+                                            is Outcome.Success -> model.addTask(form.value.copy(earlierChatTokens = c.tokens))
                                         }
                                     }
                                 }
@@ -794,6 +794,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
         if (queueUnreadable) DiagnosticText(stringResource(R.string.chat_scheduled_unreadable),
             Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         (attachments.error ?: note)?.let { DiagnosticText(it, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        com.dpsmpx.dpai.chatui.ChatTotalUsage(remember(c) { c.tokens })
         val canCompose = pending == null && !queueUnreadable && !sending
         com.dpsmpx.dpai.chatui.ChatComposer(
             value = pending?.submission?.question ?: input, onValueChange = { if (canCompose) input = it }, canEdit = canCompose,
@@ -851,12 +852,9 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
 @Composable
 private fun EntryView(e: ChatEntry, streaming: Boolean = false, files: ChatArtifactFiles? = null) {
     com.dpsmpx.dpai.chatui.ChatMessageView(
-        line = com.dpsmpx.dpai.ui.ChatLine(e.text, "", mine = e.role == ChatRole.USER), author = e.model,
+        line = com.dpsmpx.dpai.ui.ChatLine(e.text, "", mine = e.role == ChatRole.USER, work = e.chatWork), author = e.model,
         streaming = streaming, failed = e.status == EntryStatus.FAILED || e.status == EntryStatus.REFUSED,
-        metadata = buildList {
-            e.note?.let { add(it) }
-            if (e.inputTokens != null || e.outputTokens != null) add("токены: ${e.inputTokens ?: "?"} → ${e.outputTokens ?: "?"}")
-        },
+        metadata = listOfNotNull(e.note),
         artifacts = { rendered -> if (files != null && (e.status == EntryStatus.OK || e.status == EntryStatus.LENGTH)) ChatArtifactCards(files, rendered) },
     )
 }

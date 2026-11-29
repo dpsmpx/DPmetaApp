@@ -53,6 +53,7 @@ sealed interface Command {
         val scope: Set<String> = emptySet(),
         val dependencies: Set<TaskId> = emptySet(),
         override val key: String? = null,
+        val earlierChatTokens: com.dpsmpx.dpai.core.measure.ChatTokens = com.dpsmpx.dpai.core.measure.ChatTokens(),
     ) : Command {
         override val operation: String get() = "task.add"
     }

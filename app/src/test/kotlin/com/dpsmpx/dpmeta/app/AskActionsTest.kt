@@ -140,10 +140,10 @@ class AskActionsTest {
     fun answerEntryAndUsage() {
         val ok = AskActions.entry(AskActions.Answer("да", AskActions.Stop.END, "end_turn", 1234, 56), "claude-opus-5-5", 7)
         assertEquals(null, ok.note)
-        assertEquals("Токены: вход 1 234 · выход 56 · claude-opus-5-5", AskActions.usageLine(ok))
+        assertEquals(com.dpsmpx.dpai.core.measure.ChatTokens(1290), ok.chatWork?.tokens)
         val refused = AskActions.entry(AskActions.Answer("", AskActions.Stop.REFUSAL, "refusal", null, null), "m", 7)
         assertTrue(refused.failed)
-        assertEquals("Токены: вход неизвестно · выход неизвестно · m", AskActions.usageLine(refused))
+        assertEquals(com.dpsmpx.dpai.core.measure.ChatTokens(incomplete = true), refused.chatWork?.tokens)
         assertTrue("обращений к данным" in AskActions.entry(AskActions.Answer("…", AskActions.Stop.OTHER, "tool_rounds_limit", 1, 1), "m", 7).note!!)
     }
 
@@ -159,7 +159,7 @@ class AskActionsTest {
         val text = CanonicalJson.write(AskActions.toJson(saved))
         assertEquals(saved, AskActions.fromJson(JsonParser().parse(text).valueOrNull()!!).valueOrNull())
         fun read(json: String) = AskActions.fromJson(JsonParser().parse(json).valueOrNull()!!)
-        assertEquals(DiagCode.FORMAT_VERSION_UNSUPPORTED, assertIs<Outcome.Failure>(read("""{"format":"dpmeta.ask","version":3,"entries":[]}""")).errors.single().code)
+        assertEquals(DiagCode.FORMAT_VERSION_UNSUPPORTED, assertIs<Outcome.Failure>(read("""{"format":"dpmeta.ask","version":4,"entries":[]}""")).errors.single().code)
         assertEquals(DiagCode.FORMAT_UNRECOGNIZED, assertIs<Outcome.Failure>(read("""{"format":"dpai.api-chats","version":1}""")).errors.single().code)
         assertEquals(DiagCode.VALUE_INVALID, assertIs<Outcome.Failure>(read("""{"format":"dpmeta.ask","version":1,"entries":[{"role":"system","text":"x","at":1}]}""")).errors.single().code)
         assertEquals(null, read("""{"format":"dpmeta.ask","version":1,"effort":"ultra","entries":[]}""").valueOrNull()!!.effort, "неизвестный effort — умолчание модели")

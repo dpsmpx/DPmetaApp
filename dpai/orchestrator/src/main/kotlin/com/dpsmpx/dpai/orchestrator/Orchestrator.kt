@@ -107,6 +107,7 @@ import com.dpsmpx.dpai.verification.Verifier
 import com.dpsmpx.dpai.verification.VerifyLevel
 import com.dpsmpx.dpai.core.ids.RequestId
 import com.dpsmpx.dpai.core.hashing.ContentHash
+import com.dpsmpx.dpai.core.measure.ChatTokens
 import com.dpsmpx.dpai.core.operation.Actor
 import com.dpsmpx.dpai.core.operation.ActorKind
 import com.dpsmpx.dpai.core.operation.OperationResult
@@ -637,6 +638,7 @@ class Orchestrator(
         capabilities: Set<String> = emptySet(),
         scope: Set<String>? = null,
         policy: TaskPolicy = TaskPolicy(),
+        earlierChatTokens: ChatTokens = ChatTokens(),
     ): Outcome<TaskId> {
         reviewsUnsupported(policy)?.let { return it }
         // Та же задача уже в очереди — второй ход с той же работой (D-40; аудит, W10).
@@ -654,6 +656,11 @@ class Orchestrator(
                 is Outcome.Success -> r.value
             }
         }.orEmpty()
+        if (!earlierChatTokens.empty) {
+            if (documents == null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "нет хранилища для переноса расхода чата")
+            val saved = saveTaskDocument("chat-tokens", id, TaskChat.origin(earlierChatTokens))
+            if (saved is Outcome.Failure) return saved
+        }
         commitTasks(created.valueOrNull()!! + withScope)
         commitTasks(tasksLogic.enqueue(tasks, id, clock.now()).valueOrNull()!!)
         // Начало ленты чата (D-59): задача — первый запрос человека.
@@ -1165,7 +1172,14 @@ class Orchestrator(
         }
         if (step.chat.isNotEmpty()) {
             val task = sessions.sessions.getValue(session).task
-            say(task, step.chat.map { c -> TaskChat.entry(c.at, if (c.kind == com.dpsmpx.dpai.sessions.ChatPiece.Kind.THINKING) ChatRole.THINKING else ChatRole.ASSISTANT, c.text, session) })
+            say(task, step.chat.map { c ->
+                val role = when (c.kind) {
+                    com.dpsmpx.dpai.sessions.ChatPiece.Kind.THINKING -> ChatRole.THINKING
+                    com.dpsmpx.dpai.sessions.ChatPiece.Kind.TEXT -> ChatRole.ASSISTANT
+                    com.dpsmpx.dpai.sessions.ChatPiece.Kind.FINISHED -> ChatRole.EVENT
+                }
+                TaskChat.entry(c.at, role, c.text, session).copy(work = c.work)
+            })
         }
         // Ход кончился не итогом — одной строкой в ленте (D-59): почему модель остановилась.
         step.turns.filter { it.status != com.dpsmpx.dpai.execution.claude.TurnStatus.COMPLETED }.forEach { t ->
@@ -2112,7 +2126,8 @@ class Orchestrator(
             is Command.Probe -> OperationResult.record(command.operation, provenance, ids, clock, probe(command.kind, command.ttl ?: requestTtl))
             is Command.AddTask -> OperationResult.record(
                 command.operation, provenance, ids, clock,
-                addTask(command.title, command.objective, command.priority, command.dependencies, scope = command.scope.ifEmpty { null }, policy = command.policy),
+                addTask(command.title, command.objective, command.priority, command.dependencies, scope = command.scope.ifEmpty { null },
+                    policy = command.policy, earlierChatTokens = command.earlierChatTokens),
             )
             is Command.SetScope -> record(command, provenance) { taskEdit(command.task) { Tasks.setScope(tasks, command.task, command.scope, clock.now()) } }
             is Command.SetDependencies -> record(command, provenance) { taskEdit(command.task) { tasksLogic.setDependencies(tasks, command.task, command.dependencies, clock.now()) } }
@@ -2806,6 +2821,21 @@ class Orchestrator(
     /** Лента чата задачи по порядку (D-59): запросы человека, рассуждения и тексты модели, события. */
     fun chat(task: TaskId): List<ChatEntry> = chatOf[task]
         ?: documents?.read(docKey("chat", task))?.valueOrNull()?.let { TaskChat.fromJson(it.content).valueOrNull() }.orEmpty()
+
+    /** Весь расход задачи, включая ранее завершённые сессии и перенос из API. */
+    fun chatTokens(task: TaskId): ChatTokens {
+        val origin = documents?.read(docKey("chat-tokens", task))?.let { stored ->
+            when (stored) {
+                is Outcome.Failure -> ChatTokens(incomplete = true)
+                is Outcome.Success -> stored.value?.let { TaskChat.origin(it.content).valueOrNull() ?: ChatTokens(incomplete = true) }
+            }
+        } ?: ChatTokens()
+        return sessions.sessions.values.asSequence().filter { it.task == task }.fold(origin) { total, session ->
+            val usage = session.usage
+            val observed = if (usage.turns == 0) ChatTokens() else ChatTokens.of(usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheCreationTokens)
+            total + observed.copy(incomplete = observed.incomplete || usage.unknownTurns > 0)
+        }
+    }
 
 
     /** Очередь сообщений задачи (D-60) — для экрана и доставки. */

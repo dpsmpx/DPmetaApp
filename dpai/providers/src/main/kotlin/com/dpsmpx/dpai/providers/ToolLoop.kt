@@ -16,7 +16,7 @@ internal object ToolLoop {
 
     fun run(messages: MutableList<JsonValue>, tools: List<ToolSpec>, cancel: Cancel, onText: (String) -> Unit,
         turn: (List<JsonValue>) -> Outcome<Round>, results: (List<Pair<ToolCall, ToolResult>>) -> JsonValue,
-        execute: (ToolCall) -> ToolResult): Outcome<ChatReply> {
+        execute: (ToolCall) -> ToolResult, onUsage: ((Long?, Long?) -> Unit)? = null): Outcome<ChatReply> {
         if (tools.size > MAX_CALLS || tools.any { !NAME.matches(it.name) } || tools.map { it.name }.toSet().size != tools.size) {
             return Outcome.failure(DiagCode.VALUE_INVALID, "неверный каталог инструментов")
         }
@@ -26,6 +26,7 @@ internal object ToolLoop {
         while (true) {
             if (cancel.cancelled) return cancelled()
             val round = when (val r = turn(messages)) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
+            onUsage?.invoke(round.input, round.output)
             if (cancel.cancelled) return cancelled()
             if (round.text.isNotEmpty()) {
                 val piece = (if (text.isNotEmpty()) "\n\n" else "") + round.text

@@ -21,6 +21,8 @@ import com.dpsmpx.dpai.ui.ProjectEntry
 import com.dpsmpx.dpai.ui.TargetBook
 import com.dpsmpx.dpai.ui.TargetEntry
 import com.dpsmpx.dpai.core.measure.Measure
+import com.dpsmpx.dpai.core.measure.ChatTokens
+import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.text.Words
@@ -356,11 +358,11 @@ object ModelsStore {
     /** Человек переносит только видимую переписку CLI в новый API-чат, без полномочий старой задачи. */
     @Synchronized
     fun importCliChat(profile: AccountId, project: com.dpsmpx.dpai.core.ids.ProjectId?, title: String,
-                      messages: List<ChatMessage>, source: String): Conversation? {
+                      messages: List<ChatMessage>, source: String, tokens: ChatTokens): Conversation? {
         if (profileFlow.value.none { it.id == profile }) return null
         if (project != null && Controller.get(app.filesDir).projects().projects.none { it.project == project }) return null
         val imported = ChatHandoff.importMessages(messages).map { if (it.role == ChatRole.ASSISTANT) it.copy(model = source) else it }
-        val c = Conversation(ids.next(IdKinds.CORRELATION), profile, title.take(60), imported, project)
+        val c = Conversation(ids.next(IdKinds.CORRELATION), profile, title.take(60), imported, project, tokens)
         return c.takeIf { writeChats(chatFlow.value + it) }
     }
 
@@ -584,6 +586,9 @@ object ModelsStore {
         val cancel = Cancel()
         runningFlow.update { it + (conversationId to Running("", cancel, model = options.model)) }
         scope.launch {
+            val started = Clock.SYSTEM.monotonicNanos()
+            var measured = ChatTokens()
+            val recordUsage: (Long?, Long?) -> Unit = { input, output -> measured += ChatTokens.of(input, output) }
             val sb = StringBuilder()
             val onText: (String) -> Unit = { piece ->
                 sb.append(piece)
@@ -626,6 +631,7 @@ object ModelsStore {
                             val answer = tools.chatWithTools(ChatRequest(choice.model, prepared.first, prepared.second, attempt.profile.maxOutputTokens,
                                 effort = choice.effort,
                                 inputBudget = com.dpsmpx.dpai.providers.ContextInputBudget(session.contextProfile.maxChars, session.contextProfile.maxTokens),
+                                onToolRoundUsage = recordUsage,
                                 beforeSend = { when (val allowed = authorize()) { is Outcome.Failure -> allowed; is Outcome.Success -> session.authorizeContext() } }),
                                 session.tools, cancel, onText) { call ->
                                 toolsStarted = true
@@ -655,6 +661,7 @@ object ModelsStore {
                 runAttempt(next, handoverRevision)
             }
             val answerModel = next?.options?.model ?: options.model
+            val elapsed = ((Clock.SYSTEM.monotonicNanos() - started) / 1_000_000).coerceAtLeast(0)
             val entry = when (r) {
                 is Outcome.Success -> reply(answerModel, r.value).copy(contextScope = contextScope, contextSources = contextSources, contextCommit = contextCommit)
                 is Outcome.Failure -> {
@@ -665,6 +672,13 @@ object ModelsStore {
                         ChatEntry(ChatRole.ASSISTANT, sb.toString(), answerModel, EntryStatus.FAILED, "${Words.reason(e.code.name)}: ${e.message}")
                     }
                 }
+            }.let { e ->
+                val tokens = when {
+                    measured.empty -> ChatTokens.of(e.inputTokens, e.outputTokens)
+                    r is Outcome.Failure -> measured.copy(incomplete = true)
+                    else -> measured
+                }
+                e.copy(work = ChatWork(tokens, elapsed))
             }
             synchronized(this@ModelsStore) {
                 val latest = chatFlow.value.firstOrNull { it.id == conversationId }

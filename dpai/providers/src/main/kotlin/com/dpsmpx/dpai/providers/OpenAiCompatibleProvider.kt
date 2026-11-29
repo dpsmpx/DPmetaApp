@@ -50,6 +50,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             request.messages.forEach { m -> add(JsonObject.of("role" to jstr(if (m.role == ChatRole.USER) "user" else "assistant"), "content" to jstr(m.text))) }
         }
         val body = linkedMapOf<String, JsonValue>("model" to jstr(request.model), "stream" to JsonBool(true), "messages" to JsonArray(messages))
+        if (profile.host == OPENAI_HOST) body["stream_options"] = JsonObject.of("include_usage" to JsonBool(true))
         request.maxOutputTokens?.let { body[if (profile.host == OPENAI_HOST) "max_completion_tokens" else "max_tokens"] = JsonNumber.of(it) }
         (request.checkContext(JsonObject(body)) as? Outcome.Failure)?.let { return it }
         val call = HttpCall(
@@ -122,7 +123,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             }
             val usage = reply["usage"].obj()
             Outcome.success(ToolLoop.Round(message["content"].str().orEmpty(), stopKind(reason), reason, usage?.get("prompt_tokens").long(), usage?.get("completion_tokens").long(), message, calls, reason == "tool_calls"))
-        }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("role" to jstr("tool"), "tool_call_id" to jstr(call.id), "content" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) }, execute = run)
+        }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("role" to jstr("tool"), "tool_call_id" to jstr(call.id), "content" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) }, execute = run, onUsage = request.onToolRoundUsage)
     }
 
     /** Официальные кодовые модели OpenAI: stateless Responses, без хранения ответа на сервере (D-214). */
@@ -160,7 +161,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             val usage = reply["usage"].obj()
             val stop = if (refused) StopKind.REFUSAL else if (status == "incomplete") StopKind.LENGTH else StopKind.END
             Outcome.success(ToolLoop.Round(text, stop, status, usage?.get("input_tokens").long(), usage?.get("output_tokens").long(), items, calls, status == "completed" && !refused))
-        }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("type" to jstr("function_call_output"), "call_id" to jstr(call.id), "output" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) }, execute = run)
+        }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("type" to jstr("function_call_output"), "call_id" to jstr(call.id), "output" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) }, execute = run, onUsage = request.onToolRoundUsage)
     }
 
     companion object {

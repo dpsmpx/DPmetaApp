@@ -90,8 +90,8 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
             }
             cand?.get("finishReason").str()?.let { stop = it }
             o["usageMetadata"].obj()?.let { u ->
-                u["promptTokenCount"].long()?.let { input = it }
-                u["candidatesTokenCount"].long()?.let { output = it }
+                inputTokens(u)?.let { input = it }
+                outputTokens(u)?.let { output = it }
             }
             true
         }
@@ -140,14 +140,20 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
             }
             val text = parts.mapNotNull { p -> p.obj()?.takeIf { it["thought"] != JsonBool(true) }?.get("text").str() }.joinToString("")
             val usage = reply["usageMetadata"].obj()
-            Outcome.success(ToolLoop.Round(text, stopKind(reason), reason, usage?.get("promptTokenCount").long(), usage?.get("candidatesTokenCount").long(), content, calls, reason == "STOP"))
+            Outcome.success(ToolLoop.Round(text, stopKind(reason), reason, usage?.let(::inputTokens), usage?.let(::outputTokens), content, calls, reason == "STOP"))
         }, results = { values -> JsonObject.of("role" to jstr("user"), "parts" to JsonArray(values.map { (call, result) ->
             // id возвращается лишь если он действительно был в functionCall; локальный счётчик не выдаётся за id сервера.
             val fields = linkedMapOf<String, JsonValue>("name" to jstr(call.name), "response" to JsonObject.of("output" to jstr(result.text), "isError" to JsonBool(result.isError)))
             providerIds[call.id]?.let { fields["id"] = jstr(it) }
             JsonObject.of("functionResponse" to JsonObject(fields))
-        })) }, execute = run)
+        })) }, execute = run, onUsage = request.onToolRoundUsage)
     }
+
+    private fun inputTokens(usage: JsonObject): Long? =
+        usage["promptTokenCount"].long()?.let { it + (usage["toolUsePromptTokenCount"].long() ?: 0) }
+
+    private fun outputTokens(usage: JsonObject): Long? =
+        usage["candidatesTokenCount"].long()?.let { it + (usage["thoughtsTokenCount"].long() ?: 0) }
 
     companion object {
         private const val MAX_PAGES = 10

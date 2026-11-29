@@ -77,7 +77,7 @@ internal fun CliExecutorPicker(screen: SessionScreen, model: DemoModel, controll
                         scope.launch {
                             val project = controller.project()?.project
                             val chat = withContext(Dispatchers.IO) {
-                                ModelsStore.importCliChat(profile.id, project, screen.title ?: "Чат из CLI", messages, screen.executor.title)
+                                ModelsStore.importCliChat(profile.id, project, screen.title ?: "Чат из CLI", messages, screen.executor.title, screen.chatTokens)
                             }
                             busy = false
                             if (chat == null) note = "Не удалось сохранить переданный контекст"

@@ -15,7 +15,7 @@ object ChatHandoff {
         for (message in messages.asReversed().asSequence().filter { it.text.isNotBlank() }.take(MAX_MESSAGES)) {
             if (remaining == 0) break
             val excerpt = message.text.takeLast(remaining)
-            recent += ChatEntry(message.role, excerpt)
+            recent += ChatEntry(message.role, excerpt, imported = true)
             remaining -= excerpt.length
         }
         return recent.asReversed()

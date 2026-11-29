@@ -34,7 +34,7 @@ class TaskChatTest {
         assertTrue(list[1].text.length <= TaskChat.limit(ChatRole.THINKING) + 2, "рассуждение — кратко")
         val back = TaskChat.fromJson(JsonParser().parse(CanonicalJson.write(TaskChat.toJson(list))).valueOrNull() as JsonObject)
         assertEquals(list, back.valueOrNull())
-        assertIs<Outcome.Failure>(TaskChat.fromJson(JsonParser().parse("""{"format":"dpai.task-chat","version":2,"entries":[]}""").valueOrNull() as JsonObject))
+        assertIs<Outcome.Failure>(TaskChat.fromJson(JsonParser().parse("""{"format":"dpai.task-chat","version":3,"entries":[]}""").valueOrNull() as JsonObject))
     }
 
     @Test

@@ -35,6 +35,8 @@ data class ChatRequest(
     val effort: String? = null,
     val inputBudget: ContextInputBudget? = null,
     val beforeSend: (() -> Outcome<Unit>)? = null,
+    /** Расход завершённого раунда инструментов, даже если следующий запрос оборвётся. */
+    val onToolRoundUsage: ((input: Long?, output: Long?) -> Unit)? = null,
 )
 
 /** Инструмент для модели (D-118): имя, когда его звать, схема входа (JSON Schema). */

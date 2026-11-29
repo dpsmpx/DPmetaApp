@@ -159,6 +159,7 @@ data class LiveTurn(val text: String?, val tool: String?, val target: String?, v
  * Кусок ленты чата из потока хода (D-59): рассуждение или текст модели,
  * как пришёл; редактирование секретов и обрезка — при записи в ленту.
  */
-data class ChatPiece(val kind: Kind, val text: String, val at: com.dpsmpx.dpai.core.clock.Timestamp) {
-    enum class Kind { THINKING, TEXT }
+data class ChatPiece(val kind: Kind, val text: String, val at: com.dpsmpx.dpai.core.clock.Timestamp,
+                     val work: com.dpsmpx.dpai.core.measure.ChatWork? = null) {
+    enum class Kind { THINKING, TEXT, FINISHED }
 }

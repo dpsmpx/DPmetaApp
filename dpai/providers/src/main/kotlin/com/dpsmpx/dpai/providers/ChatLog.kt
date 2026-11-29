@@ -5,9 +5,12 @@ import com.dpsmpx.dpai.core.diagnostics.DiagnosticCollector
 import com.dpsmpx.dpai.core.ids.AccountId
 import com.dpsmpx.dpai.core.ids.CorrelationId
 import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.measure.ChatTokens
+import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.FormatHeader
 import com.dpsmpx.dpai.core.serialization.JsonArray
+import com.dpsmpx.dpai.core.serialization.JsonBool
 import com.dpsmpx.dpai.core.serialization.JsonFields
 import com.dpsmpx.dpai.core.serialization.JsonNumber
 import com.dpsmpx.dpai.core.serialization.JsonObject
@@ -33,13 +36,19 @@ data class ChatEntry(
     val contextScope: String? = null,
     val contextSources: Map<String, String?> = emptyMap(),
     val contextCommit: String? = null,
-)
+    val work: ChatWork? = null,
+    val imported: Boolean = false,
+) {
+    val chatWork: ChatWork? get() = if (role != ChatRole.ASSISTANT || imported) null
+        else work ?: ChatWork(ChatTokens.of(inputTokens, outputTokens), null)
+}
 
 /**
  * Разговор с API-профилем (D-98): переписка — в данных приложения, без
  * ключей; в журнал событий и в контекст задач не попадает.
  */
-data class Conversation(val id: CorrelationId, val profile: AccountId, val title: String, val entries: List<ChatEntry>, val project: com.dpsmpx.dpai.core.ids.ProjectId? = null) {
+data class Conversation(val id: CorrelationId, val profile: AccountId, val title: String, val entries: List<ChatEntry>,
+                        val project: com.dpsmpx.dpai.core.ids.ProjectId? = null, val earlierTokens: ChatTokens = ChatTokens()) {
     /**
      * Переписка для следующего запроса: ответы, прерванные и неудачные, не
      * уходят — модель продолжала бы оборванный или отвергнутый текст;
@@ -80,7 +89,12 @@ data class Conversation(val id: CorrelationId, val profile: AccountId, val title
         return Outcome.success(ProjectChatContext(messages, entries.size - messages.size))
     }
 
-    fun plus(e: ChatEntry): Conversation = copy(entries = (entries + e).takeLast(ChatBook.MAX_ENTRIES))
+    val tokens: ChatTokens get() = entries.tokensSince(earlierTokens)
+
+    fun plus(e: ChatEntry): Conversation {
+        val all = entries + e
+        return copy(entries = all.takeLast(ChatBook.MAX_ENTRIES), earlierTokens = all.dropLast(ChatBook.MAX_ENTRIES).tokensSince(earlierTokens))
+    }
 
     companion object {
         /** Заголовок — начало первой реплики человека. */
@@ -88,16 +102,19 @@ data class Conversation(val id: CorrelationId, val profile: AccountId, val title
     }
 }
 
+private fun List<ChatEntry>.tokensSince(initial: ChatTokens): ChatTokens =
+    fold(initial) { sum, entry -> entry.chatWork?.let { sum + it.tokens } ?: sum }
+
 data class ProjectChatContext(val messages: List<ChatMessage>, val omitted: Int)
 
 /**
- * Переписка чатов — документ `dpai.api-chats` v3, читает v1/v2 (D-214, D-224) (`docs/DATA_MODEL.md`).
+ * Переписка чатов — документ `dpai.api-chats` v4, читает v1–v3 (`docs/DATA_MODEL.md`).
  * Пределы держат документ небольшим: старые разговоры и реплики
  * вытесняются новыми; текст длиннее [MAX_TEXT] обрезается при записи.
  */
 object ChatBook {
     const val FORMAT = "dpai.api-chats"
-    const val VERSION = 3
+    const val VERSION = 4
     const val MAX_CONVERSATIONS = 50
     const val MAX_ENTRIES = 400
     const val MAX_TEXT = 200_000
@@ -112,7 +129,11 @@ object ChatBook {
                         "profile" to JsonString(c.profile.value),
                         "title" to JsonString(c.title),
                         "entries" to JsonArray(c.entries.takeLast(MAX_ENTRIES).map(::entry)),
-                    ).also { fields -> c.project?.let { fields["project"] = JsonString(it.value) } })
+                    ).also { fields ->
+                        c.project?.let { fields["project"] = JsonString(it.value) }
+                        val earlier = c.entries.dropLast(MAX_ENTRIES).tokensSince(c.earlierTokens)
+                        if (!earlier.empty) fields["earlierTokens"] = earlier.toJson()
+                    })
                 },
             ),
         ),
@@ -128,6 +149,8 @@ object ChatBook {
             e.note?.let { m["note"] = JsonString(it) }
             e.inputTokens?.let { m["inputTokens"] = JsonNumber.of(it) }
             e.outputTokens?.let { m["outputTokens"] = JsonNumber.of(it) }
+            e.work?.let { m["work"] = it.toJson() }
+            if (e.imported) m["imported"] = JsonBool(true)
             e.contextScope?.let { m["contextScope"] = JsonString(it) }
             e.contextCommit?.let { m["contextCommit"] = JsonString(it) }
             if (e.contextSources.isNotEmpty()) m["contextSources"] = JsonObject(e.contextSources.mapValues { (_, hash) -> hash?.let(::JsonString) ?: com.dpsmpx.dpai.core.serialization.JsonNull })
@@ -152,13 +175,14 @@ object ChatBook {
             if (version == 1 && projectText != null) d.error(DiagCode.VALUE_INVALID, "привязка проекта требует версии 2", "$at.project")
             val project = projectText?.let { IdKinds.PROJECT.parse(it).valueOrNull() }
             if (projectText != null && project == null) d.error(DiagCode.VALUE_INVALID, "неверный id проекта разговора", "$at.project")
-            val entries = c.array("entries")?.items.orEmpty().takeLast(MAX_ENTRIES).mapIndexedNotNull { j, e -> entry(e, "$at.entries[$j]", version, d) }
+            val earlier = if (version >= 4) c.optObj("earlierTokens")?.let(ChatTokens::read) ?: ChatTokens() else ChatTokens()
+            val entries = c.array("entries")?.items.orEmpty().mapIndexedNotNull { j, e -> entry(e, "$at.entries[$j]", version, d) }
             c.finish()
             if (id == null || profile == null || title == null) {
                 d.error(DiagCode.VALUE_INVALID, "разговор неполон или id чужого вида", at)
                 null
             } else {
-                Conversation(id, profile, title, entries, project)
+                Conversation(id, profile, title, entries.takeLast(MAX_ENTRIES), project, entries.dropLast(MAX_ENTRIES).tokensSince(earlier))
             }
         }
         return if (d.hasErrors) Outcome.Failure(d.all) else Outcome.success(out)
@@ -174,6 +198,8 @@ object ChatBook {
         val note = e.optString("note")
         val input = e.optLong("inputTokens")
         val output = e.optLong("outputTokens")
+        val work = if (version >= 4) e.optObj("work")?.let(ChatWork::read) else null
+        val imported = version >= 4 && e.optBoolean("imported") == true
         val contextScope = e.optString("contextScope")
         val contextCommit = e.optString("contextCommit")
         if (contextCommit != null && (contextScope == null || !contextCommit.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}"))))
@@ -196,6 +222,6 @@ object ChatBook {
             d.error(DiagCode.VALUE_INVALID, "реплика неполна или значение не из перечня", at)
             return null
         }
-        return ChatEntry(role, text, model, status, note, input, output, contextScope, contextSources, contextCommit)
+        return ChatEntry(role, text, model, status, note, input, output, contextScope, contextSources, contextCommit, work, imported)
     }
 }

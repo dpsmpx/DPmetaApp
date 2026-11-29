@@ -2483,11 +2483,10 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
             items(entries.size, key = { "e:$it:${entries[it].at}" }) { i ->
                 val e = entries[i]
                 com.dpsmpx.dpai.chatui.ChatMessageView(
-                    com.dpsmpx.dpai.ui.ChatLine(e.text, "", mine = e.user), failed = e.failed,
+                    com.dpsmpx.dpai.ui.ChatLine(e.text, "", mine = e.user, work = e.chatWork), failed = e.failed, author = e.model,
                     metadata = buildList {
                         e.file?.let { add("Файл: $it") }
                         e.note?.let { add(it) }
-                        if (!e.user && (!e.failed || e.inputTokens != null)) add(AskActions.usageLine(e))
                     },
                     artifacts = { rendered ->
                         val question = entries.getOrNull(i - 1)
@@ -2544,6 +2543,7 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
         submissionProblem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         val fileReady = returnedFile != null || !(nav.path != null && withFile) || (fileText != null && fileWhy == null)
         val canCompose = pending == null && !saving
+        saved?.let { com.dpsmpx.dpai.chatui.ChatTotalUsage(remember(it) { it.tokens }) }
         com.dpsmpx.dpai.chatui.ChatComposer(
             value = pending?.question ?: asking, onValueChange = { if (canCompose) asking = it }, canEdit = canCompose,
             canSend = canCompose && profile != null && saved != null && fileReady, queued = running != null,

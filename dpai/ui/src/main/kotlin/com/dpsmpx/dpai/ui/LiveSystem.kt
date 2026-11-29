@@ -641,6 +641,7 @@ class LiveSystem(
             noSend = Screens.noSend(id, orchestrator.sessions, orchestrator.tasks),
             executor = record?.let { orchestrator.accounts.slots[it.slot]?.executor } ?: com.dpsmpx.dpai.core.ids.Executor.CLAUDE,
             queued = orchestrator.queuedFor(id),
+            chatTokens = orchestrator.chatTokens(task),
         )
     }
 

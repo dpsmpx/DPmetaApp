@@ -90,6 +90,7 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
                 is Outcome.Success -> r.value
             }
             newRound = true
+            request.onToolRoundUsage?.invoke(t.input, t.output)
             input = sum(input, t.input)
             output = sum(output, t.output)
             fun reply(stop: String?) = Outcome.success(ChatReply(text.toString(), stopKind(stop), stop, ChatUsage.of(input, output)))

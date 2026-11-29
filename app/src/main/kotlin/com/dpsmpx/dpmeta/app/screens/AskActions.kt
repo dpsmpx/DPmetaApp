@@ -2,9 +2,13 @@ package com.dpsmpx.dpmeta.app.screens
 
 import com.dpsmpx.dpai.core.clock.Timestamp
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.diagnostics.DiagnosticCollector
+import com.dpsmpx.dpai.core.measure.ChatTokens
+import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.JsonArray
 import com.dpsmpx.dpai.core.serialization.JsonBool
+import com.dpsmpx.dpai.core.serialization.JsonFields
 import com.dpsmpx.dpai.core.serialization.JsonNumber
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonParser
@@ -38,7 +42,7 @@ object AskActions {
     data class Turn(val user: Boolean, val text: String)
 
     data class Request(val profile: String, val model: String, val effort: String?, val system: String, val turns: List<Turn>,
-                       val tools: List<Tool>, val binding: String? = null)
+                       val tools: List<Tool>, val binding: String? = null, val onToolRoundUsage: ((Long?, Long?) -> Unit)? = null)
 
     enum class Stop { END, LENGTH, REFUSAL, OTHER }
 
@@ -61,7 +65,10 @@ object AskActions {
         val outputTokens: Long? = null,
         val file: String? = null,
         val fileText: String? = null,
-    )
+        val work: ChatWork? = null,
+    ) {
+        val chatWork: ChatWork? get() = if (user) null else work ?: ChatWork(ChatTokens.of(inputTokens, outputTokens), null)
+    }
 
     data class Prompt(val profile: String, val model: String, val effort: String?, val question: String, val file: String?, val fileText: String?,
                       val binding: String?) {
@@ -75,7 +82,17 @@ object AskActions {
 
     /** Переписка, выбор автора и один отложенный вопрос в том же зашифрованном документе. */
     data class Saved(val entries: List<Entry> = emptyList(), val profile: String? = null, val model: String? = null, val effort: String? = null,
-                     val queued: Prompt? = null)
+                     val queued: Prompt? = null, val earlierTokens: ChatTokens = ChatTokens()) {
+        val tokens: ChatTokens get() = entries.tokensSince(earlierTokens)
+
+        fun plus(entry: Entry): Saved {
+            val all = entries + entry
+            return copy(entries = all.takeLast(MAX_ENTRIES), earlierTokens = all.dropLast(MAX_ENTRIES).tokensSince(earlierTokens))
+        }
+    }
+
+    private fun List<Entry>.tokensSince(initial: ChatTokens): ChatTokens =
+        fold(initial) { sum, entry -> entry.chatWork?.let { sum + it.tokens } ?: sum }
 
     fun deliveredAfter(answer: Outcome<Answer>, stopped: Boolean): Boolean = when (answer.valueOrNull()?.stop) {
         Stop.END, Stop.LENGTH -> !stopped
@@ -171,13 +188,6 @@ object AskActions {
         }
         return Entry(false, a.text, at, model, note, failed = a.stop == Stop.REFUSAL, inputTokens = a.inputTokens, outputTokens = a.outputTokens)
     }
-
-    /** Расход под ответом (F-21): неизвестное — словом, не нулём. */
-    fun usageLine(e: Entry): String =
-        "Токены: вход ${e.inputTokens?.let(::number) ?: "неизвестно"} · выход ${e.outputTokens?.let(::number) ?: "неизвестно"}" +
-            (e.model?.let { " · $it" } ?: "")
-
-    private fun number(n: Long): String = "%,d".format(java.util.Locale.ROOT, n).replace(',', ' ')
 
     // --- Инструменты: только чтение среза ---
 
@@ -285,7 +295,7 @@ object AskActions {
     // --- Хранение (документ `dpmeta.ask`; файл шифруется хранилищем) ---
 
     const val FORMAT: String = "dpmeta.ask"
-    const val VERSION: Int = 2
+    const val VERSION: Int = 3
 
     fun toJson(s: Saved): JsonObject = JsonObject(
         linkedMapOf<String, JsonValue>(
@@ -295,6 +305,8 @@ object AskActions {
             s.profile?.let { m["profile"] = JsonString(it) }
             s.model?.let { m["model"] = JsonString(it) }
             s.effort?.let { m["effort"] = JsonString(it) }
+            val earlier = s.entries.dropLast(MAX_ENTRIES).tokensSince(s.earlierTokens)
+            if (!earlier.empty) m["earlierTokens"] = earlier.toJson()
             s.queued?.let { q ->
                 m["queued"] = JsonObject(linkedMapOf<String, JsonValue>(
                     "profile" to JsonString(q.profile), "model" to JsonString(q.model), "question" to JsonString(q.question),
@@ -318,6 +330,7 @@ object AskActions {
                             if (e.failed) o["failed"] = JsonBool(true)
                             e.inputTokens?.let { o["inputTokens"] = JsonNumber.of(it) }
                             e.outputTokens?.let { o["outputTokens"] = JsonNumber.of(it) }
+                            e.work?.let { o["work"] = it.toJson() }
                             e.file?.let { o["file"] = JsonString(it) }
                             e.fileText?.let { o["fileText"] = JsonString(it) }
                         },
@@ -333,6 +346,10 @@ object AskActions {
         if ((o["format"] as? JsonString)?.value != FORMAT) return Outcome.failure(DiagCode.FORMAT_UNRECOGNIZED, "не история «Спросить Claude»", FORMAT)
         val version = (o["version"] as? JsonNumber)?.toLongExact()
         if (version == null || version !in 1L..VERSION.toLong()) return Outcome.failure(DiagCode.FORMAT_VERSION_UNSUPPORTED, "версия $version не поддержана", FORMAT)
+        val diagnostics = DiagnosticCollector()
+        fun fields(x: JsonObject, key: String, at: String): JsonFields? =
+            if (version < 3L) null else JsonFields(x, at, diagnostics).optObj(key)
+        val earlier = fields(o, "earlierTokens", FORMAT)?.let(ChatTokens::read) ?: ChatTokens()
         fun str(x: JsonObject, k: String) = (x[k] as? JsonString)?.value
         val entries = (o["entries"] as? JsonArray)?.items.orEmpty().mapIndexed { i, item ->
             val e = item as? JsonObject ?: return Outcome.failure(DiagCode.FIELD_TYPE, "запись — не объект", "$FORMAT:entries[$i]")
@@ -345,6 +362,7 @@ object AskActions {
             Entry(
                 role == "user", text, at, str(e, "model"), str(e, "note"), (e["failed"] as? JsonBool)?.value == true,
                 (e["inputTokens"] as? JsonNumber)?.toLongExact(), (e["outputTokens"] as? JsonNumber)?.toLongExact(), str(e, "file"), str(e, "fileText"),
+                fields(e, "work", "$FORMAT:entries[$i]")?.let(ChatWork::read),
             )
         }
         val queued = o["queued"]?.let { raw ->
@@ -356,6 +374,8 @@ object AskActions {
             if (prompt.refusal() != null) return bad
             prompt
         }
-        return Outcome.success(Saved(entries, str(o, "profile"), str(o, "model"), str(o, "effort")?.takeIf { it in EFFORTS }, queued))
+        if (diagnostics.hasErrors) return Outcome.Failure(diagnostics.all)
+        return Outcome.success(Saved(entries.takeLast(MAX_ENTRIES), str(o, "profile"), str(o, "model"),
+            str(o, "effort")?.takeIf { it in EFFORTS }, queued, entries.dropLast(MAX_ENTRIES).tokensSince(earlier)))
     }
 }

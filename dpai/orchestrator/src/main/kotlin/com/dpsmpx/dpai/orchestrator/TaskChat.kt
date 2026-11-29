@@ -5,6 +5,8 @@ import com.dpsmpx.dpai.core.diagnostics.DiagnosticCollector
 import com.dpsmpx.dpai.core.diagnostics.Redactor
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.ids.SessionId
+import com.dpsmpx.dpai.core.measure.ChatTokens
+import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.FormatHeader
 import com.dpsmpx.dpai.core.serialization.JsonArray
@@ -30,10 +32,10 @@ enum class ChatRole {
 }
 
 /** Запись ленты: [session] — в какой сессии (у цели задачи — нет). */
-data class ChatEntry(val at: Timestamp, val role: ChatRole, val text: String, val session: SessionId? = null)
+data class ChatEntry(val at: Timestamp, val role: ChatRole, val text: String, val session: SessionId? = null, val work: ChatWork? = null)
 
 /**
- * Лента чата задачи — документ `dpai.task-chat` v1 (D-59): все её сессии в
+ * Лента чата задачи — документ `dpai.task-chat` v2 (D-59): все её сессии в
  * одном пространстве по порядку — запросы человека, рассуждения и тексты
  * модели, события контура. Вызовов инструментов и команд в ленте нет.
  * Текст — через редактор секретов (D-14), с пределом длины по роли;
@@ -41,7 +43,19 @@ data class ChatEntry(val at: Timestamp, val role: ChatRole, val text: String, va
  */
 object TaskChat {
     const val FORMAT = "dpai.task-chat"
-    const val VERSION = 1
+    const val VERSION = 2
+    private const val ORIGIN_FORMAT = "dpai.chat-tokens"
+
+    fun origin(tokens: ChatTokens): JsonObject =
+        JsonObject(FormatHeader.write(ORIGIN_FORMAT, 1).toMap() + tokens.toJson().fields)
+
+    fun origin(json: JsonObject): Outcome<ChatTokens> {
+        val d = DiagnosticCollector()
+        val f = JsonFields(json, "$", d)
+        FormatHeader.read(f, ORIGIN_FORMAT, 1..1, d) ?: return Outcome.Failure(d.all)
+        val tokens = ChatTokens.read(f)
+        return if (d.hasErrors) Outcome.Failure(d.all) else Outcome.success(tokens)
+    }
 
     const val MAX = 400
 
@@ -59,7 +73,7 @@ object TaskChat {
         return ChatEntry(at, role, if (clean.length > max) clean.take(max) + " …" else clean, session)
     }
 
-    fun append(list: List<ChatEntry>, add: List<ChatEntry>): List<ChatEntry> = (list + add.filter { it.text.isNotBlank() }).takeLast(MAX)
+    fun append(list: List<ChatEntry>, add: List<ChatEntry>): List<ChatEntry> = (list + add.filter { it.text.isNotBlank() || it.work != null }).takeLast(MAX)
 
     fun toJson(list: List<ChatEntry>): JsonObject = JsonObject(
         linkedMapOf(
@@ -69,7 +83,10 @@ object TaskChat {
                     JsonObject(
                         linkedMapOf<String, JsonValue>(
                             "at" to JsonNumber.of(e.at.epochMillis), "role" to JsonString(e.role.name), "text" to JsonString(e.text),
-                        ).apply { e.session?.let { put("session", JsonString(it.value)) } },
+                        ).apply {
+                            e.session?.let { put("session", JsonString(it.value)) }
+                            e.work?.let { put("work", it.toJson()) }
+                        },
                     )
                 },
             ),
@@ -79,7 +96,7 @@ object TaskChat {
     fun fromJson(json: JsonObject): Outcome<List<ChatEntry>> {
         val d = DiagnosticCollector()
         val f = JsonFields(json, "$", d)
-        FormatHeader.read(f, FORMAT, VERSION..VERSION, d) ?: return Outcome.Failure(d.all)
+        val version = FormatHeader.read(f, FORMAT, 1..VERSION, d) ?: return Outcome.Failure(d.all)
         val out = f.array("entries")?.items.orEmpty().mapIndexedNotNull { i, v ->
             (v as? JsonObject)?.let { o ->
                 val r = JsonFields(o, "$.entries[$i]", d)
@@ -87,8 +104,9 @@ object TaskChat {
                 val role = r.string("role")?.let { name -> ChatRole.entries.firstOrNull { it.name == name } }
                 val text = r.string("text")
                 val session = r.optString("session")?.let { IdKinds.SESSION.parse(it).valueOrNull() }
+                val work = if (version >= 2) r.optObj("work")?.let(ChatWork::read) else null
                 r.finish()
-                if (at != null && role != null && text != null) ChatEntry(at, role, text, session) else null
+                if (at != null && role != null && text != null) ChatEntry(at, role, text, session, work) else null
             }
         }
         f.finish()

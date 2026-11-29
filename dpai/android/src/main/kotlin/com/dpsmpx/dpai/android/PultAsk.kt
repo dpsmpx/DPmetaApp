@@ -79,6 +79,7 @@ object PultAsk {
         onText: (String) -> Unit,
         runTool: (String, JsonObject) -> Pair<String, Boolean>,
         expectedBinding: String? = null,
+        onToolRoundUsage: ((Long?, Long?) -> Unit)? = null,
     ): Outcome<Answer> {
         ModelsStore.init(context)
         val p = ModelsStore.profiles.value.firstOrNull { it.id.value == profileId && it.kind == ProviderKind.ANTHROPIC }
@@ -96,7 +97,7 @@ object PultAsk {
         val provider = ModelsStore.provider(p) as? ToolChat
             ?: return Outcome.failure(DiagCode.UNSUPPORTED, "провайдер профиля не умеет инструменты", "ask")
         val request = ChatRequest(model, turns.map { ChatMessage(if (it.user) ChatRole.USER else ChatRole.ASSISTANT, it.text) }, system,
-            p.maxOutputTokens, effort, beforeSend = ::authorize)
+            p.maxOutputTokens, effort, beforeSend = ::authorize, onToolRoundUsage = onToolRoundUsage)
         val specs = tools.map { ToolSpec(it.name, it.description, it.schema) }
         val r = runCatching {
             provider.chatWithTools(request, specs, cancel, onText) { call ->

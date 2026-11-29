@@ -18,4 +18,10 @@
     <string name="chat_artifact_saved">Saved to the selected folder</string>
     <string name="chat_artifact_no_folder">The system folder viewer is unavailable</string>
     <string name="chat_artifact_close">Close</string>
+    <string name="chat_turn_usage">%1$s tokens · %2$s</string>
+    <string name="chat_token_total">Chat total %1$s tokens</string>
+    <string name="chat_time_ms">%1$d ms</string>
+    <string name="chat_time_seconds">%1$d s</string>
+    <string name="chat_time_minutes">%1$d m %2$d s</string>
+    <string name="chat_time_hours">%1$d h %2$d m</string>
 </resources>

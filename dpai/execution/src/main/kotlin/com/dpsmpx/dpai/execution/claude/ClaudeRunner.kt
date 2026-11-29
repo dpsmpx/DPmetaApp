@@ -117,6 +117,7 @@ class ClaudeCodeCliRunner(
         var executor: Executor = Executor.CLAUDE,
     ) {
         var turn = 0
+        var startedAt: Long? = null
         var assembler: ClaudeTurnAssembler? = null
         var lastTurn: ClaudeTurn? = null
         var run: RunStatus? = null
@@ -219,6 +220,7 @@ class ClaudeCodeCliRunner(
         EventType.TARGET_PROCESS_STARTED -> {
             l.turn = (e.payload["turn"] as? JsonNumber)?.toLongExact()?.toInt() ?: (l.turn + 1)
             l.assembler = ClaudeTurnAssembler(l.provider, l.executor)
+            l.startedAt = e.occurredAt.epochMillis
             listOf(RunnerUpdate.TurnStarted(l.turn))
         }
         EventType.TARGET_PROCESS_OUTPUT -> {
@@ -235,7 +237,12 @@ class ClaudeCodeCliRunner(
         EventType.TARGET_PROCESS_EXITED -> {
             val code = (e.payload["exitCode"] as? JsonNumber)?.toLongExact()?.toInt()
             val reason = (e.payload["reason"] as? JsonString)?.value?.let { r -> ExitReason.entries.firstOrNull { it.name == r } }
-            val turn = (l.assembler ?: ClaudeTurnAssembler(l.provider, l.executor)).finish(code, reason)
+            val result = (l.assembler ?: ClaudeTurnAssembler(l.provider, l.executor)).finish(code, reason)
+            val elapsed = l.startedAt?.let { e.occurredAt.epochMillis - it }?.takeIf { it >= 0 }
+            val turn = if (elapsed != null && result.usage.durationMs is com.dpsmpx.dpai.core.measure.Measure.Unknown)
+                result.copy(usage = result.usage.copy(durationMs = com.dpsmpx.dpai.core.measure.Measure.observed(elapsed)))
+            else result
+            l.startedAt = null
             l.assembler = null
             l.lastTurn = turn
             listOf(RunnerUpdate.TurnFinished(l.turn, turn))

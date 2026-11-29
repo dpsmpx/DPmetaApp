@@ -162,7 +162,7 @@ class DpmetaActivity : PultActivity() {
             applicationContext, request.profile, request.model, request.effort, request.system,
             request.turns.map { PultAsk.Turn(it.user, it.text) },
             request.tools.map { PultAsk.Tool(it.name, it.description, it.schema) },
-            onCancel, onText, tool, expectedBinding = request.binding,
+            onCancel, onText, tool, expectedBinding = request.binding, onToolRoundUsage = request.onToolRoundUsage,
         )
         return when (r) {
             is Outcome.Failure -> r
