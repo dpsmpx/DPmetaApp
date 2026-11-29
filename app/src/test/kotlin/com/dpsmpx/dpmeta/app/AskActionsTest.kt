@@ -115,6 +115,28 @@ class AskActionsTest {
     }
 
     @Test
+    fun artifactUsesOnlyTheDocumentAttachedToItsQuestion() {
+        val question = AskActions.Entry(true, "Что в файле?", 1, file = "Alpha:docs/note.md", fileText = "снимок текста")
+        val reply = AskActions.Entry(false, "[Скачать](artifact:attached)", 2)
+        val stored = AskActions.fromJson(AskActions.toJson(AskActions.Saved(listOf(question, reply)))).valueOrNull()!!.entries
+        val markdown = com.dpsmpx.dpai.ui.Markdown.render(reply.text)
+        val artifact = AskActions.artifact(stored[1], stored[0], markdown)
+        assertEquals(AskActions.AttachedDocument("Alpha:docs/note.md", "docs/note.md", "снимок текста"), artifact)
+        assertTrue("(artifact:attached)" in AskActions.system(snapshot(), artifact))
+        assertFalse("(artifact:attached)" in AskActions.system(snapshot()))
+        assertEquals(null, AskActions.artifact(reply, question.copy(file = null, fileText = null), markdown))
+        assertEquals(null, AskActions.artifact(reply, reply, markdown))
+        assertEquals(null, AskActions.artifact(reply.copy(failed = true), question, markdown))
+        for (text in listOf("[Другой файл](artifact:docs/note.md)", "[Ссылка](https://example.org/note.md)", "`${reply.text}`")) {
+            assertEquals(null, AskActions.artifact(reply.copy(text = text), question, com.dpsmpx.dpai.ui.Markdown.render(text)))
+        }
+        for (file in listOf("Alpha:../note.md", "Alpha:.env", "Alpha:figure.png")) {
+            assertEquals(null, AskActions.artifact(reply, question.copy(file = file), markdown))
+        }
+        assertEquals(null, AskActions.artifact(reply, question.copy(fileText = "не текст\u0000"), markdown))
+    }
+
+    @Test
     fun answerEntryAndUsage() {
         val ok = AskActions.entry(AskActions.Answer("да", AskActions.Stop.END, "end_turn", 1234, 56), "claude-opus-5-5", 7)
         assertEquals(null, ok.note)

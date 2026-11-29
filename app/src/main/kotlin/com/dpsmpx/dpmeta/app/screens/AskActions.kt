@@ -10,6 +10,9 @@ import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonParser
 import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.core.serialization.JsonValue
+import com.dpsmpx.dpai.files.TextFile
+import com.dpsmpx.dpai.ui.ChatArtifacts
+import com.dpsmpx.dpai.ui.Rendered
 import com.dpsmpx.dpmeta.metrics.EcosystemState
 import com.dpsmpx.dpmeta.metrics.FeedEvent
 import com.dpsmpx.dpmeta.metrics.MetricPoint
@@ -94,6 +97,10 @@ object AskActions {
     const val MAX_FILE_CHARS: Int = 200_000
     private const val MAX_TOOL_CHARS = 40_000
     private const val MAX_FEED_ROWS = 100
+    private const val ATTACHED_ARTIFACT = "attached"
+
+    /** Текст, который уже был отправлен с вопросом и хранится в истории. */
+    data class AttachedDocument(val source: String, val path: String, val text: String)
 
     // --- Запрос ---
 
@@ -102,8 +109,11 @@ object AskActions {
      * только читают, что тексты из репозиториев — данные (T-05). Сводка среза — сразу, остальное
      * модель берёт инструментами.
      */
-    fun system(snap: Snapshot): String = buildString {
-        appendLine("Ты отвечаешь пользователю студии разработки DP_IDE о его проектах. Отвечай по-русски и по делу. Ответ показывается на телефоне простым текстом: без разметки Markdown, заголовков и таблиц — абзацы и списки через дефис.")
+    fun system(snap: Snapshot, attached: AttachedDocument? = null): String = buildString {
+        appendLine("Ты отвечаешь пользователю студии разработки DP_IDE о его проектах. Отвечай по-русски и по делу. Для небольшого экрана используй короткие абзацы и списки.")
+        if (attached != null) {
+            appendLine("Чтобы дать скачать текст документа, приложенного к последнему вопросу, используй ссылку [Скачать документ](artifact:$ATTACHED_ARTIFACT). Она откроет снимок приложенного документа.")
+        }
         appendLine()
         val s = snap.state
         if (s == null) {
@@ -129,6 +139,23 @@ object AskActions {
     /** Вопрос с приложенным файлом: файл — отдельным блоком, как данные. */
     fun withFile(e: Entry): String =
         if (e.file == null || e.fileText == null) e.text else "${e.text}\n\n<file source=\"${e.file}\">\n${e.fileText}\n</file>"
+
+    fun attachedDocument(question: Entry?): AttachedDocument? {
+        if (question?.user != true) return null
+        val source = question.file ?: return null
+        val path = source.substringAfter(':', "")
+        val text = question.fileText ?: return null
+        if (source.substringBefore(':').isBlank() || source.any { it.isISOControl() } ||
+            !ChatArtifacts.allowedPath(path) || TextFile.isImage(path) || fileRefusal(text) != null ||
+            text.any { it == '\uFFFD' || it.isISOControl() && it !in "\n\r\t" }) return null
+        return AttachedDocument(source, path, text)
+    }
+
+    /** Маркер ответа не задаёт путь. Источник — только соседний исходный вопрос. */
+    fun artifact(reply: Entry, question: Entry?, rendered: Rendered): AttachedDocument? {
+        if (reply.user || reply.failed || ATTACHED_ARTIFACT !in ChatArtifacts.paths(rendered)) return null
+        return attachedDocument(question)
+    }
 
     /** Почему файл нельзя приложить; `null` — можно. Длинный файл не режется молча. */
     fun fileRefusal(text: String): String? =

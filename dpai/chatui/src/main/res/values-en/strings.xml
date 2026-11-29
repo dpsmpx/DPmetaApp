@@ -12,4 +12,10 @@
     <string name="chat_attach">Attach file</string>
     <string name="chat_no_browser">No app can open the link; address copied</string>
     <string name="chat_controls">Chat actions</string>
+    <string name="chat_artifact_preview">Preview</string>
+    <string name="chat_artifact_save">Download</string>
+    <string name="chat_artifact_preparing">Preparing file…</string>
+    <string name="chat_artifact_saved">Saved to the selected folder</string>
+    <string name="chat_artifact_no_folder">The system folder viewer is unavailable</string>
+    <string name="chat_artifact_close">Close</string>
 </resources>

@@ -1,12 +1,10 @@
 package com.dpsmpx.dpai.android
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.ParcelFileDescriptor
-import android.provider.DocumentsContract
-import android.webkit.MimeTypeMap
 import androidx.compose.ui.graphics.ImageBitmap
+import com.dpsmpx.dpai.chatui.ChatArtifactDestination
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.CorrelationId
 import com.dpsmpx.dpai.core.ids.ProjectId
@@ -84,7 +82,7 @@ internal sealed class ChatArtifactFiles {
                     is Outcome.Success -> r.value
                 }
             } else null
-            writeFolder(context, folder, FileNames.name(path)) { out ->
+            ChatArtifactDestination.write(context, folder, FileNames.name(path)) { out ->
                 val copied = if (remote != null) remote.inputStream().use { copy(it, out, artifact, PcArtifacts.MAX_BYTES, cancelled) }
                 else copyLocal(context, place, artifact, PcArtifacts.MAX_BYTES, out, cancelled)
                 copied.then { confirm(context, place, it) }
@@ -132,37 +130,5 @@ internal sealed class ChatArtifactFiles {
 
         private fun tooLarge(path: String, limit: Long) =
             Outcome.failure(DiagCode.VALUE_INVALID, "Файл больше ${limit shr 20} МиБ", path)
-
-        private fun writeFolder(context: Context, folder: Uri, name: String, write: (OutputStream) -> Outcome<Long>): Outcome<Uri> {
-            if (folder.scheme != "content" || !DocumentsContract.isTreeUri(folder)) {
-                return Outcome.failure(DiagCode.VALUE_INVALID, "Выберите папку через системное окно Android")
-            }
-            val resolver = context.contentResolver
-            val directory = DocumentsContract.buildDocumentUriUsingTree(folder, DocumentsContract.getTreeDocumentId(folder))
-            var created: Uri? = null
-            var saved = false
-            return try {
-                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
-                    ?: "application/octet-stream"
-                val file = DocumentsContract.createDocument(resolver, directory, mime, name)
-                    ?: return Outcome.failure(DiagCode.STORAGE_IO_FAILED, "Файл в выбранной папке не создан")
-                created = file
-                val result = resolver.openOutputStream(file, "w")?.use(write)
-                    ?: return Outcome.failure(DiagCode.STORAGE_IO_FAILED, "Файл в выбранной папке не открыт")
-                result.then { saved = true; Outcome.success(directory) }
-            } catch (e: Exception) {
-                Outcome.failure(DiagCode.STORAGE_IO_FAILED, "Файл в выбранной папке не сохранён (${e.javaClass.simpleName})", name)
-            } finally {
-                if (!saved) created?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
-            }
-        }
-
-        fun openFolder(context: Context, directory: Uri): Boolean {
-            val browse = Intent(Intent.ACTION_VIEW).setDataAndType(directory, DocumentsContract.Document.MIME_TYPE_DIR)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            if (runCatching { context.startActivity(browse) }.isSuccess) return true
-            val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(DocumentsContract.EXTRA_INITIAL_URI, directory)
-            return runCatching { context.startActivity(picker) }.isSuccess
-        }
     }
 }

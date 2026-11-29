@@ -212,7 +212,7 @@ object AskSession {
         active = call
         running = Running(id)
         watcher?.started()
-        val request = AskActions.Request(prompt.profile, prompt.model, prompt.effort, AskActions.system(snap),
+        val request = AskActions.Request(prompt.profile, prompt.model, prompt.effort, AskActions.system(snap, AskActions.attachedDocument(asked)),
             AskActions.turns(current.entries), AskActions.TOOLS, prompt.binding.takeIf { fromQueue })
         Thread {
             val text = StringBuilder()

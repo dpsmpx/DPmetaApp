@@ -2489,6 +2489,11 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
                         e.note?.let { add(it) }
                         if (!e.user && (!e.failed || e.inputTokens != null)) add(AskActions.usageLine(e))
                     },
+                    artifacts = { rendered ->
+                        val question = entries.getOrNull(i - 1)
+                        val document = remember(e, question, rendered) { AskActions.artifact(e, question, rendered) }
+                        document?.let { com.dpsmpx.dpai.chatui.ChatArtifactCard(AskArtifactFile(it)) }
+                    },
                 )
             }
             item(key = "running") {
