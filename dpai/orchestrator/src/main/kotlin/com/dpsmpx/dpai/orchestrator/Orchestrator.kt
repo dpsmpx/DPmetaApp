@@ -2899,6 +2899,9 @@ class Orchestrator(
             // Последняя рабочая сессия: сессия ревью (D-73) запросов не принимает.
             val last = lastWork(task) ?: continue
             if (last.state !in WAIT_STATES && !last.terminal) continue
+            // Явный запрос уже приготовил следующий ход этой сессии. Очередь дождётся его конца.
+            val handoff = handoffs.latest(task)
+            if (handoff?.session == last.id && handoff.reason in setOf(HandoffReason.MANUAL, HandoffReason.TURN_FINISHED)) continue
             val r = sendToSession(last.id, list.joinToString("\n\n") { it.text }, list.lastOrNull { it.model != null }?.model, list.lastOrNull { it.effort != null }?.effort, false, echo = false)
             // Стереть — после отправки, как в `deliverQueued` (аудит надёжности, A-9): смерть процесса между
             // стиранием и handoff теряла текст человека; теперь в худшем случае он уйдёт дважды.

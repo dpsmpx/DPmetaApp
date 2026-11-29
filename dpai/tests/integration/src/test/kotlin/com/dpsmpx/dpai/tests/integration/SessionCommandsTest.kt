@@ -230,11 +230,15 @@ class SessionCommandsTest {
         o.tick()
         assertTrue(o.tasks.tasks.getValue(t).held, "ожидающий вопрос не снимает ручную паузу")
         assertEquals(listOf("вопрос после хода"), o.queued(t).map { it.text })
-        assertEquals(OperationStatus.SUCCEEDED, o.run(Command.WithdrawQueuedMessage(s.id, QueuedMessages.revision(o.queued(t)), 0)).status)
         // После остановки — запрос: та же сессия провайдера, задача снова в плане и не удержана.
-        scenario = MockScenario.SUCCESS
         assertEquals(OperationStatus.SUCCEEDED, o.run(Command.SendToSession(s.id, "продолжай короче")).status)
         assertTrue(!o.tasks.tasks.getValue(t).held)
+        o.tick()
+        val resumed = sessionsOf(o, t).last()
+        assertTrue(o.lastContext(t)!!.sources.any { "продолжай короче" in it.content }, "очередь не подменяет явный запрос")
+        assertFalse(o.lastContext(t)!!.sources.any { "вопрос после хода" in it.content }, "очередь ждёт нового ответа")
+        assertEquals(OperationStatus.SUCCEEDED, o.run(Command.WithdrawQueuedMessage(resumed.id, QueuedMessages.revision(o.queued(t)), 0)).status)
+        scenario = MockScenario.SUCCESS
         advance(o, runner, 3)
         assertEquals(s.provider, sessionsOf(o, t).last().provider)
         assertEquals(TaskState.DONE, o.tasks.tasks.getValue(t).state)
