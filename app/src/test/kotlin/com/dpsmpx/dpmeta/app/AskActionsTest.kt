@@ -20,6 +20,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** «Спросить Claude» (F-21): инструменты только читают срез, вход проверяется, история — строгим форматом. */
@@ -159,10 +160,35 @@ class AskActionsTest {
         val text = CanonicalJson.write(AskActions.toJson(saved))
         assertEquals(saved, AskActions.fromJson(JsonParser().parse(text).valueOrNull()!!).valueOrNull())
         fun read(json: String) = AskActions.fromJson(JsonParser().parse(json).valueOrNull()!!)
-        assertEquals(DiagCode.FORMAT_VERSION_UNSUPPORTED, assertIs<Outcome.Failure>(read("""{"format":"dpmeta.ask","version":4,"entries":[]}""")).errors.single().code)
+        assertEquals(DiagCode.FORMAT_VERSION_UNSUPPORTED, assertIs<Outcome.Failure>(read("""{"format":"dpmeta.ask","version":${AskActions.VERSION + 1},"entries":[]}""")).errors.single().code)
         assertEquals(DiagCode.FORMAT_UNRECOGNIZED, assertIs<Outcome.Failure>(read("""{"format":"dpai.api-chats","version":1}""")).errors.single().code)
         assertEquals(DiagCode.VALUE_INVALID, assertIs<Outcome.Failure>(read("""{"format":"dpmeta.ask","version":1,"entries":[{"role":"system","text":"x","at":1}]}""")).errors.single().code)
         assertEquals(null, read("""{"format":"dpmeta.ask","version":1,"effort":"ultra","entries":[]}""").valueOrNull()!!.effort, "неизвестный effort — умолчание модели")
+    }
+
+    @Test
+    fun onlyCompletedBoundRepliesOpenPollsAndContinueWithTheOriginalModel() {
+        val fixture = javaClass.getResource("/ask/poll-v4.json")!!.readText()
+        val state = AskActions.fromJson(input(fixture)).valueOrNull()!!
+        val poll = state.openPoll()!!
+        val prompt = state.queued!!
+        val block = "```dpai-poll\n{\"question\":\"Что посмотреть?\",\"options\":[\"Сводку\",\"PR\"],\"allowText\":true}\n```"
+        val response = AskActions.Answer(block, AskActions.Stop.END, null, 50, 32, poll.binding)
+        val entry = AskActions.entry(response, prompt.model, 2)
+        assertEquals(poll, AskActions.withPoll(entry, response, prompt) { poll.id }.poll)
+        assertEquals(entry, AskActions.withPoll(entry, response.copy(binding = null), prompt) { error("no id expected") })
+        assertEquals(entry, AskActions.withPoll(entry, response.copy(stop = AskActions.Stop.LENGTH), prompt) { error("no id expected") })
+        assertEquals("Что посмотреть?\n1. Сводку\n2. PR", AskActions.turns(state.entries).last().text)
+
+        val (answered, reply) = state.answerPoll(poll.id, null, "  Ветка main  ")!!
+        assertEquals("Ветка main", answered.entries.last().poll?.answer)
+        assertEquals(prompt.copy(question = "Ответ на вопрос «Что посмотреть?»:\nВетка main"), reply)
+        assertEquals(prompt, answered.queued)
+        assertNull(answered.answerPoll(poll.id, 0, ""))
+        assertNull(state.copy(model = "another").answerPoll(poll.id, 0, ""))
+        assertNull(state.copy(effort = null).answerPoll(poll.id, 0, ""))
+        assertNull(state.plus(AskActions.Entry(true, "Другой вопрос", 3)).answerPoll(poll.id, 0, ""))
+        assertIs<Outcome.Failure>(AskActions.fromJson(input(fixture.replace("\"role\": \"assistant\"", "\"role\": \"user\""))))
     }
 
     @Test
@@ -171,6 +197,7 @@ class AskActionsTest {
             val answer = Outcome.success(AskActions.Answer("ответ", reason, null, null, null))
             assertEquals(reason == AskActions.Stop.END || reason == AskActions.Stop.LENGTH, AskActions.deliveredAfter(answer, stopped = false))
             assertFalse(AskActions.deliveredAfter(answer, stopped = true))
+            assertFalse(AskActions.deliveredAfter(answer, stopped = false, waitingForPoll = true))
         }
         assertFalse(AskActions.deliveredAfter(Outcome.failure(DiagCode.NETWORK_UNREACHABLE, "сеть недоступна"), stopped = false))
     }

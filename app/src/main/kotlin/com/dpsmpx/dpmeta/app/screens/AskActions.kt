@@ -1,8 +1,12 @@
 package com.dpsmpx.dpmeta.app.screens
 
+import com.dpsmpx.dpai.core.chat.ChatPoll
+import com.dpsmpx.dpai.core.chat.PollQuestion
 import com.dpsmpx.dpai.core.clock.Timestamp
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.DiagnosticCollector
+import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.ids.OperationId
 import com.dpsmpx.dpai.core.measure.ChatTokens
 import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
@@ -47,7 +51,8 @@ object AskActions {
     enum class Stop { END, LENGTH, REFUSAL, OTHER }
 
     /** Ответ модели: текст, чем кончился, расход токенов (`null` — провайдер не сообщил). */
-    data class Answer(val text: String, val stop: Stop, val stopReason: String?, val inputTokens: Long?, val outputTokens: Long?)
+    data class Answer(val text: String, val stop: Stop, val stopReason: String?, val inputTokens: Long?, val outputTokens: Long?,
+                      val binding: String? = null)
 
     /**
      * Запись переписки. У вопроса — приложенный файл ([file] — `Проект:путь`, [fileText] —
@@ -66,7 +71,10 @@ object AskActions {
         val file: String? = null,
         val fileText: String? = null,
         val work: ChatWork? = null,
+        val poll: ChatPoll? = null,
     ) {
+        val contextText: String get() = poll?.question?.forContext(text) ?: text
+
         val chatWork: ChatWork? get() = if (user) null else work ?: ChatWork(ChatTokens.of(inputTokens, outputTokens), null)
     }
 
@@ -85,6 +93,21 @@ object AskActions {
                      val queued: Prompt? = null, val earlierTokens: ChatTokens = ChatTokens()) {
         val tokens: ChatTokens get() = entries.tokensSince(earlierTokens)
 
+        fun openPoll(): ChatPoll? {
+            val last = entries.lastOrNull() ?: return null
+            return last.poll?.takeIf {
+                it.answer == null && it.profile.value == profile && last.model == model && it.effort == effort
+            }
+        }
+
+        internal fun answerPoll(id: OperationId, option: Int?, freeText: String): Pair<Saved, Prompt>? {
+            val poll = openPoll()?.takeIf { it.id == id } ?: return null
+            val originModel = model ?: return null
+            val (answered, text) = poll.reply(option, freeText) ?: return null
+            val updated = copy(entries = entries.dropLast(1) + entries.last().copy(poll = answered))
+            return updated to Prompt(poll.profile.value, originModel, poll.effort, text, null, null, poll.binding)
+        }
+
         fun plus(entry: Entry): Saved {
             val all = entries + entry
             return copy(entries = all.takeLast(MAX_ENTRIES), earlierTokens = all.dropLast(MAX_ENTRIES).tokensSince(earlierTokens))
@@ -94,8 +117,8 @@ object AskActions {
     private fun List<Entry>.tokensSince(initial: ChatTokens): ChatTokens =
         fold(initial) { sum, entry -> entry.chatWork?.let { sum + it.tokens } ?: sum }
 
-    fun deliveredAfter(answer: Outcome<Answer>, stopped: Boolean): Boolean = when (answer.valueOrNull()?.stop) {
-        Stop.END, Stop.LENGTH -> !stopped
+    fun deliveredAfter(answer: Outcome<Answer>, stopped: Boolean, waitingForPoll: Boolean = false): Boolean = when (answer.valueOrNull()?.stop) {
+        Stop.END, Stop.LENGTH -> !stopped && !waitingForPoll
         else -> false
     }
 
@@ -142,16 +165,18 @@ object AskActions {
             appendLine()
             appendLine("Проекты: " + s.projects.joinToString(", ") { it.name } + ".")
             appendLine()
-            append(ScreenText.summary(Screens.summary(s)))
+            appendLine(ScreenText.summary(Screens.summary(s)))
         }
+        appendLine()
+        append(PollQuestion.prompt)
     }.trimEnd()
 
     /** Переписка для запроса: последние записи, без неудачных ответов и пустых; файл — внутри вопроса. */
     fun turns(entries: List<Entry>): List<Turn> = entries
-        .filter { it.text.isNotBlank() && (it.user || !it.failed) }
+        .filter { it.contextText.isNotBlank() && (it.user || !it.failed) }
         .takeLast(MAX_CONTEXT_ENTRIES)
         .dropWhile { !it.user }
-        .map { Turn(it.user, if (it.user) withFile(it) else it.text) }
+        .map { Turn(it.user, if (it.user) withFile(it) else it.contextText) }
 
     /** Вопрос с приложенным файлом: файл — отдельным блоком, как данные. */
     fun withFile(e: Entry): String =
@@ -187,6 +212,14 @@ object AskActions {
             Stop.OTHER -> if (a.stopReason == "tool_rounds_limit") "остановлен: слишком много обращений к данным" else "остановка: ${a.stopReason ?: "причина неизвестна"}"
         }
         return Entry(false, a.text, at, model, note, failed = a.stop == Stop.REFUSAL, inputTokens = a.inputTokens, outputTokens = a.outputTokens)
+    }
+
+    internal fun withPoll(entry: Entry, answer: Answer, prompt: Prompt, newId: () -> OperationId): Entry {
+        if (answer.stop != Stop.END) return entry
+        val binding = answer.binding ?: return entry
+        val profile = IdKinds.ACCOUNT.parse(prompt.profile).valueOrNull() ?: return entry
+        val (prose, question) = PollQuestion.extract(entry.text) ?: return entry
+        return entry.copy(text = prose, poll = ChatPoll(newId(), question, profile, binding, prompt.effort))
     }
 
     // --- Инструменты: только чтение среза ---
@@ -295,7 +328,7 @@ object AskActions {
     // --- Хранение (документ `dpmeta.ask`; файл шифруется хранилищем) ---
 
     const val FORMAT: String = "dpmeta.ask"
-    const val VERSION: Int = 3
+    const val VERSION: Int = 4
 
     fun toJson(s: Saved): JsonObject = JsonObject(
         linkedMapOf<String, JsonValue>(
@@ -331,6 +364,7 @@ object AskActions {
                             e.inputTokens?.let { o["inputTokens"] = JsonNumber.of(it) }
                             e.outputTokens?.let { o["outputTokens"] = JsonNumber.of(it) }
                             e.work?.let { o["work"] = it.toJson() }
+                            e.poll?.let { o["poll"] = it.toJson() }
                             e.file?.let { o["file"] = JsonString(it) }
                             e.fileText?.let { o["fileText"] = JsonString(it) }
                         },
@@ -359,10 +393,17 @@ object AskActions {
             if ((role != "user" && role != "assistant") || text == null || at == null) {
                 return Outcome.failure(DiagCode.VALUE_INVALID, "запись без роли, текста или времени", "$FORMAT:entries[$i]")
             }
+            val poll = if (version >= 4L) fields(e, "poll", "$FORMAT:entries[$i]")?.let(ChatPoll::read) else null
+            if (e["poll"] != null && version < 4L || poll != null &&
+                (role != "assistant" || str(e, "model").isNullOrBlank() || e["note"] != null ||
+                    (e["failed"] as? JsonBool)?.value == true || e["file"] != null || e["fileText"] != null ||
+                    poll.effort != null && poll.effort !in EFFORTS)) {
+                return Outcome.failure(DiagCode.VALUE_INVALID, "вопросу нужен завершённый ответ модели", "$FORMAT:entries[$i].poll")
+            }
             Entry(
                 role == "user", text, at, str(e, "model"), str(e, "note"), (e["failed"] as? JsonBool)?.value == true,
                 (e["inputTokens"] as? JsonNumber)?.toLongExact(), (e["outputTokens"] as? JsonNumber)?.toLongExact(), str(e, "file"), str(e, "fileText"),
-                fields(e, "work", "$FORMAT:entries[$i]")?.let(ChatWork::read),
+                fields(e, "work", "$FORMAT:entries[$i]")?.let(ChatWork::read), poll,
             )
         }
         val queued = o["queued"]?.let { raw ->

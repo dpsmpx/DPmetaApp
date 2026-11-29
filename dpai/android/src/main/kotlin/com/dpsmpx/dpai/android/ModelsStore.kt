@@ -37,14 +37,14 @@ import com.dpsmpx.dpai.providers.Cancel
 import com.dpsmpx.dpai.providers.ChatEntry
 import com.dpsmpx.dpai.providers.ChatHandoff
 import com.dpsmpx.dpai.providers.ChatMessage
-import com.dpsmpx.dpai.providers.ChatPoll
+import com.dpsmpx.dpai.core.chat.ChatPoll
 import com.dpsmpx.dpai.providers.ChatReply
 import com.dpsmpx.dpai.providers.ChatRequest
 import com.dpsmpx.dpai.providers.ChatRole
 import com.dpsmpx.dpai.providers.Conversation
 import com.dpsmpx.dpai.providers.EntryStatus
 import com.dpsmpx.dpai.providers.ModelInfo
-import com.dpsmpx.dpai.providers.PollQuestion
+import com.dpsmpx.dpai.core.chat.PollQuestion
 import com.dpsmpx.dpai.providers.Providers
 import com.dpsmpx.dpai.providers.RoutineClient
 import com.dpsmpx.dpai.providers.RoutineFired

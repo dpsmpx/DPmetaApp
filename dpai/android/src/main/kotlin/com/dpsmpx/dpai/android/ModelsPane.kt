@@ -871,7 +871,7 @@ private fun EntryView(e: ChatEntry, streaming: Boolean = false, files: ChatArtif
         metadata = listOfNotNull(e.note),
         poll = e.poll?.let { poll ->
             { com.dpsmpx.dpai.chatui.ChatPollCard(poll.id.value, poll.question.text, poll.question.options,
-                if (poll.question.allowText) com.dpsmpx.dpai.providers.PollQuestion.MAX_ANSWER else 0,
+                if (poll.question.allowText) com.dpsmpx.dpai.core.chat.PollQuestion.MAX_ANSWER else 0,
                 poll.answer, pollBusy, onPollAnswer) }
         },
         artifacts = { rendered -> if (files != null && (e.status == EntryStatus.OK || e.status == EntryStatus.LENGTH)) ChatArtifactCards(files, rendered) },

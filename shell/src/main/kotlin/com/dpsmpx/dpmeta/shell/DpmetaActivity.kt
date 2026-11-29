@@ -175,7 +175,7 @@ class DpmetaActivity : PultActivity() {
                         "refusal" -> AskActions.Stop.REFUSAL
                         else -> AskActions.Stop.OTHER
                     },
-                    r.value.stopReason, r.value.inputTokens, r.value.outputTokens,
+                    r.value.stopReason, r.value.inputTokens, r.value.outputTokens, r.value.binding,
                 ),
             )
         }

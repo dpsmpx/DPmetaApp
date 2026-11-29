@@ -37,7 +37,8 @@ object PultAsk {
     data class Turn(val user: Boolean, val text: String)
 
     /** Ответ: текст, вид остановки (`end`, `length`, `refusal`, `other`), её сырая причина и расход. */
-    data class Answer(val text: String, val stop: String, val stopReason: String?, val inputTokens: Long?, val outputTokens: Long?)
+    data class Answer(val text: String, val stop: String, val stopReason: String?, val inputTokens: Long?, val outputTokens: Long?,
+                      val binding: String? = null)
 
     fun profiles(context: Context): List<Profile> {
         ModelsStore.init(context)
@@ -94,6 +95,7 @@ object PultAsk {
         }
         val allowed = authorize()
         if (allowed is Outcome.Failure) return allowed
+        val originBinding = binding(context, p)
         val provider = ModelsStore.provider(p) as? ToolChat
             ?: return Outcome.failure(DiagCode.UNSUPPORTED, "провайдер профиля не умеет инструменты", "ask")
         val request = ChatRequest(model, turns.map { ChatMessage(if (it.user) ChatRole.USER else ChatRole.ASSISTANT, it.text) }, system,
@@ -119,6 +121,10 @@ object PultAsk {
                     r.value.stopReason,
                     (r.value.usage.input as? Measure.Known)?.value,
                     (r.value.usage.output as? Measure.Known)?.value,
+                    originBinding?.takeIf {
+                        r.value.stop == StopKind.END && !cancel.cancelled &&
+                            p in ModelsStore.profiles.value && binding(context, p) == it
+                    },
                 ),
             )
         }

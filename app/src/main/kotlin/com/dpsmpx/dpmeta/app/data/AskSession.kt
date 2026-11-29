@@ -6,7 +6,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.dpsmpx.dpai.core.clock.Clock
+import com.dpsmpx.dpai.core.clock.RandomSource
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.ids.IdGenerator
+import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.ids.OperationId
 import com.dpsmpx.dpai.core.measure.ChatTokens
 import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
@@ -21,7 +25,7 @@ import java.util.concurrent.Executors
  */
 object AskSession {
     /** Ответ, который идёт сейчас: текст до сих пор и что модель читает. */
-    data class Running(val id: Long, val text: String = "", val step: String? = null)
+    data class Running(val id: Long, val model: String, val text: String = "", val step: String? = null)
 
     /** Мост к «AI»: вопрос с инструментами; его даёт активность (оболочка `:shell`). */
     interface Bridge {
@@ -66,6 +70,9 @@ object AskSession {
     var problem by mutableStateOf<String?>(null)
         private set
 
+    private enum class Source { DIRECT, QUEUE, POLL }
+
+    private val ids = IdGenerator(Clock.SYSTEM, RandomSource.secure())
     private val main = Handler(Looper.getMainLooper())
     private val disk = Executors.newSingleThreadExecutor { r -> Thread(r, "dpmeta-ask-store").apply { isDaemon = true } }
     private var store: AskStore? = null
@@ -179,10 +186,33 @@ object AskSession {
             done(refused(error ?: "Переписка недоступна"))
             return
         }
-        if (after == null) start(current, bridge, snapshot, prompt, fromQueue = false, done)
+        if (after == null) start(current, bridge, snapshot, prompt, Source.DIRECT, done)
         else persist(current.copy(queued = prompt)) { result ->
             if (result is Outcome.Success) queuedAfter = after
             done(result)
+        }
+    }
+
+    fun answerPoll(bridge: Bridge, snapshot: () -> AskActions.Snapshot, id: OperationId, option: Int?, text: String,
+                   done: (Outcome<Unit>) -> Unit) {
+        val current = saved
+        if (current == null || running != null || saving) {
+            done(refused("Подождите завершения ответа или сохранения переписки"))
+            return
+        }
+        val (answered, prompt) = current.answerPoll(id, option, text) ?: run {
+            done(refused("Опрос закрыт или выбран недопустимый ответ"))
+            return
+        }
+        disk.execute {
+            val binding = runCatching { bridge.binding(prompt.profile) }.getOrNull()
+            main.post {
+                when {
+                    saved !== current || running != null || saving -> done(refused("Переписка изменилась. Проверьте опрос"))
+                    binding == null || binding != prompt.binding -> done(refused("Профиль, ключ или режим ИИ изменились"))
+                    else -> start(answered, bridge, snapshot, prompt, Source.POLL, done)
+                }
+            }
         }
     }
 
@@ -192,33 +222,33 @@ object AskSession {
     }
 
     private fun start(current: AskActions.Saved, bridge: Bridge, snapshot: () -> AskActions.Snapshot, prompt: AskActions.Prompt,
-                      fromQueue: Boolean, done: (Outcome<Unit>) -> Unit = {}) {
+                      source: Source, done: (Outcome<Unit>) -> Unit = {}) {
         val asked = AskActions.Entry(true, prompt.question.trim(), Clock.SYSTEM.now().epochMillis, file = prompt.file, fileText = prompt.fileText)
         val next = current.plus(asked).copy(profile = prompt.profile,
-            model = prompt.model, effort = prompt.effort, queued = null)
-        // Вопрос становится историей и выходит из очереди одной записью до сетевого вызова.
+            model = prompt.model, effort = prompt.effort, queued = current.queued.takeIf { source == Source.POLL })
+        // Реплика и состояние опроса или очереди записываются вместе до сетевого вызова.
         persist(next) { result ->
             if (result is Outcome.Success) {
-                forgetQueue()
-                launch(bridge, snapshot, prompt, asked, next, fromQueue)
-            } else if (fromQueue) queueProblem = result.errors.first().message
+                if (source != Source.POLL) forgetQueue()
+                launch(bridge, snapshot, prompt, asked, next, source)
+            } else if (source == Source.QUEUE) queueProblem = result.errors.first().message
             done(result)
         }
     }
 
     private fun launch(bridge: Bridge, snapshot: () -> AskActions.Snapshot, prompt: AskActions.Prompt, asked: AskActions.Entry,
-                       current: AskActions.Saved, fromQueue: Boolean) {
+                       current: AskActions.Saved, source: Source) {
         val id = ++sequence
         val call = Call()
         val snap = snapshot()
         active = call
-        running = Running(id)
+        running = Running(id, prompt.model)
         watcher?.started()
         Thread {
             val started = Clock.SYSTEM.monotonicNanos()
             var measured = ChatTokens()
             val request = AskActions.Request(prompt.profile, prompt.model, prompt.effort, AskActions.system(snap, AskActions.attachedDocument(asked)),
-                AskActions.turns(current.entries), AskActions.TOOLS, prompt.binding.takeIf { fromQueue },
+                AskActions.turns(current.entries), AskActions.TOOLS, prompt.binding.takeIf { source != Source.DIRECT },
                 onToolRoundUsage = { input, output -> measured += ChatTokens.of(input, output) })
             val text = StringBuilder()
             val r = try {
@@ -227,7 +257,7 @@ object AskSession {
                     onCancel = call::install,
                     onText = { piece ->
                         val now = synchronized(text) { text.append(piece).toString() }
-                        main.post { if (running?.id == id) running = Running(id, now) }
+                        main.post { if (running?.id == id) running = Running(id, prompt.model, now) }
                     },
                     tool = { name, input ->
                         main.post { if (running?.id == id) running = running?.copy(step = "Читаю данные: " + stepTitle(name)) }
@@ -254,32 +284,38 @@ object AskSession {
                 e.copy(work = ChatWork(tokens, ((Clock.SYSTEM.monotonicNanos() - started) / 1_000_000).coerceAtLeast(0)))
             }
             main.post {
-                val finish = { finish(id, call, asked, entry, r, bridge, snapshot, prompt.profile) }
+                val finish = { finish(id, call, asked, entry, r, bridge, snapshot, prompt) }
                 if (saving) finishAfterSave = finish else finish()
             }
         }.start()
     }
 
     private fun finish(id: Long, call: Call, asked: AskActions.Entry, entry: AskActions.Entry, answer: Outcome<AskActions.Answer>,
-                       bridge: Bridge, snapshot: () -> AskActions.Snapshot, profile: String) {
+                       bridge: Bridge, snapshot: () -> AskActions.Snapshot, prompt: AskActions.Prompt) {
         if (running?.id != id) return
         val latest = saved
+        val completed = answer.valueOrNull()
+        val recorded = if (completed != null && !call.stopped) AskActions.withPoll(entry, completed, prompt) { ids.next(IdKinds.OPERATION) } else entry
         fun settled(savedAnswer: Boolean) {
             running = null
             active = null
-            watcher?.finished(savedAnswer && answer.isSuccess, profile)
+            watcher?.finished(savedAnswer && answer.isSuccess, prompt.profile)
             if (queuedAfter != id) return
             queuedAfter = null
             val queued = saved?.queued ?: return
-            if (savedAnswer && AskActions.deliveredAfter(answer, call.stopped)) {
-                resumeQueued(bridge, snapshot, queued)
-            } else queueProblem = "Предыдущий ответ прерван или не сохранён. Верните вопрос в черновик."
+            val waitingForPoll = recorded.poll != null
+            when {
+                savedAnswer && AskActions.deliveredAfter(answer, call.stopped, waitingForPoll) ->
+                    resumeQueued(bridge, snapshot, queued)
+                savedAnswer && waitingForPoll -> queueProblem = "Модель задала вопрос. Отложенное сообщение сохранено."
+                else -> queueProblem = "Предыдущий ответ прерван или не сохранён. Верните вопрос в черновик."
+            }
         }
         if (latest == null || latest.entries.lastOrNull() != asked) {
             settled(false)
             return
         }
-        persist(latest.plus(entry)) { settled(it.isSuccess) }
+        persist(latest.plus(recorded)) { settled(it.isSuccess) }
     }
 
     private fun resumeQueued(bridge: Bridge, snapshot: () -> AskActions.Snapshot, prompt: AskActions.Prompt) {
@@ -290,7 +326,7 @@ object AskSession {
                 if (current.queued !== prompt || running != null) return@post
                 if (binding == null || binding != prompt.binding || saving) {
                     queueProblem = "Профиль или режим ИИ нужно проверить. Верните вопрос в черновик."
-                } else start(current, bridge, snapshot, prompt, fromQueue = true)
+                } else start(current, bridge, snapshot, prompt, Source.QUEUE)
             }
         }
     }

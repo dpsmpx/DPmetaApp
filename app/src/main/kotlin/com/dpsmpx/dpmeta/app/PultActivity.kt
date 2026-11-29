@@ -16,10 +16,14 @@ import androidx.core.content.edit
 import androidx.core.content.FileProvider
 import com.dpsmpx.dpai.core.clock.Clock
 import com.dpsmpx.dpai.core.diagnostics.Secret
+import com.dpsmpx.dpai.core.ids.OperationId
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.storage.vfs.NioVfs
+import com.dpsmpx.dpmeta.app.data.AskSession
 import com.dpsmpx.dpmeta.app.data.PultRepository
 import com.dpsmpx.dpmeta.app.data.SecretStore
+import com.dpsmpx.dpmeta.app.screens.AskActions
 import com.dpsmpx.dpmeta.app.screens.Export
 import com.dpsmpx.dpmeta.app.screens.Screens
 import com.dpsmpx.dpmeta.app.screens.Stats
@@ -931,24 +935,27 @@ open class PultActivity : ComponentActivity() {
         override fun askOpen() =
             com.dpsmpx.dpmeta.app.data.AskSession.load(com.dpsmpx.dpmeta.app.data.AskStore(NioVfs(noBackupFilesDir.toPath().resolve("dpmeta"))))
 
-        override fun askSend(prompt: com.dpsmpx.dpmeta.app.screens.AskActions.Prompt, after: Long?, done: (Outcome<Unit>) -> Unit) {
-            val bridge = object : com.dpsmpx.dpmeta.app.data.AskSession.Bridge {
-                override fun binding(profile: String): String? =
-                    this@PultActivity.askProfiles().firstOrNull { it.id == profile && it.hasKey }?.binding
+        private fun askBridge() = object : AskSession.Bridge {
+            override fun binding(profile: String): String? =
+                this@PultActivity.askProfiles().firstOrNull { it.id == profile && it.hasKey }?.binding
 
-                override fun ask(
-                    request: com.dpsmpx.dpmeta.app.screens.AskActions.Request,
-                    onCancel: (() -> Unit) -> Unit,
-                    onText: (String) -> Unit,
-                    tool: (String, com.dpsmpx.dpai.core.serialization.JsonObject) -> Pair<String, Boolean>,
-                ): Outcome<com.dpsmpx.dpmeta.app.screens.AskActions.Answer> = this@PultActivity.ask(request, onCancel, onText, tool)
-            }
-            debugLog("спросить", "вопрос: модель ${prompt.model}, знаков ${prompt.question.length}" + if (prompt.file != null) ", с файлом" else "")
-            com.dpsmpx.dpmeta.app.data.AskSession.send(bridge, {
-                val v = view.value
-                com.dpsmpx.dpmeta.app.screens.AskActions.Snapshot(v.state, v.feed, v.history, com.dpsmpx.dpai.core.clock.Clock.SYSTEM.now())
-            }, prompt, after, done)
+            override fun ask(request: AskActions.Request, onCancel: (() -> Unit) -> Unit, onText: (String) -> Unit,
+                             tool: (String, JsonObject) -> Pair<String, Boolean>): Outcome<AskActions.Answer> =
+                this@PultActivity.ask(request, onCancel, onText, tool)
         }
+
+        private fun askSnapshot(): AskActions.Snapshot {
+            val v = view.value
+            return AskActions.Snapshot(v.state, v.feed, v.history, Clock.SYSTEM.now())
+        }
+
+        override fun askSend(prompt: AskActions.Prompt, after: Long?, done: (Outcome<Unit>) -> Unit) {
+            debugLog("спросить", "вопрос: модель ${prompt.model}, знаков ${prompt.question.length}" + if (prompt.file != null) ", с файлом" else "")
+            AskSession.send(askBridge(), ::askSnapshot, prompt, after, done)
+        }
+
+        override fun askAnswerPoll(id: OperationId, option: Int?, text: String, done: (Outcome<Unit>) -> Unit) =
+            AskSession.answerPoll(askBridge(), ::askSnapshot, id, option, text, done)
 
         /** Работа без токена GitHub — в пуле, итог — на главном потоке. */
         private fun <T> background(work: () -> T, done: (T) -> Unit) {

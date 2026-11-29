@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.providers
 
+import com.dpsmpx.dpai.core.chat.ChatPoll
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.DiagnosticCollector
 import com.dpsmpx.dpai.core.ids.AccountId
@@ -41,7 +42,7 @@ data class ChatEntry(
     val imported: Boolean = false,
     val poll: ChatPoll? = null,
 ) {
-    val contextText: String get() = poll?.let { listOf(text, it.question.forContext()).filter(String::isNotBlank).joinToString("\n\n") } ?: text
+    val contextText: String get() = poll?.question?.forContext(text) ?: text
 
     val chatWork: ChatWork? get() = if (role != ChatRole.ASSISTANT || imported) null
         else work ?: ChatWork(ChatTokens.of(inputTokens, outputTokens), null)
@@ -96,10 +97,9 @@ data class Conversation(val id: CorrelationId, val profile: AccountId, val title
     /** Новая реплика закрывает предыдущий вопрос. Повторная отправка того же выбора невозможна. */
     fun answerPoll(id: OperationId, option: Int?, freeText: String): Pair<Conversation, String>? {
         val entry = entries.lastOrNull() ?: return null
-        val poll = entry.poll?.takeIf { it.id == id && it.answer == null } ?: return null
-        val answer = poll.question.answer(option, freeText) ?: return null
-        val answered = copy(entries = entries.dropLast(1) + entry.copy(poll = poll.copy(answer = answer)))
-        return answered to "Ответ на вопрос «${poll.question.text}»:\n$answer"
+        val poll = entry.poll?.takeIf { it.id == id } ?: return null
+        val (answered, text) = poll.reply(option, freeText) ?: return null
+        return copy(entries = entries.dropLast(1) + entry.copy(poll = answered)) to text
     }
 
     val tokens: ChatTokens get() = entries.tokensSince(earlierTokens)

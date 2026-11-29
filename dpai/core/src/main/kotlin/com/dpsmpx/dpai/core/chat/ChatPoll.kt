@@ -1,4 +1,4 @@
-package com.dpsmpx.dpai.providers
+package com.dpsmpx.dpai.core.chat
 
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.DiagnosticCollector
@@ -19,11 +19,16 @@ data class PollQuestion(val text: String, val options: List<String>, val allowTe
         if (option == null) freeText.trim().takeIf { allowText && validAnswer(it) }
         else options.getOrNull(option)
 
-    fun forContext(): String = (listOf(text) + options.mapIndexed { i, label -> "${i + 1}. $label" }).joinToString("\n")
+    fun forContext(prose: String = ""): String = buildString {
+        if (prose.isNotBlank()) append(prose).append("\n\n")
+        append(text)
+        options.forEachIndexed { i, label -> append("\n${i + 1}. $label") }
+    }
 
     companion object {
         const val MAX_ANSWER = 1000
         private const val MAX_PAYLOAD = 4096
+        private const val MAX_REPLY_CHARS = 200_000
         private const val TAG = "dpai-poll"
         private val fence = Regex("(?m)^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?$")
 
@@ -40,7 +45,7 @@ data class PollQuestion(val text: String, val options: List<String>, val allowTe
 
         /** Распознаём один завершающий блок, не пример внутри другого ограждения. */
         fun extract(text: String): Pair<String, PollQuestion>? {
-            if (text.length > ChatBook.MAX_TEXT || TAG !in text) return null
+            if (text.length > MAX_REPLY_CHARS || TAG !in text) return null
             var opened: MatchResult? = null
             var poll = false
             for (line in fence.findAll(text)) {
@@ -106,7 +111,13 @@ data class ChatPoll(
     val effort: String?,
     val answer: String? = null,
 ) {
-    internal fun toJson(): JsonObject = JsonObject(linkedMapOf<String, JsonValue>(
+    fun reply(option: Int?, freeText: String): Pair<ChatPoll, String>? {
+        if (answer != null) return null
+        val selected = question.answer(option, freeText) ?: return null
+        return copy(answer = selected) to "Ответ на вопрос «${question.text}»:\n$selected"
+    }
+
+    fun toJson(): JsonObject = JsonObject(linkedMapOf<String, JsonValue>(
         "id" to JsonString(id.value),
         "question" to question.toJson(),
         "profile" to JsonString(profile.value),
@@ -119,7 +130,7 @@ data class ChatPoll(
     companion object {
         private val bindingHash = Regex("[0-9a-f]{64}")
 
-        internal fun read(f: JsonFields): ChatPoll? {
+        fun read(f: JsonFields): ChatPoll? {
             val id = f.string("id")?.let { IdKinds.OPERATION.parse(it).valueOrNull() }
             val question = f.obj("question")?.let(PollQuestion::read)
             val profile = f.string("profile")?.let { IdKinds.ACCOUNT.parse(it).valueOrNull() }

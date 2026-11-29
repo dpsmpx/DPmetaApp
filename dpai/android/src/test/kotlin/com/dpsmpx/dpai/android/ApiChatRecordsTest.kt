@@ -11,10 +11,10 @@ import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.files.ChatAttachments
 import com.dpsmpx.dpai.providers.ChatBook
 import com.dpsmpx.dpai.providers.ChatEntry
-import com.dpsmpx.dpai.providers.ChatPoll
+import com.dpsmpx.dpai.core.chat.ChatPoll
 import com.dpsmpx.dpai.providers.ChatRole
 import com.dpsmpx.dpai.providers.Conversation
-import com.dpsmpx.dpai.providers.PollQuestion
+import com.dpsmpx.dpai.core.chat.PollQuestion
 import com.dpsmpx.dpai.storage.document.DocumentStore
 import com.dpsmpx.dpai.storage.vfs.NioVfs
 import com.dpsmpx.dpai.storage.vfs.Vfs

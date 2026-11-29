@@ -89,7 +89,10 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Alignment
+import com.dpsmpx.dpai.chatui.ChatPollCard
+import com.dpsmpx.dpai.core.chat.PollQuestion
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.ids.OperationId
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -384,6 +387,9 @@ interface Loader {
 
     /** Срез для инструментов берётся при отправке. [after] задаёт ответ, которого ждёт вопрос. */
     fun askSend(prompt: AskActions.Prompt, after: Long?, done: (Outcome<Unit>) -> Unit) =
+        done(Outcome.failure(DiagCode.UNSUPPORTED, "помощник недоступен", "ask"))
+
+    fun askAnswerPoll(id: OperationId, option: Int?, text: String, done: (Outcome<Unit>) -> Unit) =
         done(Outcome.failure(DiagCode.UNSUPPORTED, "помощник недоступен", "ask"))
 
     /** Маршруты Claude Code (F-22) — из подсистемы «AI» через оболочку; без оболочки — пусто. */
@@ -2414,6 +2420,8 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
     var asking by rememberSaveable(draftKey) { mutableStateOf(com.dpsmpx.dpai.ui.ChatDrafts.get(draftKey).orEmpty()) }
     androidx.compose.runtime.SideEffect { com.dpsmpx.dpai.ui.ChatDrafts.set(draftKey, asking) }
     var submissionProblem by remember(draftKey) { mutableStateOf<String?>(null) }
+    var checkingPoll by remember(draftKey) { mutableStateOf(false) }
+    val openPoll = saved?.openPoll()?.takeIf { poll -> ready.any { it.id == poll.profile.value && it.binding == poll.binding } }
     var clearing by remember { mutableStateOf(false) }
     // Файл — только явным выбором: экран открыт из документа; «Убрать» — вопрос без него.
     var withFile by rememberSaveable(nav) { mutableStateOf(nav.path != null) }
@@ -2482,11 +2490,28 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
             }
             items(entries.size, key = { "e:$it:${entries[it].at}" }) { i ->
                 val e = entries[i]
+                val poll = e.poll
+                val sendAnswer: ((Int?, String) -> Unit)? = if (poll != null && openPoll?.id == poll.id) {
+                    { option, answer ->
+                        if (!checkingPoll) {
+                            checkingPoll = true
+                            loader.askAnswerPoll(poll.id, option, answer) { result ->
+                                submissionProblem = (result as? Outcome.Failure)?.errors?.first()?.message
+                                checkingPoll = false
+                            }
+                        }
+                    }
+                } else null
                 com.dpsmpx.dpai.chatui.ChatMessageView(
                     com.dpsmpx.dpai.ui.ChatLine(e.text, "", mine = e.user, work = e.chatWork), failed = e.failed, author = e.model,
                     metadata = buildList {
                         e.file?.let { add("Файл: $it") }
                         e.note?.let { add(it) }
+                    },
+                    poll = poll?.let { question ->
+                        { ChatPollCard(question.id.value, question.question.text, question.question.options,
+                            if (question.question.allowText) PollQuestion.MAX_ANSWER else 0, question.answer,
+                            running != null || saving || checkingPoll, sendAnswer) }
                     },
                     artifacts = { rendered ->
                         val question = entries.getOrNull(i - 1)
@@ -2498,7 +2523,7 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
             item(key = "running") {
                 running?.let { r ->
                     r.step?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
-                    com.dpsmpx.dpai.chatui.ChatMessageView(com.dpsmpx.dpai.ui.ChatLine(r.text.ifEmpty { "…" }, ""), author = model, streaming = true)
+                    com.dpsmpx.dpai.chatui.ChatMessageView(com.dpsmpx.dpai.ui.ChatLine(r.text.ifEmpty { "…" }, ""), author = r.model, streaming = true)
                 }
             }
         }

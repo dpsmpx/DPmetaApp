@@ -1,5 +1,7 @@
 package com.dpsmpx.dpai.providers
 
+import com.dpsmpx.dpai.core.chat.ChatPoll
+import com.dpsmpx.dpai.core.chat.PollQuestion
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.serialization.JsonParser
 import kotlin.test.Test

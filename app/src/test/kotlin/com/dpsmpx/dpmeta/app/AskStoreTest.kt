@@ -1,6 +1,7 @@
 package com.dpsmpx.dpmeta.app
 
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.serialization.JsonParser
 import com.dpsmpx.dpai.storage.vfs.NioVfs
 import com.dpsmpx.dpai.storage.vfs.Vfs
 import com.dpsmpx.dpmeta.app.data.AskStore
@@ -17,6 +18,23 @@ import org.junit.jupiter.api.io.TempDir
 class AskStoreTest {
     @TempDir lateinit var dir: Path
     private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+
+    @Test
+    fun pollAndIndependentQueueSurviveEncryptedHistoryWrites() {
+        val fixture = javaClass.getResource("/ask/poll-v4.json")!!.readText()
+        val open = AskActions.fromJson(JsonParser().parse(fixture).valueOrNull()!!).valueOrNull()!!
+        fun reopen() = AskStore(NioVfs(dir), keyProvider = { key })
+        assertIs<Outcome.Success<Unit>>(reopen().save(open))
+        val restored = reopen().load().valueOrNull()!!
+        assertEquals(open, restored)
+        val (answered, prompt) = restored.answerPoll(restored.openPoll()!!.id, 1, "")!!
+        val history = answered.plus(AskActions.Entry(true, prompt.question, 3))
+        assertIs<Outcome.Success<Unit>>(reopen().save(history))
+        val saved = reopen().load().valueOrNull()!!
+        assertEquals("PR", saved.entries[1].poll?.answer)
+        assertEquals(open.queued, saved.queued)
+        assertEquals(history, saved)
+    }
 
     @Test
     fun queuedQuestionSurvivesReopeningAndAnInterruptedWrite() {

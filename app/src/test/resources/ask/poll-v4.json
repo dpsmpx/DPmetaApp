@@ -1,0 +1,30 @@
+{
+  "format": "dpmeta.ask",
+  "version": 4,
+  "profile": "acc_01J9ZQ3K8M7N6P5R4S3T2V1W0X",
+  "model": "claude-opus-5-5",
+  "effort": "high",
+  "queued": {
+    "profile": "acc_01J9ZQ3K8M7N6P5R4S3T2V1W0X",
+    "model": "claude-opus-5-5",
+    "effort": "high",
+    "question": "Затем проверь статус",
+    "binding": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "entries": [
+    {"role":"user", "text":"Предложи варианты", "at":1},
+    {
+      "role": "assistant",
+      "text": "",
+      "at": 2,
+      "model": "claude-opus-5-5",
+      "poll": {
+        "id": "op_01J9ZQ3K8M7N6P5R4S3T2V1W0X",
+        "question": {"question":"Что посмотреть?", "options":["Сводку","PR"], "allowText":true},
+        "profile": "acc_01J9ZQ3K8M7N6P5R4S3T2V1W0X",
+        "binding": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "effort": "high"
+      }
+    }
+  ]
+}
