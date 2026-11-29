@@ -112,7 +112,15 @@ enum class SessionStatus { RUNNING, DONE, ERROR, IDLE }
  * по центру; иначе — текст модели. [here] — запись этой сессии, а не
  * соседней сессии той же задачи.
  */
-data class ChatLine(val text: String, val time: String, val mine: Boolean = false, val thinking: Boolean = false, val event: Boolean = false, val here: Boolean = true)
+data class ChatLine(
+    val text: String,
+    val time: String,
+    val mine: Boolean = false,
+    val thinking: Boolean = false,
+    val event: Boolean = false,
+    val here: Boolean = true,
+    val assistantSession: SessionId? = null,
+)
 
 /** Действие человека с сессией (D-42, п. 3). */
 enum class SessionAction(val label: String) {
@@ -258,6 +266,7 @@ object Screens {
                 thinking = e.role == com.dpsmpx.dpai.orchestrator.ChatRole.THINKING,
                 event = e.role == com.dpsmpx.dpai.orchestrator.ChatRole.EVENT,
                 here = e.session == null || session == null || e.session == session,
+                assistantSession = e.session.takeIf { e.role == com.dpsmpx.dpai.orchestrator.ChatRole.ASSISTANT },
             )
         }
     }

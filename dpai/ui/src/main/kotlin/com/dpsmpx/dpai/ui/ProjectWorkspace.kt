@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.ui
 
+import com.dpsmpx.dpai.core.hashing.Hashing
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.ExecutionTargetId
 import com.dpsmpx.dpai.core.ids.ProjectId
@@ -25,6 +26,14 @@ data class WorkspaceLocation(
     val branch: String,
 ) {
     val key: String get() = listOf(project.value, repository.value, target.value, task?.value, tree?.value, path, branch).joinToString("\u0001")
+
+    fun contextRevision(project: ProjectEntry, target: TargetEntry, profileRevision: String): String =
+        Hashing.sha256(listOf(AutomationContext.revision(project, target), key, profileRevision).joinToString("\u0000")).hex
+
+    companion object {
+        fun task(project: ProjectEntry, task: TaskId, tree: Worktree): WorkspaceLocation =
+            WorkspaceLocation(project.project, project.repository, project.target, task, tree.id, tree.path, tree.branch)
+    }
 }
 
 data class WorkspaceTask(
@@ -71,7 +80,7 @@ data class ProjectWorkspaceView(
             val rows = tasks.filter { !it.archived }.sortedWith(compareByDescending<TaskRecord> { it.updatedAt }.thenBy { it.id.value }).map { t ->
                 val tree = trees[t.id]?.takeIf { !it.removed && it.repository == project.repository }
                 WorkspaceTask(t.id, t.title, t.state.name, byTask[t.id]?.maxByOrNull { it.createdAt }?.id,
-                    tree?.let { WorkspaceLocation(project.project, project.repository, project.target, t.id, it.id, it.path, it.branch) },
+                    tree?.let { WorkspaceLocation.task(project, t.id, it) },
                     tree?.owner, TaskAction.VERIFY in TaskScreens.actions(t), t.verification)
             }
             return ProjectWorkspaceView(project, target, ready && target != null, rows)

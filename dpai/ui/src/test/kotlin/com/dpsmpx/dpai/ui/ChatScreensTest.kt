@@ -38,4 +38,19 @@ class ChatScreensTest {
         assertEquals(chat, Screens.chatEntries(chat, emptyList(), task))
         assertEquals(1, Screens.chatEntries(emptyList(), emptyList(), task).size, "пустой чат — цель задачи")
     }
+
+    @Test
+    fun linksUseTheSessionThatWroteTheReply() {
+        val old = ids.next(IdKinds.SESSION)
+        val entries = listOf(
+            TaskChat.entry(Timestamp(1), ChatRole.ASSISTANT, "[Отчёт](artifact:out/report.txt)", old),
+            TaskChat.entry(Timestamp(2), ChatRole.THINKING, "рассуждение", session),
+            TaskChat.entry(Timestamp(3), ChatRole.USER, "[Отчёт](artifact:out/report.txt)", session),
+            TaskChat.entry(Timestamp(4), ChatRole.EVENT, "событие", session),
+            TaskChat.entry(Timestamp(5), ChatRole.ASSISTANT, "ответ без известной сессии"),
+            TaskChat.entry(Timestamp(6), ChatRole.ASSISTANT, "новый ответ", session),
+        )
+        val lines = Screens.chat(entries, session, Timestamp(6))
+        assertEquals(listOf(old, null, null, null, null, session), lines.map { it.assistantSession })
+    }
 }

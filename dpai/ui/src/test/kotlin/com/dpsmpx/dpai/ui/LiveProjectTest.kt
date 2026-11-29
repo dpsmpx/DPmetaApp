@@ -122,6 +122,10 @@ class LiveProjectTest {
         assertEquals(tree.path, workspace.location(task)!!.path)
         assertTrue(workspace.allow(project, workspace.location(task)!!, true).isSuccess, "после завершения ход отпустил дерево")
         assertTrue(tree.path.startsWith(worktrees), "дерево задачи — в каталоге деревьев проекта")
+        val session = s.orchestrator.sessions.sessions.values.single().id
+        val revision = workspace.location(task)!!.contextRevision(project, target, com.dpsmpx.dpai.contexts.ContextProfile().revision)
+        assertEquals(revision, s.orchestrator.chatArtifactRevision(task, session).valueOrNull())
+        assertEquals(null, s.orchestrator.chatArtifactRevision(ids.next(IdKinds.TASK), session).valueOrNull())
         // Слияние в main — только по одобрению.
         assertTrue(!File(root, "feature.txt").exists())
         val request = s.orchestrator.pendingRequests().single { it.purpose == "task.merge" }
@@ -129,6 +133,11 @@ class LiveProjectTest {
         assertTrue(File(root, "feature.txt").exists(), "после одобрения — слито в main")
         assertEquals(listOf(task), s.orchestrator.merged)
         assertTrue(s.orchestrator.posted.none { it is NotificationDecision.Held })
+        s.close()
+        LiveSystem(clock, NioVfs(dir.resolve("ctl")), listOf(target), { _, _ -> targetHost }, "/known_hosts",
+            RandomSource.seeded(93), project = project).use { reopened ->
+            assertEquals(revision, reopened.orchestrator.chatArtifactRevision(task, session).valueOrNull())
+        }
     }
 
     /**

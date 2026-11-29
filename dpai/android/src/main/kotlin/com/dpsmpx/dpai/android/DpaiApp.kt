@@ -769,8 +769,15 @@ private fun SessionPane(screen: SessionScreen?, model: DemoModel, events: Boolea
                 }
             } else {
                 if (screen.chat.isEmpty()) item { Text("Сообщений пока нет: лента пишется с этой версии приложения.", style = MaterialTheme.typography.bodySmall) }
-                val keys = contentKeys(screen.chat) { "${it.time}|${it.mine}|${it.event}|${it.thinking}|${it.text.hashCode()}" }
-                items(screen.chat.size, key = { "c:${keys[it]}" }) { i -> com.dpsmpx.dpai.chatui.ChatMessageView(screen.chat[i], author = screen.executor.title.takeIf { screen.chat[i].here }) }
+                val keys = contentKeys(screen.chat) { "${it.time}|${it.mine}|${it.event}|${it.thinking}|${it.assistantSession?.value}|${it.text.hashCode()}" }
+                items(screen.chat.size, key = { "c:${keys[it]}" }) { i ->
+                    val line = screen.chat[i]
+                    com.dpsmpx.dpai.chatui.ChatMessageView(line, author = screen.executor.title.takeIf { line.here }, artifacts = { rendered ->
+                        val task = screen.task
+                        val session = line.assistantSession
+                        if (task != null && session != null) ChatArtifactCards(ChatArtifactFiles.Cli(model, session, task), rendered)
+                    })
+                }
             }
             // Ход идёт (D-59): одной строкой — медленно крутящийся кружок и «работает N мин»; без инструментов и команд.
             if (screen.live != null || screen.workingFor != null) {

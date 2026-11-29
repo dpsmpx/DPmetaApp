@@ -1,6 +1,7 @@
 package com.dpsmpx.dpai.android
 
 import android.annotation.SuppressLint
+import android.content.Context
 import com.dpsmpx.dpai.core.clock.Clock
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.Diagnostic
@@ -30,6 +31,7 @@ import com.dpsmpx.dpai.ui.RequestScreens
 import com.dpsmpx.dpai.ui.SessionScreen
 import com.dpsmpx.dpai.ui.TargetEntry
 import com.dpsmpx.dpai.ui.TaskBoard
+import com.dpsmpx.dpai.ui.WorkspaceLocation
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -634,6 +636,31 @@ class DemoModel(
             o?.tasks?.tasks?.values.orEmpty(), o?.sessions ?: com.dpsmpx.dpai.sessions.SessionsState.EMPTY,
             o?.tasks?.tasks?.keys?.mapNotNull { t -> o.taskWorktree(t)?.let { t to it } }?.toMap().orEmpty()).copy(
                 paused = controller.manualProfiles.blocked, pendingEdit = controller.workspaceChanges.blocked(p.project.value))
+    }
+
+    /** Для файла из ответа нужен свежий контур и дерево исходной сессии. */
+    internal fun cliArtifactFiles(context: Context, session: SessionId, task: TaskId): Outcome<ChatProjectFiles> {
+        if (!lock.tryLock()) return Outcome.failure(DiagCode.WORKTREE_OWNED, "Контроллер занят. Повторите открытие файла")
+        return try {
+            val project = controller.project()
+                ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "Проект сессии выключен")
+            val targets = controller.targets()
+            val target = targets.firstOrNull { it.id == project.target }
+            val system = (built as? LiveSystem)?.takeIf { liveFor == (targets to project) }
+            val tree = system?.orchestrator?.taskWorktree(task)?.takeIf { it.repository == project.repository }
+            if (system == null || tree == null || target == null) {
+                return Outcome.failure(DiagCode.STATE_CONFLICT, "Рабочее дерево сессии недоступно")
+            }
+            system.orchestrator.chatArtifactRevision(task, session).then { revision ->
+                if (revision == null) return@then Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "У ответа нет привязки к рабочему дереву. Попросите новую ссылку")
+                ChatProjectFiles.place(context, project, target, WorkspaceLocation.task(project, task, tree)).then { place ->
+                    if (place.revision == revision) Outcome.success(place)
+                    else Outcome.failure(DiagCode.STATE_CONFLICT, "Дерево или профиль контекста изменились. Попросите актуальную ссылку")
+                }
+            }
+        } finally {
+            lock.unlock()
+        }
     }
 
     private val workspaceWriteGate = com.dpsmpx.dpai.ui.WorkspaceWriteGate(lock) { controller.project()?.let(::workspaceLocked) }

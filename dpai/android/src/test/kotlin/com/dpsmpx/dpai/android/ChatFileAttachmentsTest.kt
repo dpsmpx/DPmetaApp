@@ -27,7 +27,7 @@ class ChatFileAttachmentsTest {
         val place = ChatProjectFiles(project, target, location, ContextProfile())
         val conversation = ids.next(IdKinds.CORRELATION)
         val binding = place.binding(EnvironmentApprovalBroker.chat(conversation.value))
-        val artifacts = ChatArtifactFiles(project.project, conversation, binding.revision)
+        val artifacts = ChatArtifactFiles.Api(project.project, conversation, binding.revision)
         assertTrue(artifacts.matches(place))
         assertTrue(artifacts.copy(scope = binding.evidenceRevision(true)).matches(place))
         assertFalse(artifacts.copy(conversation = ids.next(IdKinds.CORRELATION)).matches(place))
@@ -45,12 +45,16 @@ class ChatFileAttachmentsTest {
         assertTrue("val a = 1" in staged.message("Проверь").valueOrNull().orEmpty())
 
         for (changed in listOf(place.copy(location = location.copy(tree = ids.next(IdKinds.WORKTREE))),
+            place.copy(location = location.copy(path = "/root/trees/other")),
+            place.copy(location = location.copy(branch = "other")),
+            ssh,
             place.copy(profile = ContextProfile(mode = ContextMode.SCOPED, roots = listOf("src"))))) {
             staged.resolve = { Outcome.success(changed) }
             val denied = assertIs<Outcome.Failure>(staged.message("Проверь"))
             assertEquals(DiagCode.STATE_CONFLICT, denied.errors.single().code)
             assertEquals(2, staged.files.size)
         }
+        assertFalse(ssh.revision == ssh.copy(target = ssh.target.copy(host = "other.example.org")).revision)
         val waiting = Outcome.failure(DiagCode.WORKTREE_OWNED, "дерево занято")
         staged.resolve = { waiting }
         assertEquals(waiting, staged.message("Проверь"))

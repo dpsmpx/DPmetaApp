@@ -5,6 +5,7 @@ import com.dpsmpx.dpai.accounts.Accounts
 import com.dpsmpx.dpai.accounts.AccountsState
 import com.dpsmpx.dpai.contexts.ContextAssembler
 import com.dpsmpx.dpai.contexts.ContextPolicy
+import com.dpsmpx.dpai.contexts.ContextProfile
 import com.dpsmpx.dpai.contexts.SourceLevel
 import com.dpsmpx.dpai.orchestrator.efficiency.BudgetMode
 import com.dpsmpx.dpai.orchestrator.efficiency.Continuation
@@ -160,6 +161,7 @@ data class ProjectConfig(
     val remote: RemoteWorkspace? = null,
     val contextProfile: () -> Outcome<com.dpsmpx.dpai.contexts.ContextProfile> = { Outcome.success(com.dpsmpx.dpai.contexts.ContextProfile()) },
     val contextSources: (com.dpsmpx.dpai.tasks.TaskRecord, String?) -> Outcome<List<ContextSource>> = { _, _ -> Outcome.success(emptyList()) },
+    val chatArtifactRevision: ((TaskId, com.dpsmpx.dpai.git.Worktree, ContextProfile) -> String)? = null,
 )
 
 /**
@@ -939,12 +941,17 @@ class Orchestrator(
         val seen = if (plan.mode == PromptMode.DELTA) continues?.let { sentContext(task, it) } else null
         val promptMode = if (plan.mode == PromptMode.DELTA && seen == null) PromptMode.FULL else plan.mode
         val why = if (promptMode != plan.mode) "версия, которую видела сессия, неизвестна — полный prompt" else plan.why
+        val profile = when (val r = config.contextProfile()) {
+            is Outcome.Success -> r.value
+            is Outcome.Failure -> return contextFailed(task, session, r)
+        }
         // Сессия провайдера продолжается — рабочий набор и итог хода она помнит сама (D-41).
-        val bundle = when (val c = context(task, t.objective, efficiency.context.policy(window, budgetMode), workingSet = !plan.reuseProvider)) {
+        val bundle = when (val c = context(task, t.objective, efficiency.context.policy(window, budgetMode), workingSet = !plan.reuseProvider, profile = profile)) {
             is Outcome.Success -> c.value
             is Outcome.Failure -> return contextFailed(task, session, c)
         }
-        val composed = PromptRenderer.compose(bundle, seen?.sources?.associate { it.key to it.hash }.orEmpty())
+        val composed = PromptRenderer.compose(bundle, seen?.sources?.associate { it.key to it.hash }.orEmpty(),
+            artifactLinks = bindChatArtifacts(task, session, profile))
         sentOf[task] = bundle
         // Лестница моделей и класс задачи (D-40) — у Claude; у Codex и Gemini — модель и усилие политики,
         // если задача и шла к этому исполнителю (после перехода у предела они не переносятся, D-100).
@@ -1093,8 +1100,8 @@ class Orchestrator(
     }
 
     /** Контекст хода (`docs/CONTEXT_MODEL.md`, §2; `docs/EFFICIENCY.md`, §3): источники проекта, handoff, итог проверки. */
-    private fun context(task: TaskId, objective: String, policy: ContextPolicy, workingSet: Boolean = true): Outcome<ContextBundle> {
-        val profile = when (val r = config.contextProfile()) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
+    private fun context(task: TaskId, objective: String, policy: ContextPolicy, workingSet: Boolean = true, profile: ContextProfile? = null): Outcome<ContextBundle> {
+        val activeProfile = profile ?: when (val r = config.contextProfile()) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
         if (profile.restricted) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "нативный исполнитель не обеспечивает область ограниченного профиля; используйте API-чат")
         val record = tasks.tasks[task] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "задача контекста удалена")
         val path = treePath(task)
@@ -1103,7 +1110,7 @@ class Orchestrator(
         if (path?.let { git?.status(it)?.valueOrNull()?.head } != head)
             return Outcome.failure(DiagCode.STATE_CONFLICT, "HEAD изменился во время подготовки контекста")
         val stamp = ContextSource("context:binding", SourceLevel.PROJECT, config.project, Sensitivity.INTERNAL, Origin.REPOSITORY,
-            "Профиль: ${profile.mode}, ревизия ${profile.revision}. HEAD: ${head ?: "UNKNOWN"}; root: ${path ?: "UNKNOWN"}. Снимок файлов не атомарен.")
+            "Профиль: ${activeProfile.mode}, ревизия ${activeProfile.revision}. HEAD: ${head ?: "UNKNOWN"}; root: ${path ?: "UNKNOWN"}. Снимок файлов не атомарен.")
         val previous = contextOf[task] ?: storedContext(task)
         val handoff = handoffs.latest(task)
         // Свежая сессия после прошлых (другой слот, перенос, контрольная точка — D-66): переписка и фоновые процессы.
@@ -1111,7 +1118,7 @@ class Orchestrator(
         val carried = if (fresh) listOfNotNull(transcriptSource(task), backgroundSource(task)) else emptyList()
         val sources = config.sources(task) + material + stamp + listOfNotNull(environment(), handoff?.asSource(workingSet), toolOf[task], codeMapSource(task)) + carried
         val out = ContextAssembler.assemble(
-            previous?.id ?: ids.next(IdKinds.CONTEXT), task, config.project, objective, handoff?.nextAction, sources, clock.now(), previous, profile.policy(policy),
+            previous?.id ?: ids.next(IdKinds.CONTEXT), task, config.project, objective, handoff?.nextAction, sources, clock.now(), previous, activeProfile.policy(policy),
         )
         val bundle = out.valueOrNull() ?: return out
         if (contextOf[task] !== bundle) saveTaskDocument("context", task, bundle.toJson())
@@ -2998,6 +3005,23 @@ class Orchestrator(
 
     /** Дерево из привязки задачи (D-132). Читать под синхронизацией контроллера: treeOf изменяет такт. */
     fun taskWorktree(task: TaskId): com.dpsmpx.dpai.git.Worktree? = treeOf[task]?.let { worktrees.worktrees[it] }?.takeIf { !it.removed }
+
+    private fun bindChatArtifacts(task: TaskId, session: SessionId, profile: ContextProfile): Boolean {
+        val store = documents ?: return false
+        val revision = config.chatArtifactRevision ?: return false
+        val tree = taskWorktree(task)?.takeIf { it.owner == session } ?: return false
+        val saved = ChatArtifactBinding.write(store, session, revision(task, tree, profile))
+        if (saved is Outcome.Failure) problems += saved.errors
+        return saved.isSuccess
+    }
+
+    /** Сверяется с текущим деревом и профилем в оболочке перед чтением файла. */
+    fun chatArtifactRevision(task: TaskId, session: SessionId): Outcome<String?> {
+        val record = sessions.sessions[session]
+        val store = documents
+        if (record?.task != task || record.review != null || store == null) return Outcome.success(null)
+        return ChatArtifactBinding.read(store, session)
+    }
 
     /** Зафиксировать разрешённое чтение под замком, вызвать после освобождения (D-133). */
     fun workspaceGitProbe(path: String, timeout: kotlin.time.Duration? = null): Outcome<() -> Outcome<com.dpsmpx.dpai.git.GitStatus>> {

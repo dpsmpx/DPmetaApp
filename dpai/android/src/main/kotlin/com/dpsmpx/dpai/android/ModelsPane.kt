@@ -758,7 +758,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
             // Ответы только дописываются в конец: ключ — номер (AI:A-25).
             items(c.entries.size, key = { it }) { i ->
                 val entry = c.entries[i]
-                val artifacts = c.project?.let { project -> entry.contextScope?.let { ChatArtifactFiles(project, c.id, it) } }
+                val artifacts = c.project?.let { project -> entry.contextScope?.let { ChatArtifactFiles.Api(project, c.id, it) } }
                 EntryView(entry, files = artifacts)
             }
             live?.let { r -> item {

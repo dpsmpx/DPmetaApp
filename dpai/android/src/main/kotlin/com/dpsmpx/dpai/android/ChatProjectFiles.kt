@@ -25,7 +25,7 @@ import com.dpsmpx.dpai.ui.WorkspacePaths
 /** Снимок выбранного места для явного вложения. Дерево открывается только на время чтения. */
 internal data class ChatProjectFiles(val project: ProjectEntry, val target: TargetEntry, val location: WorkspaceLocation, val profile: ContextProfile) {
     val root: String get() = location.path
-    val revision: String get() = Hashing.sha256(listOf(AutomationContext.revision(project, target), location.key, profile.revision).joinToString("\u0000")).hex
+    val revision: String get() = location.contextRevision(project, target, profile.revision)
     fun binding(owner: String): ContextBinding = ContextBinding(project.project, AutomationContext.revision(project, target), owner, profile.revision)
 
     fun <T> read(context: Context, use: (FileTree) -> Outcome<T>): Outcome<T> = open(context) { use(ContextTree(it, profile)) }
@@ -77,7 +77,7 @@ internal data class ChatProjectFiles(val project: ProjectEntry, val target: Targ
             return place(context, view.project, target, location)
         }
 
-        private fun place(context: Context, project: ProjectEntry, target: TargetEntry, location: WorkspaceLocation): Outcome<ChatProjectFiles> =
+        fun place(context: Context, project: ProjectEntry, target: TargetEntry, location: WorkspaceLocation): Outcome<ChatProjectFiles> =
             when (val result = ProjectContexts.store(context, project, target).load()) {
                 is Outcome.Failure -> result
                 is Outcome.Success -> Outcome.success(ChatProjectFiles(project, target, location, result.value.profile))

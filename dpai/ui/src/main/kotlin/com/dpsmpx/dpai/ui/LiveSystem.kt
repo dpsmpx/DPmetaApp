@@ -263,7 +263,11 @@ class LiveSystem(
         // регистрируются событиями, чтобы журнал знал их после перезапуска.
         val projectTarget = projectEntry
         val config = if (project != null) {
-            ProjectConfig(project.project, project.repository(), project.worktreeRoot, project.profile(), integrationBranch = project.integrationBranch, remote = remote, contextProfile = contextProfile, contextSources = contextSources)
+            ProjectConfig(project.project, project.repository(), project.worktreeRoot, project.profile(),
+                integrationBranch = project.integrationBranch, remote = remote, contextProfile = contextProfile, contextSources = contextSources,
+                chatArtifactRevision = projectTarget?.let { target -> { task, tree, profile ->
+                    WorkspaceLocation.task(project, task, tree).contextRevision(project, target, profile.revision)
+                } })
         } else {
             ProjectConfig(HOME_PROJECT, null, null, null)
         }

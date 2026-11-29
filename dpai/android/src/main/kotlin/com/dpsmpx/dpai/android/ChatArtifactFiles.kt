@@ -10,6 +10,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.CorrelationId
 import com.dpsmpx.dpai.core.ids.ProjectId
+import com.dpsmpx.dpai.core.ids.SessionId
+import com.dpsmpx.dpai.core.ids.TaskId
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.result.then
 import com.dpsmpx.dpai.files.FileNames
@@ -22,26 +24,41 @@ import java.io.InputStream
 import java.io.OutputStream
 
 /** Доступ к файлу начинается с привязки ответа, а не с пути, который написала модель. */
-internal data class ChatArtifactFiles(val project: ProjectId, val conversation: CorrelationId, val scope: String) {
-    fun matches(place: ChatProjectFiles): Boolean {
-        val binding = place.binding(EnvironmentApprovalBroker.chat(conversation.value))
-        return scope == binding.evidenceRevision(false) || scope == binding.evidenceRevision(true)
-    }
-
-    private fun <T> bound(context: Context, use: (ChatProjectFiles) -> Outcome<T>): Outcome<T> =
-        ChatProjectFiles.api(context, project).then { place ->
-            if (!matches(place)) {
-                return@then Outcome.failure(DiagCode.STATE_CONFLICT, "Проект или профиль контекста изменился. Попросите актуальную ссылку")
-            }
-            use(place)
+internal sealed class ChatArtifactFiles {
+    data class Api(val project: ProjectId, val conversation: CorrelationId, val scope: String) : ChatArtifactFiles() {
+        fun matches(place: ChatProjectFiles): Boolean {
+            val binding = place.binding(EnvironmentApprovalBroker.chat(conversation.value))
+            return scope == binding.evidenceRevision(false) || scope == binding.evidenceRevision(true)
         }
 
-    fun image(context: Context, path: String, maxSide: Int, cancelled: () -> Boolean): Outcome<ImageBitmap> = bound(context) { place ->
+        override fun resolve(context: Context): Outcome<ChatProjectFiles> =
+            ChatProjectFiles.api(context, project).then { place ->
+                if (matches(place)) Outcome.success(place)
+                else Outcome.failure(DiagCode.STATE_CONFLICT, "Проект или профиль контекста изменился. Попросите актуальную ссылку")
+            }
+    }
+
+    data class Cli(val model: DemoModel, val session: SessionId, val task: TaskId) : ChatArtifactFiles() {
+        override fun resolve(context: Context): Outcome<ChatProjectFiles> = model.cliArtifactFiles(context, session, task)
+    }
+
+    protected abstract fun resolve(context: Context): Outcome<ChatProjectFiles>
+
+    /** Дерево может быть удалено и создано заново, пока SFTP читает прежний путь. */
+    private fun <T> confirm(context: Context, place: ChatProjectFiles, value: T): Outcome<T> {
+        if (this !is Cli) return Outcome.success(value)
+        return resolve(context).then { current ->
+            if (current.revision == place.revision) Outcome.success(value)
+            else Outcome.failure(DiagCode.STATE_CONFLICT, "Рабочее дерево изменилось во время чтения")
+        }
+    }
+
+    fun image(context: Context, path: String, maxSide: Int, cancelled: () -> Boolean): Outcome<ImageBitmap> = resolve(context).then { place ->
         place.artifact(context, path) { tree, artifact ->
             val data = ByteArrayOutputStream()
             val copy = if (tree is SftpTree) tree.copy(path, MAX_IMAGE, cancelled) { buffer, count -> data.write(buffer, 0, count) }
             else copyLocal(context, place, artifact, MAX_IMAGE, data, cancelled)
-            copy.then {
+            copy.then { confirm(context, place, Unit) }.then {
                 val picture = decodeImage(data.toByteArray(), maxSide)
                 if (picture == null) Outcome.failure(DiagCode.VALUE_INVALID, "Изображение не открылось", path) else Outcome.success(picture)
             }
@@ -49,16 +66,16 @@ internal data class ChatArtifactFiles(val project: ProjectId, val conversation: 
     }
 
     /** Папка исходника только при уже открытом человеком диске. Иначе интерфейс предложит экспорт. */
-    fun localFolder(context: Context, path: String): Outcome<Uri?> = bound(context) { place ->
-        if (!place.target.inApp || !AppDisk.isOpen(context)) return@bound Outcome.success(null)
+    fun localFolder(context: Context, path: String): Outcome<Uri?> = resolve(context).then { place ->
+        if (!place.target.inApp || !AppDisk.isOpen(context)) return@then Outcome.success(null)
         place.artifact(context, path) { _, _ ->
             val relative = localPath(place, path)
                 ?: return@artifact Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "Папка вне домашнего дерева Linux", path)
-            Outcome.success(AppDiskProvider.documentUri(context, FileNames.parent(relative)))
+            confirm(context, place, AppDiskProvider.documentUri(context, FileNames.parent(relative)))
         }
     }
 
-    fun save(context: Context, path: String, folder: Uri, cancelled: () -> Boolean): Outcome<Uri> = bound(context) { place ->
+    fun save(context: Context, path: String, folder: Uri, cancelled: () -> Boolean): Outcome<Uri> = resolve(context).then { place ->
         place.artifact(context, path) { tree, artifact ->
             if (artifact.size !in 0..PcArtifacts.MAX_BYTES) return@artifact tooLarge(path, PcArtifacts.MAX_BYTES)
             val remote = if (tree is SftpTree) {
@@ -68,8 +85,9 @@ internal data class ChatArtifactFiles(val project: ProjectId, val conversation: 
                 }
             } else null
             writeFolder(context, folder, FileNames.name(path)) { out ->
-                if (remote != null) remote.inputStream().use { copy(it, out, artifact, PcArtifacts.MAX_BYTES, cancelled) }
+                val copied = if (remote != null) remote.inputStream().use { copy(it, out, artifact, PcArtifacts.MAX_BYTES, cancelled) }
                 else copyLocal(context, place, artifact, PcArtifacts.MAX_BYTES, out, cancelled)
+                copied.then { confirm(context, place, it) }
             }
         }
     }
