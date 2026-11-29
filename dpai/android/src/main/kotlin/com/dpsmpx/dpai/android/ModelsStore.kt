@@ -14,6 +14,7 @@ import com.dpsmpx.dpai.core.ids.AccountId
 import com.dpsmpx.dpai.core.ids.CorrelationId
 import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.ids.ProjectId
 import com.dpsmpx.dpai.core.hashing.Hashing
 import com.dpsmpx.dpai.core.serialization.CanonicalJson
 import com.dpsmpx.dpai.ui.ProjectEntry
@@ -72,6 +73,30 @@ object ModelsStore {
     /** Ответ, который идёт сейчас: текст до сих пор и отмена. */
     data class Running(val text: String, val cancel: Cancel, val model: String, val actions: List<String> = emptyList(), val handover: String? = null)
 
+    internal data class Submission(
+        val question: String,
+        val text: String,
+        val attachments: List<ChatFileAttachments.Entry>,
+        val profile: ApiProfile,
+        val project: ProjectId?,
+        val model: String?,
+        val effort: String?,
+        val handoverRevision: String?,
+    )
+
+    /** Один запрос после конкретного ответа. Ждёт в памяти процесса вместе со снимками вложений. */
+    internal data class Scheduled(
+        val submission: Submission,
+        val after: Cancel,
+        val workspace: ChatProjectFiles?,
+        val policyRevision: String,
+        val fullAccess: Boolean,
+        val problem: String? = null,
+    ) {
+        fun follows(turn: Cancel, status: EntryStatus?): Boolean =
+            after === turn && !turn.cancelled && (status == EntryStatus.OK || status == EntryStatus.LENGTH)
+    }
+
     private data class ChatAttempt(val profile: ApiProfile, val options: ApiChatOptions, val provider: AIProvider)
 
     private lateinit var app: Context
@@ -83,6 +108,7 @@ object ModelsStore {
     private val chatFlow = MutableStateFlow<List<Conversation>>(emptyList())
     private val routineFlow = MutableStateFlow<List<Routine>>(emptyList())
     private val runningFlow = MutableStateFlow<Map<CorrelationId, Running>>(emptyMap())
+    private val scheduledFlow = MutableStateFlow<Map<CorrelationId, Scheduled>>(emptyMap())
     private val problemFlow = MutableStateFlow<String?>(null)
     private val readyFlow = MutableStateFlow(false)
 
@@ -90,6 +116,7 @@ object ModelsStore {
     val chats: StateFlow<List<Conversation>> = chatFlow
     val routines: StateFlow<List<Routine>> = routineFlow
     val running: StateFlow<Map<CorrelationId, Running>> = runningFlow
+    internal val scheduled: StateFlow<Map<CorrelationId, Scheduled>> = scheduledFlow
     /** Документ не прочитан (D-87: не молча): что и почему; новая запись заменит его. */
     val problem: StateFlow<String?> = problemFlow
     val ready: StateFlow<Boolean> = readyFlow
@@ -190,7 +217,12 @@ object ModelsStore {
     fun saveProfile(p: ApiProfile, key: Secret?): String? {
         val d = docs ?: return "хранилище не готово"
         if (p.capabilities?.let { it.binding != com.dpsmpx.dpai.accounts.ModelCapabilities.binding(p) } == true) return "сведения о возможностях относятся к другой модели или адресу"
-        if (key != null && !key.isEmpty && !ApiKeys.put(app, p.id, key)) return "ключ не сохранён: Keystore отказал"
+        if (key != null && !key.isEmpty) {
+            if (!ApiKeys.put(app, p.id, key)) return "ключ не сохранён: Keystore отказал"
+            scheduledFlow.update { items -> items.mapValues { (_, item) ->
+                if (item.submission.profile.id == p.id) item.copy(problem = "ключ API изменился: проверьте черновик и отправьте снова") else item
+            } }
+        }
         val retained = com.dpsmpx.dpai.accounts.ApiProfiles.retainCapabilities(profileFlow.value.firstOrNull { it.id == p.id }, p)
         val next = profileFlow.value.filter { it.id != p.id } + retained
         return when (val w = d.write(PROFILES, ApiProfileBook.toJson(next))) {
@@ -207,7 +239,10 @@ object ModelsStore {
         if (d.write(PROFILES, ApiProfileBook.toJson(next)) is Outcome.Success) profileFlow.value = next
         ApiKeys.remove(app, id)
         ApiKeys.removeNamed(app, adminName(id))
-        chatFlow.value.filter { it.profile == id }.forEach { c -> revokeChatFullAccess(c.id) }
+        chatFlow.value.filter { it.profile == id }.forEach { c ->
+            revokeChatFullAccess(c.id)
+            scheduledFlow.update { it - c.id }
+        }
         writeChats(chatFlow.value.filter { it.profile != id })
     }
 
@@ -389,13 +424,12 @@ object ModelsStore {
     @Synchronized
     fun deleteChat(id: CorrelationId) {
         revokeChatFullAccess(id)
+        scheduledFlow.update { it - id }
         writeChats(chatFlow.value.filter { it.id != id })
     }
 
     @Synchronized
-    private fun upsert(c: Conversation) {
-        writeChats(chatFlow.value.filter { it.id != c.id } + c)
-    }
+    private fun upsert(c: Conversation): Boolean = writeChats(chatFlow.value.filter { it.id != c.id } + c)
 
     @Synchronized
     private fun writeChats(next: List<Conversation>): Boolean {
@@ -436,17 +470,72 @@ object ModelsStore {
      * уходит (`Conversation.context`). Итог — текст отказа до отправки или `null`.
      */
     @Synchronized
-    fun send(conversationId: CorrelationId, text: String, expectedProfile: ApiProfile, expectedProject: com.dpsmpx.dpai.core.ids.ProjectId?,
-             selectedModel: String?, effort: String?, handoverRevision: String?): String? {
+    internal fun send(conversationId: CorrelationId, message: Submission, after: Cancel? = null, workspace: ChatProjectFiles? = null): String? {
+        if (conversationId in scheduledFlow.value) return "в разговоре уже есть отложенное сообщение"
         val conv = chatFlow.value.firstOrNull { it.id == conversationId } ?: return "разговор не найден"
-        if (conv.project != expectedProject) return "проект изменился: проверьте вложения и отправьте снова"
+        if (conv.project != message.project) return "проект изменился: проверьте вложения и отправьте снова"
         val profile = profileFlow.value.firstOrNull { it.id == conv.profile } ?: return "профиль разговора удалён"
-        if (profile != expectedProfile) return "профиль изменился: проверьте модель и отправьте снова"
-        if (conversationId in runningFlow.value) return "ответ ещё идёт"
-        val options = when (val result = ApiChatOptions.select(profile, selectedModel, effort)) {
+        if (profile != message.profile) return "профиль изменился: проверьте модель и отправьте снова"
+        val options = when (val result = ApiChatOptions.select(profile, message.model, message.effort)) {
             is Outcome.Failure -> return result.errors.first().message
             is Outcome.Success -> result.value
         }
+        val active = runningFlow.value[conversationId]
+        if (after == null) {
+            if (active != null) return "ответ ещё идёт"
+            return start(conv, message, options)
+        }
+        if (active?.cancel !== after || after.cancelled) return "текущий ход завершился или остановлен: отправьте сообщение снова"
+        if (workspace?.project?.project != conv.project) return "рабочее дерево проекта недоступно"
+        val gate = AiAdmission.global
+        gate.failure()?.let { return "режим ИИ недоступен: $it" }
+        val policy = gate.snapshot()
+        if (policy.policy?.allowed?.contains(AiModelRef.api(profile, options.model)) == false) return "выбранная модель не разрешена текущим режимом ИИ"
+        val pending = Scheduled(message, after, workspace, policy.revision, chatFullAccess(conversationId))
+        scheduledFlow.update { it + (conversationId to pending) }
+        return null
+    }
+
+    @Synchronized
+    internal fun returnToDraft(conversationId: CorrelationId, expected: Scheduled): Submission? {
+        val pending = scheduledFlow.value[conversationId] ?: return null
+        if (pending.submission !== expected.submission) return null
+        scheduledFlow.update { it - conversationId }
+        return pending.submission
+    }
+
+    private fun advanceScheduled(conversationId: CorrelationId, turn: Cancel, status: EntryStatus?) {
+        val pending = scheduledFlow.value[conversationId] ?: return
+        if (pending.after !== turn || pending.problem != null) return
+        val message = pending.submission
+        val conv = chatFlow.value.firstOrNull { it.id == conversationId } ?: return
+        val problem = when {
+            !pending.follows(turn, status) -> "предыдущий ответ прерван, отклонён или не сохранён"
+            AiAdmission.global.snapshot().revision != pending.policyRevision -> "режим ИИ изменился"
+            conv.project != message.project -> "привязка проекта изменилась"
+            conv.project != null && Controller.get(app.filesDir).project()?.project != conv.project -> "откройте проект этого разговора"
+            message.profile.id != conv.profile || message.profile !in profileFlow.value -> "API-профиль изменился"
+            chatFullAccess(conversationId) != pending.fullAccess -> "полномочия чата изменились"
+            else -> {
+                val current = conv.project?.let { ChatProjectFiles.api(app, it) }
+                when {
+                    current is Outcome.Failure -> current.errors.first().message
+                    current?.valueOrNull() != pending.workspace -> "рабочее дерево или профиль контекста изменились"
+                    else -> when (val options = ApiChatOptions.select(message.profile, message.model, message.effort)) {
+                        is Outcome.Failure -> options.errors.first().message
+                        is Outcome.Success -> start(conv, message, options.value, pending)
+                    }
+                }
+            }
+        }
+        scheduledFlow.update { if (problem == null) it - conversationId else it + (conversationId to pending.copy(problem = problem)) }
+    }
+
+    private fun start(conv: Conversation, message: Submission, options: ApiChatOptions, pending: Scheduled? = null): String? {
+        val conversationId = conv.id
+        val profile = message.profile
+        val text = message.text
+        val handoverRevision = message.handoverRevision
         val modelRef = AiModelRef.api(profile, options.model)
         val admission = AiAdmission.global.check(modelRef)
         if (admission is Outcome.Failure) return admission.errors.first().message
@@ -459,7 +548,7 @@ object ModelsStore {
         }
         val initial = ChatAttempt(profile, options, provider(profile))
         val withUser = conv.plus(ChatEntry(ChatRole.USER, text)).let { if (it.title.isBlank()) it.copy(title = Conversation.title(text)) else it }
-        upsert(withUser)
+        if (!upsert(withUser)) return "сообщение не сохранено"
         val cancel = Cancel()
         runningFlow.update { it + (conversationId to Running("", cancel, model = options.model)) }
         scope.launch {
@@ -477,10 +566,10 @@ object ModelsStore {
                 val choice = attempt.options
                 fun authorize(): Outcome<Unit> = when {
                     cancel.cancelled -> Outcome.failure(DiagCode.CANCELLED_BY_USER, "ответ прерван")
-                    expectedRevision != null && AiAdmission.global.snapshot().policy?.revision != expectedRevision ->
+                    expectedRevision != null && AiAdmission.global.snapshot().revision != expectedRevision ->
                         Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "список разрешённых моделей изменён")
                     expectedRevision != null && attempt.profile !in profileFlow.value ->
-                        Outcome.failure(DiagCode.STATE_CONFLICT, "запасной профиль изменился")
+                        Outcome.failure(DiagCode.STATE_CONFLICT, "профиль запроса изменился")
                     else -> Outcome.success(Unit)
                 }
                 val ready = authorize()
@@ -494,8 +583,11 @@ object ModelsStore {
                         val tools = selectedProvider as? com.dpsmpx.dpai.providers.ToolChat
                         if (tools == null) Outcome.failure(DiagCode.UNSUPPORTED, "провайдер не поддерживает проектные инструменты")
                         else opened.value.use { session ->
+                            if (pending?.workspace?.let(session::matches) == false) {
+                                return@use Outcome.failure(DiagCode.STATE_CONFLICT, "проект или профиль контекста изменились")
+                            }
                             val prepared = when (val r = session.prepare(withUser, text, cancel)) { is Outcome.Failure -> return@use r; is Outcome.Success -> r.value }
-                            synchronized(this@ModelsStore) {
+                            synchronized<Unit>(this@ModelsStore) {
                                 val latest = chatFlow.value.firstOrNull { it.id == conversationId }
                                 if (latest?.entries?.lastOrNull()?.role == ChatRole.USER) upsert(latest.copy(entries = latest.entries.dropLast(1) + latest.entries.last().copy(contextScope = session.contextScope, contextCommit = session.evidenceCommit)))
                             }
@@ -519,7 +611,7 @@ object ModelsStore {
                     }
                 }
             }.getOrElse { e -> Outcome.failure(DiagCode.INTERNAL_ERROR, "сбой: ${e.javaClass.simpleName}", attempt.profile.kind.key) }
-            val first = runAttempt(initial)
+            val first = runAttempt(initial, pending?.policyRevision)
             val next = if (handoverRevision != null && first is Outcome.Failure &&
                 ApiChatFallback.canRetry(first, sb.isNotEmpty(), toolsStarted)) {
                 nextChatAttempt(withUser, modelRef, handoverRevision, cancel)
@@ -547,15 +639,17 @@ object ModelsStore {
                 val actions = runningFlow.value[conversationId]?.actions.orEmpty()
                 val noted = if (handover == null) entry else entry.copy(note = listOfNotNull(handover, entry.note).joinToString(" · "))
                 val recorded = if (actions.isEmpty()) noted else noted.copy(text = noted.text + "\n\n" + app.getString(R.string.api_work_actions, actions.joinToString("\n")))
-                if (latest != null) upsert(latest.plus(recorded))
+                val saved = latest != null && upsert(latest.plus(recorded))
+                runningFlow.update { it - conversationId }
+                advanceScheduled(conversationId, cancel, entry.status.takeIf { saved })
             }
-            runningFlow.update { it - conversationId }
         }
         return null
     }
 
-    fun stop(conversationId: CorrelationId) {
-        runningFlow.value[conversationId]?.cancel?.cancel()
+    @Synchronized
+    fun stop(conversationId: CorrelationId, expected: Cancel) {
+        if (runningFlow.value[conversationId]?.cancel === expected) expected.cancel()
     }
 
     private fun reply(model: String, r: ChatReply): ChatEntry {

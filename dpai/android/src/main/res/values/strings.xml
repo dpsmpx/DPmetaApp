@@ -351,4 +351,6 @@
     <string name="chat_attachment_up">Вверх</string>
     <string name="chat_attachment_empty">Доступных файлов в этой папке нет.</string>
     <string name="chat_attachment_add_count">Приложить (%1$d)</string>
+    <string name="chat_scheduled">Отправится после текущего ответа</string>
+    <string name="chat_return_to_draft">Вернуть в черновик</string>
 </resources>

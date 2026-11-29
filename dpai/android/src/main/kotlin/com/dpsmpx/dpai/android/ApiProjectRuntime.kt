@@ -147,6 +147,9 @@ internal object ApiProjectRuntime {
         private var incompleteEvidence = false
         val evidenceScope: String get() = if (incompleteEvidence) Hashing.sha256(contextScope + ":untracked-evidence").hex else contextScope
         val evidenceSources: Map<String, String?> get() = observed.toMap()
+        internal fun matches(workspace: ChatProjectFiles): Boolean =
+            workspace.project == project && workspace.location == location && workspace.target == targetSnapshot && workspace.profile == contextProfile
+
         private fun current(): Outcome<Unit> {
             if (!sameTarget()) return targetChanged()
             return when (val r = contextStore.load()) {

@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +54,7 @@ import com.dpsmpx.dpai.accounts.ApiProfiles
 import com.dpsmpx.dpai.accounts.ProviderKind
 import com.dpsmpx.dpai.core.diagnostics.Secret
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.result.map
 import com.dpsmpx.dpai.core.text.Words
 import com.dpsmpx.dpai.providers.AdminReports
 import com.dpsmpx.dpai.providers.ChatEntry
@@ -568,7 +570,9 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
     val draftKey = Drafts.chat("api:${c.id.value}")
     var input by rememberSaveable(c.id.value) { mutableStateOf(Drafts.get(draftKey).orEmpty()) }
     androidx.compose.runtime.SideEffect { Drafts.set(draftKey, input) }
-    var note by remember { mutableStateOf<String?>(null) }
+    val scheduled by ModelsStore.scheduled.collectAsState()
+    val pending = scheduled[c.id]
+    var note by remember(c.id) { mutableStateOf<String?>(null) }
     var pickingTarget by remember(c.id.value) { mutableStateOf(false) }
     var choosingExecutor by remember(c.id.value) { mutableStateOf(false) }
     var addingProfile by remember(c.id.value) { mutableStateOf(false) }
@@ -758,28 +762,74 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                 EntryView(ChatEntry(ChatRole.ASSISTANT, r.text.ifEmpty { "…" }, r.model), streaming = true)
             } }
         }
+        pending?.let { item ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(item.problem ?: stringResource(R.string.chat_scheduled),
+                    Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
+                    color = if (item.problem == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+                TextButton(onClick = {
+                    val restored = ModelsStore.returnToDraft(c.id, item)
+                    if (restored != null) {
+                        input = restored.question
+                        Drafts.set(draftKey, input)
+                        attachments.restore(restored.attachments)
+                        if (p == restored.profile) {
+                            selectedModel = restored.model
+                            effort = restored.effort
+                            handoverRevision = restored.handoverRevision
+                        }
+                        note = null
+                    }
+                }) { Text(stringResource(R.string.chat_return_to_draft)) }
+            }
+        }
         (attachments.error ?: note)?.let { DiagnosticText(it, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        val canCompose = pending == null && !sending
         com.dpsmpx.dpai.chatui.ChatComposer(
-            value = input, onValueChange = { if (!sending) input = it }, canEdit = !sending,
-            canSend = live == null && p != null && !attachments.reading && !sending,
-            hasAttachments = attachments.files.isNotEmpty(), onStop = if (live != null) ({ ModelsStore.stop(c.id) }) else null,
-            onAttach = if (live == null && !attachments.reading && !sending) attachments.pick else null,
-            attachments = { ChatAttachmentChips(attachments, enabled = !sending) },
+            value = pending?.submission?.question ?: input, onValueChange = { if (canCompose) input = it }, canEdit = canCompose,
+            canSend = canCompose && p != null && !attachments.reading,
+            queued = live != null, hasAttachments = attachments.files.isNotEmpty(),
+            onStop = live?.let { { ModelsStore.stop(c.id, it.cancel) } },
+            onAttach = if (canCompose && !attachments.reading) attachments.pick else null,
+            attachments = { ChatAttachmentChips(attachments, enabled = canCompose, files = pending?.submission?.attachments ?: attachments.files) },
             onSend = {
-                if (sending || attachments.reading) return@ChatComposer
+                if (!canCompose || sending || attachments.reading) return@ChatComposer
                 val profile = p ?: return@ChatComposer
+                val project = c.project
                 val draft = input
                 val chosen = Triple(selectedModel, effort, handoverRevision)
+                val files = attachments.files
+                val after = live?.cancel
                 sending = true
                 attachments.error = null
                 scope.launch {
                     try {
-                        note = when (val message = withContext(Dispatchers.IO) { attachments.message(draft) }) {
-                            is Outcome.Failure -> message.diagnostics.first().message
-                            is Outcome.Success -> ModelsStore.send(c.id, message.value, profile, c.project, chosen.first, chosen.second, chosen.third)
+                        val prepared = withContext(Dispatchers.IO) {
+                            val place = if (after != null && project != null) ChatProjectFiles.api(context.applicationContext, project) else Outcome.success(null)
+                            when (place) {
+                                is Outcome.Failure -> place
+                                is Outcome.Success -> {
+                                    val workspace = place.value
+                                    val message = if (workspace == null) attachments.message(draft)
+                                    else attachments.message(draft) { Outcome.success(workspace) }
+                                    message.map { it to workspace }
+                                }
+                            }
+                        }
+                        note = when (prepared) {
+                            is Outcome.Failure -> prepared.diagnostics.first().message
+                            is Outcome.Success -> {
+                                val (text, place) = prepared.value
+                                val message = ModelsStore.Submission(draft, text, files, profile, project, chosen.first, chosen.second, chosen.third)
+                                ModelsStore.send(c.id, message, after, place)
+                            }
                         }
                         fullAccess = ModelsStore.chatFullAccess(c.id)
-                        if (note == null) { input = ""; attachments.clear() }
+                        if (note == null) {
+                            input = ""
+                            Drafts.set(draftKey, "")
+                            attachments.clear()
+                        }
                     } finally { sending = false }
                 }
             },

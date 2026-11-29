@@ -57,11 +57,11 @@ internal class ChatFileAttachments(private val limit: Int) {
     var pick: () -> Unit = {}
     var resolve: (() -> Outcome<ChatProjectFiles>)? = null
 
-    fun message(text: String): Outcome<String> {
+    fun message(text: String, resolveProject: (() -> Outcome<ChatProjectFiles>)? = resolve): Outcome<String> {
         val parts = files
         val project = parts.firstNotNullOfOrNull(Entry::project)
         if (project != null) {
-            val current = when (val result = resolve?.invoke()) {
+            val current = when (val result = resolveProject?.invoke()) {
                 is Outcome.Failure -> return result
                 is Outcome.Success -> result.value
                 null -> null
@@ -87,6 +87,7 @@ internal class ChatFileAttachments(private val limit: Int) {
     }
 
     fun remove(entry: Entry) { files = files - entry; error = null }
+    fun restore(entries: List<Entry>) { files = entries; error = null }
     fun clear() { files = emptyList(); error = null }
 }
 
@@ -136,12 +137,12 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-internal fun ChatAttachmentChips(state: ChatFileAttachments, enabled: Boolean = true) {
+internal fun ChatAttachmentChips(state: ChatFileAttachments, enabled: Boolean = true, files: List<ChatFileAttachments.Entry> = state.files) {
     if (state.reading) Text(stringResource(R.string.chat_attachment_loading), style = MaterialTheme.typography.labelSmall)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        state.files.forEach { file ->
+        files.forEach { file ->
             FilterChip(selected = true, enabled = enabled, onClick = { state.remove(file) },
-                label = { Text("${file.name} ✕", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                label = { Text(file.name + if (enabled) " ✕" else "", maxLines = 1, overflow = TextOverflow.Ellipsis) })
         }
     }
 }
