@@ -1,0 +1,61 @@
+package com.dpsmpx.dpai.android
+
+import android.content.Context
+import com.dpsmpx.dpai.contexts.ContextProfile
+import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.ids.ProjectId
+import com.dpsmpx.dpai.core.ids.SessionId
+import com.dpsmpx.dpai.core.ids.TaskId
+import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.files.FileTree
+import com.dpsmpx.dpai.files.SubTree
+import com.dpsmpx.dpai.ui.ContextTree
+import com.dpsmpx.dpai.ui.ProjectEntry
+import com.dpsmpx.dpai.ui.TargetEntry
+import com.dpsmpx.dpai.ui.WorkspaceLocation
+import com.dpsmpx.dpai.ui.WorkspacePaths
+
+/** Снимок выбранного места для явного вложения. Дерево открывается только на время чтения. */
+internal data class ChatProjectFiles(val project: ProjectEntry, val target: TargetEntry, val location: WorkspaceLocation, val profile: ContextProfile) {
+    val root: String get() = location.path
+    fun <T> read(context: Context, use: (FileTree) -> Outcome<T>): Outcome<T> {
+        val tree: FileTree = if (target.inApp) {
+            val relative = WorkspacePaths.homeRelative(target, root)
+                ?: return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "папка вне домашнего дерева Linux")
+            SubTree(GuestPaths.homeTree(context), relative)
+        } else when (val result = Controller.get(context.filesDir).pcFiles(target, root, writable = false)) {
+            is Outcome.Failure -> return result
+            is Outcome.Success -> result.value
+        }
+        return try { use(ContextTree(tree, profile)) } finally { (tree as? AutoCloseable)?.close() }
+    }
+
+    companion object {
+        fun api(context: Context, id: ProjectId): Outcome<ChatProjectFiles> {
+            val controller = Controller.get(context.filesDir)
+            val project = controller.projects().projects.firstOrNull { it.project == id }
+                ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "проект разговора удалён")
+            val target = controller.targets().firstOrNull { it.id == project.target }
+                ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "место проекта удалено")
+            val location = WorkspaceLocation(project.project, project.repository, project.target, null, null, project.root, project.integrationBranch)
+            return place(context, project, target, location)
+        }
+
+        fun session(context: Context, model: DemoModel, session: SessionId, task: TaskId): Outcome<ChatProjectFiles> {
+            val view = model.workspace()
+            val target = view?.target
+            val row = view?.tasks?.firstOrNull { it.id == task && it.session == session }
+            val location = row?.location
+            if (view?.ready != true || target == null || location == null) {
+                return Outcome.failure(DiagCode.STATE_CONFLICT, "рабочее дерево этой сессии пока недоступно")
+            }
+            return place(context, view.project, target, location)
+        }
+
+        private fun place(context: Context, project: ProjectEntry, target: TargetEntry, location: WorkspaceLocation): Outcome<ChatProjectFiles> =
+            when (val result = ProjectContexts.store(context, project, target).load()) {
+                is Outcome.Failure -> result
+                is Outcome.Success -> Outcome.success(ChatProjectFiles(project, target, location, result.value.profile))
+            }
+    }
+}

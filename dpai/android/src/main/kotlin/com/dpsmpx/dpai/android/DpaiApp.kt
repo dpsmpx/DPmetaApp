@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import com.dpsmpx.dpai.core.diagnostics.Redactor
 import com.dpsmpx.dpai.core.ids.SessionId
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.result.then
 import com.dpsmpx.dpai.core.text.Words
 import com.dpsmpx.dpai.ui.AI_SETTINGS_TITLE
 import com.dpsmpx.dpai.ui.AiTab
@@ -901,7 +902,9 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
     // Черновик — по сессии и вне окна: смена вкладки или сессии его не теряет (AI:A-13).
     var text by remember(screen.session) { mutableStateOf(Drafts.get(Drafts.chat(screen.session.value)).orEmpty()) }
     androidx.compose.runtime.SideEffect { Drafts.set(Drafts.chat(screen.session.value), text) }
-    val attachments = rememberChatAttachments(screen.session.value)
+    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val attachments = rememberChatAttachments(screen.session.value, com.dpsmpx.dpai.notifications.UserRequest.MAX_TEXT,
+        screen.task?.let { task -> { ChatProjectFiles.session(app, model, screen.session, task) } })
     var modelName by remember(screen.session) { mutableStateOf("") }
     var effort by remember(screen.session) { mutableStateOf("") }
     var params by remember(screen.session) { mutableStateOf(false) }
@@ -910,16 +913,29 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
     val canSend = com.dpsmpx.dpai.ui.SessionAction.SEND in screen.actions
     val running = com.dpsmpx.dpai.ui.SessionAction.STOP in screen.actions
     val fresh = com.dpsmpx.dpai.ui.SessionAction.FRESH in screen.actions
-    fun send(c: (String) -> com.dpsmpx.dpai.orchestrator.commands.Command, after: () -> Unit = {}) {
+    fun send(c: (String) -> Outcome<com.dpsmpx.dpai.orchestrator.commands.Command>, after: () -> Unit = {}) {
+        if (busy) return
         busy = true
+        attachments.error = null
         val key = keys.next(com.dpsmpx.dpai.core.ids.IdKinds.OPERATION).value
         scope.launch {
-            status = when (val r = withContext(Dispatchers.IO) { model.command(c(key)) }) {
-                is Outcome.Success -> null.also { after() }
-                is Outcome.Failure -> "Не принято: ${r.diagnostics.first().message}"
-            }
-            busy = false
+            try {
+                status = when (val r = withContext(Dispatchers.IO) { c(key).then { model.command(it) } }) {
+                    is Outcome.Success -> null.also { after() }
+                    is Outcome.Failure -> "Не принято: ${r.diagnostics.first().message}"
+                }
+            } finally { busy = false }
         }
+    }
+    fun submit(fresh: Boolean) {
+        val draft = text
+        val name = modelName.ifEmpty { null }
+        val depth = effort.ifEmpty { null }
+        send({ key -> when (val message = attachments.message(draft)) {
+            is Outcome.Failure -> message
+            is Outcome.Success -> Outcome.success(com.dpsmpx.dpai.orchestrator.commands.Command.SendToSession(
+                screen.session, message.value.takeIf { it.isNotBlank() }, name, depth, fresh = fresh, key = key))
+        } }) { text = ""; attachments.clear() }
     }
     // «■» — с подтверждением и с тем, как продолжить (аудит удобства, A-13): одно касание ставило задачу на паузу.
     var confirmStop by remember(screen.session) { mutableStateOf(false) }
@@ -949,39 +965,27 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
             confirmButton = {
                 TextButton(onClick = {
                     confirmStop = false
-                    send({ k -> com.dpsmpx.dpai.orchestrator.commands.Command.StopSession(screen.session, k) })
+                    send({ k -> Outcome.success(com.dpsmpx.dpai.orchestrator.commands.Command.StopSession(screen.session, k)) })
                 }) { Text("Остановить", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { confirmStop = false }) { Text("Отмена") } },
         )
     }
     Column {
-        (status ?: attachments.error)?.let { DiagnosticText(it, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
+        (attachments.error ?: status)?.let { DiagnosticText(it, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
         com.dpsmpx.dpai.chatui.ChatComposer(
             value = text, onValueChange = { text = it }, canEdit = canSend && !busy, canSend = canSend && !busy && !attachments.reading,
             queued = running, maxHeight = maxHeight, hasAttachments = attachments.files.isNotEmpty(),
             onAttach = attachments.pick.takeIf { canSend && !busy && !attachments.reading },
-            attachments = {
-                if (attachments.reading) Text(androidx.compose.ui.res.stringResource(R.string.chat_attachment_loading), style = MaterialTheme.typography.labelSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (f in attachments.files) androidx.compose.material3.FilterChip(selected = true,
-                        onClick = { attachments.files = attachments.files - f }, label = { Text("${f.first} ✕") })
-                }
-            },
+            attachments = { ChatAttachmentChips(attachments, enabled = !busy) },
             placeholder = if (canSend) null else screen.noSend,
             onStop = if (running && !busy) ({ confirmStop = true }) else null,
-            onSend = {
-                val t = attachments.message(text)
-                send({ k -> com.dpsmpx.dpai.orchestrator.commands.Command.SendToSession(screen.session, t, modelName.ifEmpty { null }, effort.ifEmpty { null }, key = k) }) { text = ""; attachments.clear() }
-            },
+            onSend = { submit(false) },
             actions = {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     val tunable = com.dpsmpx.dpai.ui.ExecutorOptions.models(screen.executor).isNotEmpty() || com.dpsmpx.dpai.ui.ExecutorOptions.efforts(screen.executor).isNotEmpty()
                     if (tunable) TextButton(onClick = { params = true }) { Text("Модель и усилие") }
-                    if (fresh) TextButton(enabled = !busy && !attachments.reading, onClick = {
-                        val t = attachments.message(text).takeIf { it.isNotBlank() }
-                        send({ k -> com.dpsmpx.dpai.orchestrator.commands.Command.SendToSession(screen.session, t, modelName.ifEmpty { null }, effort.ifEmpty { null }, fresh = true, key = k) }) { text = ""; attachments.clear() }
-                    }) { Text("Свежая сессия") }
+                    if (fresh) TextButton(enabled = !busy && !attachments.reading, onClick = { submit(true) }) { Text("Свежая сессия") }
                 }
             },
         )

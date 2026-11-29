@@ -53,7 +53,6 @@ import com.dpsmpx.dpai.accounts.ApiProfiles
 import com.dpsmpx.dpai.accounts.ProviderKind
 import com.dpsmpx.dpai.core.diagnostics.Secret
 import com.dpsmpx.dpai.core.result.Outcome
-import com.dpsmpx.dpai.core.result.map
 import com.dpsmpx.dpai.core.text.Words
 import com.dpsmpx.dpai.providers.AdminReports
 import com.dpsmpx.dpai.providers.ChatEntry
@@ -661,8 +660,9 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
         confirmButton = { TextButton(enabled = !transferring, onClick = { choosingExecutor = false }) { Text("Закрыть") } },
     )
     // Файлы к вопросу (D-99): только выбором человека; текст уходит провайдеру вместе с вопросом.
-    val attachments = rememberChatAttachments(c.id.value)
-    val files = attachments.files
+    val attachments = rememberChatAttachments(c.id.value, com.dpsmpx.dpai.providers.ChatBook.MAX_TEXT,
+        c.project?.let { id -> { ChatProjectFiles.api(context.applicationContext, id) } })
+    var sending by remember(c.id.value) { mutableStateOf(false) }
     val list = rememberLazyListState()
     val count = c.entries.size + if (live != null) 1 else 0
 
@@ -758,23 +758,30 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                 EntryView(ChatEntry(ChatRole.ASSISTANT, r.text.ifEmpty { "…" }, r.model), streaming = true)
             } }
         }
-        (note ?: attachments.error)?.let { DiagnosticText(it, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        (attachments.error ?: note)?.let { DiagnosticText(it, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         com.dpsmpx.dpai.chatui.ChatComposer(
-            value = input, onValueChange = { input = it }, canSend = live == null && p != null && !attachments.reading,
-            hasAttachments = files.isNotEmpty(), onStop = if (live != null) ({ ModelsStore.stop(c.id) }) else null,
-            onAttach = if (live == null && !attachments.reading) attachments.pick else null,
-            attachments = {
-                if (attachments.reading) Text(androidx.compose.ui.res.stringResource(R.string.chat_attachment_loading), style = MaterialTheme.typography.labelSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (f in files) FilterChip(selected = true, onClick = { attachments.files = files - f },
-                        label = { Text("${f.first} ✕", maxLines = 1, overflow = TextOverflow.Ellipsis) })
-                }
-            },
+            value = input, onValueChange = { if (!sending) input = it }, canEdit = !sending,
+            canSend = live == null && p != null && !attachments.reading && !sending,
+            hasAttachments = attachments.files.isNotEmpty(), onStop = if (live != null) ({ ModelsStore.stop(c.id) }) else null,
+            onAttach = if (live == null && !attachments.reading && !sending) attachments.pick else null,
+            attachments = { ChatAttachmentChips(attachments, enabled = !sending) },
             onSend = {
+                if (sending || attachments.reading) return@ChatComposer
                 val profile = p ?: return@ChatComposer
-                note = ModelsStore.send(c.id, com.dpsmpx.dpai.files.ChatAttachments.message(input, files), profile, selectedModel, effort, handoverRevision)
-                fullAccess = ModelsStore.chatFullAccess(c.id)
-                if (note == null) { input = ""; attachments.clear() }
+                val draft = input
+                val chosen = Triple(selectedModel, effort, handoverRevision)
+                sending = true
+                attachments.error = null
+                scope.launch {
+                    try {
+                        note = when (val message = withContext(Dispatchers.IO) { attachments.message(draft) }) {
+                            is Outcome.Failure -> message.diagnostics.first().message
+                            is Outcome.Success -> ModelsStore.send(c.id, message.value, profile, c.project, chosen.first, chosen.second, chosen.third)
+                        }
+                        fullAccess = ModelsStore.chatFullAccess(c.id)
+                        if (note == null) { input = ""; attachments.clear() }
+                    } finally { sending = false }
+                }
             },
         )
     }
@@ -791,28 +798,6 @@ private fun EntryView(e: ChatEntry, streaming: Boolean = false) {
             if (e.inputTokens != null || e.outputTokens != null) add("токены: ${e.inputTokens ?: "?"} → ${e.outputTokens ?: "?"}")
         },
     )
-}
-
-/**
- * Текстовый файл к вопросу чата (D-99): имя — из провайдера документов,
- * текст — UTF-8 до [com.dpsmpx.dpai.files.ChatAttachments.MAX_BYTES];
- * картинка и двоичный файл — отказ с причиной.
- */
-internal fun readAttachment(context: android.content.Context, uri: android.net.Uri): Outcome<Pair<String, String>> {
-    val max = com.dpsmpx.dpai.files.ChatAttachments.MAX_BYTES
-    val name = try {
-        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-    } catch (_: SecurityException) {
-        null
-    } ?: "файл"
-    val bytes = try {
-        context.contentResolver.openInputStream(uri)?.use { SafTree.readLimited(it, max) }
-    } catch (e: java.io.IOException) {
-        return Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.STORAGE_IO_FAILED, "не прочитан: ${e.javaClass.simpleName}")
-    } catch (e: SecurityException) {
-        return Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.OPERATION_NOT_ALLOWED, "нет доступа: ${e.javaClass.simpleName}")
-    } ?: return Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.VALUE_INVALID, "больше ${max / 1024} КиБ")
-    return com.dpsmpx.dpai.files.TextFile.decode(bytes, max).map { name to it }
 }
 
 /** Адрес ПК в заготовках Ollama и llama.cpp (D-105): образец частной сети — человек ставит адрес своего ПК. */

@@ -45,6 +45,7 @@ object TextFile {
  */
 object ChatAttachments {
     const val MAX_BYTES: Long = 256L * 1024
+    const val MAX_FILES = 16
 
     fun render(name: String, text: String): String {
         val longest = Regex("`+").findAll(text).maxOfOrNull { it.value.length } ?: 0
@@ -55,4 +56,13 @@ object ChatAttachments {
     /** Вопрос с файлами: сначала вопрос, затем файлы по порядку. */
     fun message(question: String, files: List<Pair<String, String>>): String =
         (listOf(question.trim()).filter { it.isNotEmpty() } + files.map { (n, t) -> render(n, t) }).joinToString("\n\n")
+
+    /** Считаем весь текст, включая имена и ограждения. Отказ оставляет черновик целым. */
+    fun checkedMessage(question: String, files: List<Pair<String, String>>, limit: Int): Outcome<String> {
+        if (files.size > MAX_FILES) return Outcome.failure(DiagCode.VALUE_INVALID, "можно приложить до $MAX_FILES файлов")
+        if (question.trim().length > limit) return Outcome.failure(DiagCode.VALUE_INVALID, "сообщение длиннее $limit знаков")
+        val text = message(question, files)
+        return if (text.length <= limit) Outcome.success(text)
+        else Outcome.failure(DiagCode.VALUE_INVALID, "сообщение с вложениями длиннее $limit знаков")
+    }
 }

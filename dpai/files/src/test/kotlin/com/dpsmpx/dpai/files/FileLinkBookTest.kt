@@ -70,4 +70,13 @@ class FileLinkBookTest {
         val r = ChatAttachments.render("README.md", "пример:\n```\ncode\n```")
         assertTrue(r.startsWith("Файл «README.md»:\n````\n") && r.endsWith("\n````"), r)
     }
+
+    @Test
+    fun messageLimitIncludesFileLabelsAndFencesWithoutTruncation() {
+        val files = listOf("src/a.kt" to "val x = 1", "notes/b.txt" to "```\nописание\n```")
+        val complete = ChatAttachments.message("Проверь", files)
+        assertEquals(complete, ChatAttachments.checkedMessage("Проверь", files, complete.length).valueOrNull())
+        assertIs<Outcome.Failure>(ChatAttachments.checkedMessage("Проверь", files, complete.length - 1))
+        assertIs<Outcome.Failure>(ChatAttachments.checkedMessage("", List(ChatAttachments.MAX_FILES + 1) { "$it.txt" to "a" }, 200_000))
+    }
 }

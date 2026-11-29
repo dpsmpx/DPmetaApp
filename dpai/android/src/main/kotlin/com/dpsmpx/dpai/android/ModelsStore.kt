@@ -436,8 +436,10 @@ object ModelsStore {
      * уходит (`Conversation.context`). Итог — текст отказа до отправки или `null`.
      */
     @Synchronized
-    fun send(conversationId: CorrelationId, text: String, expectedProfile: ApiProfile, selectedModel: String?, effort: String?, handoverRevision: String?): String? {
+    fun send(conversationId: CorrelationId, text: String, expectedProfile: ApiProfile, expectedProject: com.dpsmpx.dpai.core.ids.ProjectId?,
+             selectedModel: String?, effort: String?, handoverRevision: String?): String? {
         val conv = chatFlow.value.firstOrNull { it.id == conversationId } ?: return "разговор не найден"
+        if (conv.project != expectedProject) return "проект изменился: проверьте вложения и отправьте снова"
         val profile = profileFlow.value.firstOrNull { it.id == conv.profile } ?: return "профиль разговора удалён"
         if (profile != expectedProfile) return "профиль изменился: проверьте модель и отправьте снова"
         if (conversationId in runningFlow.value) return "ответ ещё идёт"
