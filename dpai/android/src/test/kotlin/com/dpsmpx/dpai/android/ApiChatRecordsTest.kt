@@ -59,7 +59,7 @@ class ApiChatRecordsTest {
         assertTrue(chat in saved.chats)
         assertEquals(message, restarted.open(chat.id, saved.queued.getValue(chat.id)).valueOrNull())
         assertIs<Outcome.Failure>(restarted.open(newer.first().id, encrypted))
-        val disk = dir.resolve("docs/api-chats").toFile().readText()
+        val disk = dir.resolve("docs").resolve("api-chats").toFile().readText()
         assertFalse(question in disk)
         assertFalse(file.text in disk)
         assertFalse(file.name in disk)
