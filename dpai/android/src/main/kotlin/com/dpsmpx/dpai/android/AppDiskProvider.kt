@@ -112,6 +112,21 @@ class AppDiskProvider : DocumentsProvider() {
         return parent.isEmpty() || child.startsWith("$parent/")
     }
 
+    override fun findDocumentPath(parentDocumentId: String?, childDocumentId: String): DocumentsContract.Path {
+        guard()
+        val child = rel(childDocumentId)
+        val start = parentDocumentId?.let(::rel).orEmpty()
+        if (start.isNotEmpty() && child != start && !child.startsWith("$start/")) throw FileNotFoundException("папка вне выбранного дерева")
+        if (!Files.exists(path(childDocumentId), LinkOption.NOFOLLOW_LINKS)) throw FileNotFoundException("документ исчез")
+        val ids = mutableListOf(DOC_PREFIX + start)
+        var current = start
+        for (name in child.removePrefix(start).trimStart('/').split('/').filter(String::isNotEmpty)) {
+            current = if (current.isEmpty()) name else "$current/$name"
+            ids += DOC_PREFIX + current
+        }
+        return DocumentsContract.Path(if (parentDocumentId == null) ROOT_ID else null, ids)
+    }
+
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
         guard()
         val r = rel(documentId)
@@ -133,14 +148,7 @@ class AppDiskProvider : DocumentsProvider() {
             throw FileNotFoundException("не открыт: ${e.message}")
         }
         try {
-            val pfd = ParcelFileDescriptor.dup(fd)
-            // Настоящий путь открытого — ещё раз (гонка «проверил — подменили — открыл», T15).
-            val real = runCatching { Os.readlink("/proc/self/fd/${pfd.fd}") }.getOrNull()
-            val refused = if (real == null) "настоящий путь открытого файла не прочитан" else AppDisk.refuseOpened(base, real)
-            if (refused != null) {
-                pfd.close()
-                throw FileNotFoundException(refused)
-            }
+            val pfd = checkedDescriptor(fd, base)
             if (mode == "w" || mode == "wt" || mode == "rwt") {
                 try {
                     Os.ftruncate(fd, 0)
@@ -205,6 +213,39 @@ class AppDiskProvider : DocumentsProvider() {
         )
 
         fun authority(context: Context) = "${context.packageName}.disk"
+
+        internal fun documentUri(context: Context, relative: String) =
+            DocumentsContract.buildDocumentUri(authority(context), DOC_PREFIX + relative)
+
+        /** Внутренний экспорт проверяет точный путь открытого файла без включения диска для других приложений. */
+        internal fun openLocalFile(context: Context, relative: String): ParcelFileDescriptor {
+            val base = context.filesDir.toPath()
+            val path = AppDisk.resolve(base, relative) ?: throw FileNotFoundException("нет такого файла")
+            val expected = base.toRealPath().resolve(relative).toString()
+            val fd = Os.open(path.toString(), OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC, 0)
+            return try {
+                if (!OsConstants.S_ISREG(Os.fstat(fd).st_mode)) throw FileNotFoundException("путь не ведёт к файлу")
+                checkedDescriptor(fd, base, expected)
+            } finally {
+                Os.close(fd)
+            }
+        }
+
+        private fun checkedDescriptor(fd: java.io.FileDescriptor, base: Path, expected: String? = null): ParcelFileDescriptor {
+            val pfd = ParcelFileDescriptor.dup(fd)
+            try {
+                val real = runCatching { Os.readlink("/proc/self/fd/${pfd.fd}") }.getOrNull()
+                    ?: throw FileNotFoundException("настоящий путь открытого файла не прочитан")
+                val refused = AppDisk.refuseOpened(base, real)
+                if (refused != null || expected != null && real != expected) {
+                    throw FileNotFoundException(refused ?: "открытый путь изменился")
+                }
+                return pfd
+            } catch (e: Exception) {
+                runCatching { pfd.close() }
+                throw e
+            }
+        }
     }
 }
 

@@ -503,13 +503,13 @@ private fun size(b: Long): String = when {
     else -> "${b / 1024 / 1024} МиБ"
 }
 
-/** Картинка — уменьшенной до 2048 точек по большей стороне; не картинка — `null`. */
-private fun decodeImage(bytes: ByteArray): ImageBitmap? {
+/** Декодирует картинку с пределом по большей стороне. */
+internal fun decodeImage(bytes: ByteArray, maxSide: Int = 2048): ImageBitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
 }
 

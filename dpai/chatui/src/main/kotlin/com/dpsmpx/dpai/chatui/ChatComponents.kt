@@ -64,7 +64,8 @@ fun ChatTools(content: @Composable () -> Unit) {
 /** Общая лента: сведения исполнителя не становятся разрешениями, история не переписывается. */
 @Composable
 fun ChatMessageView(line: ChatLine, author: String? = null, metadata: List<String> = emptyList(),
-                    failed: Boolean = false, streaming: Boolean = false) {
+                    failed: Boolean = false, streaming: Boolean = false,
+                    artifacts: @Composable (com.dpsmpx.dpai.ui.Rendered) -> Unit = {}) {
     val context = LocalContext.current
     val alpha = if (line.here) 1f else 0.6f
     if (line.event) {
@@ -99,6 +100,7 @@ fun ChatMessageView(line: ChatLine, author: String? = null, metadata: List<Strin
                     if (shown == null) Text(line.text, style = MaterialTheme.typography.bodyMedium)
                     else Text(shown, style = MaterialTheme.typography.bodyMedium)
                 } }
+                if (rendered != null) artifacts(rendered)
                 if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), style = MaterialTheme.typography.labelSmall,
                     color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {

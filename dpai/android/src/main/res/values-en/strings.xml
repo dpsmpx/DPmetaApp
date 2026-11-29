@@ -371,4 +371,10 @@
     <string name="cli_queue_empty">No pending messages</string>
     <string name="cli_queue_withdraw">Cancel send</string>
     <string name="cli_queue_close">Close</string>
+    <string name="chat_artifact_preview">Preview</string>
+    <string name="chat_artifact_save">Download</string>
+    <string name="chat_artifact_preparing">Preparing file…</string>
+    <string name="chat_artifact_saved">Saved to the selected folder</string>
+    <string name="chat_artifact_no_folder">The system folder viewer is unavailable</string>
+    <string name="chat_artifact_close">Close</string>
 </resources>

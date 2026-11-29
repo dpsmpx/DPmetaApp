@@ -756,7 +756,11 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (c.entries.isEmpty() && live == null) item { Text("Напишите вопрос — ответит ${currentModel ?: "модель"}.", style = MaterialTheme.typography.bodySmall) }
             // Ответы только дописываются в конец: ключ — номер (AI:A-25).
-            items(c.entries.size, key = { it }) { i -> EntryView(c.entries[i]) }
+            items(c.entries.size, key = { it }) { i ->
+                val entry = c.entries[i]
+                val artifacts = c.project?.let { project -> entry.contextScope?.let { ChatArtifactFiles(project, c.id, it) } }
+                EntryView(entry, files = artifacts)
+            }
             live?.let { r -> item {
                 r.handover?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
                 if (r.actions.isNotEmpty()) Text(r.actions.takeLast(4).joinToString("\n"), style = MaterialTheme.typography.labelSmall)
@@ -845,7 +849,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
 }
 
 @Composable
-private fun EntryView(e: ChatEntry, streaming: Boolean = false) {
+private fun EntryView(e: ChatEntry, streaming: Boolean = false, files: ChatArtifactFiles? = null) {
     com.dpsmpx.dpai.chatui.ChatMessageView(
         line = com.dpsmpx.dpai.ui.ChatLine(e.text, "", mine = e.role == ChatRole.USER), author = e.model,
         streaming = streaming, failed = e.status == EntryStatus.FAILED || e.status == EntryStatus.REFUSED,
@@ -853,6 +857,7 @@ private fun EntryView(e: ChatEntry, streaming: Boolean = false) {
             e.note?.let { add(it) }
             if (e.inputTokens != null || e.outputTokens != null) add("токены: ${e.inputTokens ?: "?"} → ${e.outputTokens ?: "?"}")
         },
+        artifacts = { rendered -> if (files != null && (e.status == EntryStatus.OK || e.status == EntryStatus.LENGTH)) ChatArtifactCards(files, rendered) },
     )
 }
 

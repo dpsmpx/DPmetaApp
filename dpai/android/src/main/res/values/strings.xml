@@ -360,4 +360,10 @@
     <string name="cli_queue_empty">Ожидающих сообщений нет</string>
     <string name="cli_queue_withdraw">Отменить отправку</string>
     <string name="cli_queue_close">Закрыть</string>
+    <string name="chat_artifact_preview">Предпросмотр</string>
+    <string name="chat_artifact_save">Скачать</string>
+    <string name="chat_artifact_preparing">Готовлю файл…</string>
+    <string name="chat_artifact_saved">Сохранено в выбранную папку</string>
+    <string name="chat_artifact_no_folder">Системное окно папки недоступно</string>
+    <string name="chat_artifact_close">Закрыть</string>
 </resources>
