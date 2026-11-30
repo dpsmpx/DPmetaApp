@@ -953,7 +953,7 @@ open class PultActivity : ComponentActivity() {
         }
 
         override fun askSend(prompt: AskActions.Prompt, after: Long?, done: (Outcome<Unit>) -> Unit) {
-            debugLog("спросить", "вопрос: модель ${prompt.model}, знаков ${prompt.question.length}" + if (prompt.file != null) ", с файлом" else "")
+            debugLog("спросить", "вопрос: модель ${prompt.model}, знаков ${prompt.question.length}, вложений ${prompt.files.size}")
             AskSession.send(askBridge(), ::askSnapshot, prompt, after, done)
         }
 
