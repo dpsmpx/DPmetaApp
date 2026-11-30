@@ -7,17 +7,24 @@ import androidx.annotation.WorkerThread
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.result.map
+import com.dpsmpx.dpai.core.result.then
 import com.dpsmpx.dpai.files.ChatAttachments
 import com.dpsmpx.dpai.files.FileTrees
 import com.dpsmpx.dpai.files.TextFile
 import java.io.IOException
 
 data class ChatTextDocument(val name: String, val text: String)
+data class ChatDocument(val name: String, val bytes: ByteArray)
 
 /** Снимок выбранного файла через временный доступ Android. */
 @WorkerThread
-fun readChatTextDocument(context: Context, uri: Uri): Outcome<ChatTextDocument> {
-    val max = ChatAttachments.MAX_BYTES
+fun readChatTextDocument(context: Context, uri: Uri): Outcome<ChatTextDocument> =
+    readChatDocument(context, uri, ChatAttachments.MAX_BYTES).then { file ->
+        TextFile.decode(file.bytes, ChatAttachments.MAX_BYTES).map { ChatTextDocument(file.name, it) }
+    }
+
+@WorkerThread
+fun readChatDocument(context: Context, uri: Uri, max: Long): Outcome<ChatDocument> {
     val name = try {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
@@ -33,5 +40,5 @@ fun readChatTextDocument(context: Context, uri: Uri): Outcome<ChatTextDocument> 
     } catch (_: IllegalArgumentException) {
         return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "адрес файла недоступен", label)
     } ?: return Outcome.failure(DiagCode.VALUE_INVALID, "файл недоступен или больше ${max / 1024} КиБ", label)
-    return TextFile.decode(bytes, max).map { ChatTextDocument(label, it) }
+    return Outcome.success(ChatDocument(label, bytes))
 }

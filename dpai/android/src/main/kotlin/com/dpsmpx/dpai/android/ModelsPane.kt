@@ -676,9 +676,9 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
         },
         confirmButton = { TextButton(enabled = !transferring, onClick = { choosingExecutor = false }) { Text("Закрыть") } },
     )
-    // Файлы к вопросу (D-99): только выбором человека; текст уходит провайдеру вместе с вопросом.
+    val allowImage = p?.let { com.dpsmpx.dpai.providers.ApiChatOptions.supportsImage(it, selectedModel ?: it.model) } == true
     val attachments = rememberChatAttachments(c.id.value, com.dpsmpx.dpai.providers.ChatBook.MAX_TEXT,
-        c.project?.let { id -> { ChatProjectFiles.api(context.applicationContext, id) } })
+        c.project?.let { id -> { ChatProjectFiles.api(context.applicationContext, id) } }, allowImage = allowImage)
     var sending by remember(c.id.value) { mutableStateOf(false) }
     val list = rememberLazyListState()
     val count = c.entries.size + if (live != null) 1 else 0
@@ -804,7 +804,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                             val restored = result.value
                             input = restored.question
                             Drafts.set(draftKey, input)
-                            attachments.restore(restored.attachments)
+                            attachments.restore(restored.attachments, restored.image)
                             if (p == restored.profile) {
                                 selectedModel = restored.model
                                 effort = restored.effort
@@ -818,24 +818,30 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
         }
         if (queueUnreadable) DiagnosticText(stringResource(R.string.chat_scheduled_unreadable),
             Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        (attachments.error ?: note)?.let { DiagnosticText(it, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        val imageBlocked = attachments.image != null && !allowImage
+        val imageProblem = if (imageBlocked) stringResource(R.string.chat_image_model_required) else null
+        (attachments.error ?: imageProblem ?: note)?.let { DiagnosticText(it, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         com.dpsmpx.dpai.chatui.ChatTotalUsage(remember(c) { c.tokens })
         val canCompose = pending == null && !queueUnreadable && !sending
         com.dpsmpx.dpai.chatui.ChatComposer(
             voiceKey = draftKey,
             value = pending?.submission?.question ?: input, onValueChange = { if (canCompose) input = it }, canEdit = canCompose,
-            canSend = canCompose && p != null && !attachments.reading,
-            queued = live != null, hasAttachments = attachments.files.isNotEmpty(),
+            canSend = canCompose && p != null && !attachments.reading && !imageBlocked,
+            queued = live != null, hasAttachments = attachments.files.isNotEmpty() || attachments.image != null,
             onStop = live?.let { { ModelsStore.stop(c.id, it.cancel) } },
             onAttach = if (canCompose && !attachments.reading) attachments.pick else null,
-            attachments = { ChatAttachmentChips(attachments, enabled = canCompose, files = pending?.submission?.attachments ?: attachments.files) },
+            attachments = {
+                ChatAttachmentChips(attachments, enabled = canCompose, files = pending?.submission?.attachments ?: attachments.files,
+                    image = pending?.submission?.image ?: attachments.image)
+            },
             onSend = {
-                if (!canCompose || sending || attachments.reading) return@ChatComposer
+                if (!canCompose || sending || attachments.reading || imageBlocked) return@ChatComposer
                 val profile = p ?: return@ChatComposer
                 val project = c.project
                 val draft = input
                 val chosen = Triple(selectedModel, effort, handoverRevision)
                 val files = attachments.files
+                val image = attachments.image
                 val after = live?.cancel
                 sending = true
                 attachments.error = null
@@ -857,7 +863,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                             is Outcome.Failure -> prepared.diagnostics.first().message
                             is Outcome.Success -> {
                                 val (text, place) = prepared.value
-                                val message = ModelsStore.Submission(draft, text, files, profile, project, chosen.first, chosen.second, chosen.third)
+                                val message = ModelsStore.Submission(draft, text, files, profile, project, chosen.first, chosen.second, chosen.third, image)
                                 ModelsStore.send(c.id, message, after, place)
                             }
                         }

@@ -71,6 +71,33 @@ class AnthropicProviderTest {
     }
 
     @Test
+    fun onlyTheCurrentUserMessageGetsAnImage() {
+        val image = sampleChatImage()
+        val t = FakeTransport { FakeReply(200, okStream) }
+        assertIs<Outcome.Success<ChatReply>>(provider(t).chat(request.copy(image = image), Cancel()) {})
+        val body = t.bodyOf()
+        assertTrue(""""content":"Привет","role":"user"""" in body)
+        assertTrue(""""source":{"data":"${image.base64}","media_type":"image/png","type":"base64"},"type":"image"""" in body)
+        assertTrue(""""text":"Как дела?","type":"text"""" in body)
+        assertFalse(image.name in body)
+        assertIs<Outcome.Success<ChatReply>>(provider(t).chat(request, Cancel()) {})
+        assertFalse(image.base64 in t.bodyOf())
+    }
+
+    @Test
+    fun unknownModelsAndOtherProvidersRefuseImagesBeforeTheNetwork() {
+        val image = sampleChatImage()
+        val t = FakeTransport { error("Изображение не должно попасть в транспорт") }
+        val unsupported = provider(t).chat(request.copy(model = "claude-sonnet-test", image = image), Cancel()) {}
+        assertEquals(DiagCode.UNSUPPORTED, assertIs<Outcome.Failure>(unsupported).errors.single().code)
+        val gemini = Providers.of(profile(ProviderKind.GEMINI, model = "gemini-4-carbon"), key, t)
+        assertIs<Outcome.Failure>(gemini.chat(request.copy(model = "gemini-4-carbon", image = image), Cancel()) {})
+        val next = request.copy(messages = request.messages.dropLast(1), image = image)
+        assertIs<Outcome.Failure>(provider(t).chat(next, Cancel()) {})
+        assertTrue(t.calls.isEmpty())
+    }
+
+    @Test
     fun chosenChatModelAndEffortReachTheWire() {
         val account = profile(ProviderKind.ANTHROPIC, model = request.model)
         val choice = ApiChatOptions.select(account, "claude-sonnet-test", "high").valueOrNull()!!
@@ -197,4 +224,9 @@ class AnthropicProviderTest {
         val r = provider(FakeTransport { FakeReply(200, """{"models":[]}""") }).models()
         assertEquals(DiagCode.PROVIDER_REPLY_INVALID, assertIs<Outcome.Failure>(r).errors.single().code)
     }
+}
+
+internal fun sampleChatImage(bytes: Int = 9): ChatImage {
+    val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a).copyOf(bytes)
+    return ChatImage.fromBytes("screen.png", "image/png", 140, 112, png).valueOrNull()!!
 }

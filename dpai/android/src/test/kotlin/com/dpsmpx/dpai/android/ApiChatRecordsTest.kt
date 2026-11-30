@@ -11,6 +11,7 @@ import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.files.ChatAttachments
 import com.dpsmpx.dpai.providers.ChatBook
 import com.dpsmpx.dpai.providers.ChatEntry
+import com.dpsmpx.dpai.providers.ChatImage
 import com.dpsmpx.dpai.core.chat.ChatPoll
 import com.dpsmpx.dpai.providers.ChatRole
 import com.dpsmpx.dpai.providers.Conversation
@@ -80,6 +81,26 @@ class ApiChatRecordsTest {
 
         assertIs<Outcome.Success<Unit>>(store().write(listOf(changed), emptyMap(), chat.id))
         assertEquals(ApiChatRecords.Stored(listOf(changed)), store().read().valueOrNull())
+    }
+
+    @Test fun imageOnlyMessageSurvivesRestartInEncryptedQueue() {
+        val image = ChatImage.fromBytes("private-image.jpg", "image/jpeg", 1080, 2400,
+            byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0x01)).valueOrNull()!!
+        val visual = message.copy(question = "", text = chatQuestion("", image), attachments = emptyList(),
+            model = "claude-sonnet-5-5", image = image)
+        val encrypted = store().seal(chat.id, visual).valueOrNull()!!
+        assertIs<Outcome.Success<Unit>>(store().write(listOf(chat), mapOf(chat.id to encrypted)))
+        val restarted = store()
+        val saved = restarted.read().valueOrNull()!!
+        val restored = restarted.open(chat.id, saved.queued.getValue(chat.id)).valueOrNull()!!
+        assertEquals(visual.copy(image = null), restored.copy(image = null))
+        assertEquals(image.name, restored.image?.name)
+        assertEquals(image.mediaType, restored.image?.mediaType)
+        assertEquals(image.estimatedTokens, restored.image?.estimatedTokens)
+        assertEquals(image.base64, restored.image?.base64)
+        val disk = dir.resolve("docs").resolve("api-chats").toFile().readText()
+        assertFalse(image.name in disk)
+        assertFalse(image.base64 in disk)
     }
 
     @Test fun historyWritesDoNotDiscardAnUnreadableEncryptedQuestion() {

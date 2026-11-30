@@ -57,6 +57,27 @@ class AnthropicToolsTest {
     private fun body(t: FakeTransport, i: Int) = JsonParser().parse(t.bodyOf(t.calls[i])).valueOrNull() as JsonObject
 
     @Test
+    fun imageStaysWithTheUserAcrossToolRoundsAndConsumesVisualBudget() {
+        val image = sampleChatImage(5000)
+        val provider = profile(ProviderKind.ANTHROPIC, model = request.model)
+        var round = 0
+        val t = FakeTransport { FakeReply(200, if (round++ == 0) toolTurn(listOf("{}")) else answer) }
+        val toolChat = Providers.of(provider, key, t) as ToolChat
+        val input = request.copy(image = image, inputBudget = ContextInputBudget(maxChars = 2000, maxTokens = 2000))
+        val result = toolChat.chatWithTools(input, tools, Cancel(), {}) { ToolResult("ok") }
+        assertIs<Outcome.Success<ChatReply>>(result)
+        assertEquals(2, t.calls.size)
+        val first = (body(t, 0)["messages"] as JsonArray).items.single()
+        val subsequent = (body(t, 1)["messages"] as JsonArray).items.first()
+        assertEquals(first, subsequent)
+        assertTrue(image.base64 in t.bodyOf(t.calls[1]))
+        val restricted = input.copy(inputBudget = ContextInputBudget(maxChars = 2000, maxTokens = image.estimatedTokens))
+        val stopped = toolChat.chatWithTools(restricted, tools, Cancel(), {}) { error("Нет доступного контекста") }
+        assertEquals(DiagCode.CONTEXT_BUDGET_EXCEEDED, assertIs<Outcome.Failure>(stopped).errors.single().code)
+        assertEquals(2, t.calls.size)
+    }
+
+    @Test
     fun duplicateToolIdsRejectTheWholeBatchBeforeExecution() {
         val turn = sse(
             "message_start" to """{"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":1}}}""",

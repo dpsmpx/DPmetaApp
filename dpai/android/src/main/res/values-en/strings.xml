@@ -326,6 +326,8 @@
     <string name="routing_cancel">Cancel</string>
     <string name="routing_clear_selection">Clear selection</string>
     <string name="chat_attachment_loading">Reading attachment…</string>
+    <string name="chat_image_model_required">Choose a model that accepts images or remove the attachment.</string>
+    <string name="chat_image_sent">Image · %1$s</string>
     <string name="chat_save_use_profile">Save and select</string>
     <string name="chat_pick_verified_model">Choose a model from the provider catalog</string>
     <string name="chat_model_effort">Model and effort</string>
@@ -346,7 +348,7 @@
     <string name="chat_handover_checkbox">Switch models automatically on rejection</string>
     <string name="chat_handover_full_access">Turn off full access to enable automatic switching.</string>
     <string name="chat_handover_needs_policy">Allow another model in MULTI_SEQUENTIAL mode.</string>
-    <string name="chat_handover_detail">If a limit is reached or the model is unavailable, the request and its context may go to another allowed profile once. Network errors, streamed text, and tool calls stop switching.</string>
+    <string name="chat_handover_detail">If a limit is reached or the model is unavailable, the request, context and attachments may go to another allowed profile that accepts them. Network errors, streamed text, and tool calls stop switching.</string>
     <string name="chat_handover_used">Switched from %1$s to %2$s · %3$s</string>
     <plurals name="chat_attachment_max_files">
         <item quantity="one">Attach up to %1$d file to a message.</item>

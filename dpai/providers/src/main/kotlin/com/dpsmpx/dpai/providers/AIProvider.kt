@@ -37,6 +37,8 @@ data class ChatRequest(
     val beforeSend: (() -> Outcome<Unit>)? = null,
     /** Расход завершённого раунда инструментов, даже если следующий запрос оборвётся. */
     val onToolRoundUsage: ((input: Long?, output: Long?) -> Unit)? = null,
+    /** Изображение только к последней реплике человека в этом ходе. */
+    val image: ChatImage? = null,
 )
 
 /** Инструмент для модели (D-118): имя, когда его звать, схема входа (JSON Schema). */

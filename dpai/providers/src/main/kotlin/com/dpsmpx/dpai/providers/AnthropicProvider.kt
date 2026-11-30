@@ -53,7 +53,8 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
 
     override fun chat(request: ChatRequest, cancel: Cancel, onText: (String) -> Unit): Outcome<ChatReply> {
         keyMissing()?.let { return it }
-        val messages = JsonArray(request.messages.map { m -> message(m.role, jstr(m.text)) })
+        ApiChatOptions.imageFailure(profile, request)?.let { return it }
+        val messages = JsonArray(messages(request))
         return when (val t = turn(request, messages, emptyList(), cancel, onText)) {
             is Outcome.Failure -> t
             is Outcome.Success -> Outcome.success(ChatReply(t.value.text, stopKind(t.value.stop), t.value.stop, ChatUsage.of(t.value.input, t.value.output)))
@@ -69,7 +70,8 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
      */
     override fun chatWithTools(request: ChatRequest, tools: List<ToolSpec>, cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply> {
         keyMissing()?.let { return it }
-        val messages = request.messages.map { m -> message(m.role, jstr(m.text)) }.toMutableList<JsonValue>()
+        ApiChatOptions.imageFailure(profile, request)?.let { return it }
+        val messages = messages(request).toMutableList()
         val text = StringBuilder()
         var input: Long? = null
         var output: Long? = null
@@ -130,6 +132,18 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
     private fun message(role: ChatRole, content: JsonValue) =
         JsonObject.of("role" to jstr(if (role == ChatRole.USER) "user" else "assistant"), "content" to content)
 
+    private fun messages(request: ChatRequest): List<JsonValue> = request.messages.mapIndexed { index, m ->
+        val image = request.image?.takeIf { index == request.messages.lastIndex }
+        message(m.role, if (image == null) jstr(m.text) else imageContent(m.text, image, image.base64))
+    }
+
+    private fun imageContent(text: String, image: ChatImage, data: String) =
+        JsonArray(buildList {
+            add(JsonObject.of("type" to jstr("image"), "source" to JsonObject.of(
+                "type" to jstr("base64"), "media_type" to jstr(image.mediaType), "data" to jstr(data))))
+            if (text.isNotBlank()) add(JsonObject.of("type" to jstr("text"), "text" to jstr(text)))
+        })
+
     private fun sum(a: Long?, b: Long?): Long? = if (a == null) b else if (b == null) a else a + b
 
     /** Блок ответа, собранный из потока: каким пришёл в начале и что дописали дельты. */
@@ -186,7 +200,13 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
             body["cache_control"] = JsonObject.of("type" to jstr("ephemeral"))
         }
         body["messages"] = messages
-        (request.checkContext(JsonObject(body)) as? Outcome.Failure)?.let { return it }
+        // Base64 ограничен собственным размером. Бюджет контекста считает текст и визуальные токены.
+        val contextBody = if (request.image != null && request.inputBudget != null) {
+            val normalized = messages.items.toMutableList()
+            normalized[request.messages.lastIndex] = message(ChatRole.USER, imageContent(request.messages.last().text, request.image, ""))
+            JsonObject(body + ("messages" to JsonArray(normalized)))
+        } else JsonObject(body)
+        (request.checkContext(contextBody) as? Outcome.Failure)?.let { return it }
         val call = HttpCall("POST", url("/messages"), headers(true), CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret())
         val blocks = sortedMapOf<Long, Block>()
         val text = StringBuilder()

@@ -35,6 +35,7 @@ import com.dpsmpx.dpai.accounts.AiAdmission
 import com.dpsmpx.dpai.accounts.AiModelRef
 import com.dpsmpx.dpai.providers.ApiChatFallback
 import com.dpsmpx.dpai.providers.ApiChatOptions
+import com.dpsmpx.dpai.providers.ChatImage
 import com.dpsmpx.dpai.providers.Cancel
 import com.dpsmpx.dpai.providers.ChatEntry
 import com.dpsmpx.dpai.providers.ChatHandoff
@@ -88,6 +89,7 @@ object ModelsStore {
         val model: String?,
         val effort: String?,
         val handoverRevision: String?,
+        val image: ChatImage? = null,
     )
 
     /** Только живой ход даёт право продолжить автоматически. После восстановления ждём человека. */
@@ -470,7 +472,7 @@ object ModelsStore {
     }
 
     @Synchronized
-    private fun nextChatAttempt(conv: Conversation, from: AiModelRef, revision: String, cancel: Cancel): ChatAttempt? {
+    private fun nextChatAttempt(conv: Conversation, from: AiModelRef, revision: String, cancel: Cancel, requiresImage: Boolean): ChatAttempt? {
         val gate = AiAdmission.global
         val policy = gate.snapshot().policy ?: return null
         if (policy.revision != revision || cancel.cancelled || chatFullAccess(conv.id)) return null
@@ -480,6 +482,7 @@ object ModelsStore {
             val profile = profileFlow.value.firstOrNull { it.id == candidate.profile } ?: continue
             val model = candidate.model ?: continue
             if (AiModelRef.api(profile, model) != candidate) continue
+            if (requiresImage && !ApiChatOptions.supportsImage(profile, model)) continue
             if (Providers.keyRequired(profile.kind) && !hasKey(profile.id)) continue
             if (LocalModel.isOwn(app, profile) && !LocalModel.usable(profile)) continue
             val options = ApiChatOptions.select(profile, model, null).valueOrNull() ?: continue
@@ -510,6 +513,7 @@ object ModelsStore {
             if (active != null) return "ответ ещё идёт"
             return start(conv, message, options)
         }
+        if (message.image != null && !ApiChatOptions.supportsImage(profile, options.model)) return app.getString(R.string.chat_image_model_required)
         if (active?.cancel !== after || after.cancelled) return "текущий ход завершился или остановлен: отправьте сообщение снова"
         if (workspace?.project?.project != conv.project) return "рабочее дерево проекта недоступно"
         val gate = AiAdmission.global
@@ -599,6 +603,8 @@ object ModelsStore {
         val conversationId = conv.id
         val profile = message.profile
         val text = message.text
+        val image = message.image
+        if (image != null && !ApiChatOptions.supportsImage(profile, options.model)) return app.getString(R.string.chat_image_model_required)
         val handoverRevision = message.handoverRevision
         val modelRef = AiModelRef.api(profile, options.model)
         val admission = AiAdmission.global.check(modelRef)
@@ -611,7 +617,9 @@ object ModelsStore {
             if (chatFullAccess(conversationId)) return "сначала отключите полный доступ"
         }
         val initial = ChatAttempt(profile, options, provider(profile))
-        val withUser = conv.plus(ChatEntry(ChatRole.USER, text)).let { if (it.title.isBlank()) it.copy(title = Conversation.title(text)) else it }
+        val withUser = conv.plus(ChatEntry(ChatRole.USER, text,
+            note = image?.let { app.getString(R.string.chat_image_sent, it.name) }))
+            .let { if (it.title.isBlank()) it.copy(title = Conversation.title(text)) else it }
         val queued = if (pending == null) sealedScheduled else sealedScheduled - conversationId
         if (!upsert(withUser, queued)) return "сообщение не сохранено"
         if (pending != null) scheduledFlow.update { it - conversationId }
@@ -649,7 +657,7 @@ object ModelsStore {
                 if (project == null) {
                     val history = withUser.context()
                     val request = ChatRequest(choice.model, history, PollQuestion.prompt, attempt.profile.maxOutputTokens,
-                        effort = choice.effort, beforeSend = ::authorize)
+                        effort = choice.effort, beforeSend = ::authorize, image = image)
                     // Некоторые шаблоны llama.cpp и OpenAI-совместимые модели принимают только user/assistant.
                     val compatible = if (attempt.profile.kind == ProviderKind.OPENAI_COMPATIBLE && history.lastOrNull()?.role == ChatRole.USER) {
                         val prompt = ChatMessage(ChatRole.USER, "${PollQuestion.prompt}\n\nUser message:\n$text")
@@ -665,7 +673,10 @@ object ModelsStore {
                             if (pending?.workspace?.let(session::matches) == false) {
                                 return@use Outcome.failure(DiagCode.STATE_CONFLICT, "проект или профиль контекста изменились")
                             }
-                            val prepared = when (val r = session.prepare(withUser, text, cancel)) { is Outcome.Failure -> return@use r; is Outcome.Success -> r.value }
+                            val prepared = when (val r = session.prepare(withUser, text, cancel, image?.estimatedTokens ?: 0L)) {
+                                is Outcome.Failure -> return@use r
+                                is Outcome.Success -> r.value
+                            }
                             synchronized<Unit>(this@ModelsStore) {
                                 val latest = chatFlow.value.firstOrNull { it.id == conversationId }
                                 if (latest?.entries?.lastOrNull()?.role == ChatRole.USER) upsert(latest.copy(entries = latest.entries.dropLast(1) + latest.entries.last().copy(contextScope = session.contextScope, contextCommit = session.evidenceCommit)))
@@ -674,6 +685,7 @@ object ModelsStore {
                                 effort = choice.effort,
                                 inputBudget = com.dpsmpx.dpai.providers.ContextInputBudget(session.contextProfile.maxChars, session.contextProfile.maxTokens),
                                 onToolRoundUsage = recordUsage,
+                                image = image,
                                 beforeSend = { when (val allowed = authorize()) { is Outcome.Failure -> allowed; is Outcome.Success -> session.authorizeContext() } }),
                                 session.tools, cancel, onText) { call ->
                                 toolsStarted = true
@@ -708,7 +720,7 @@ object ModelsStore {
             val first = runAttempt(initial, pending?.policyRevision)
             val next = if (handoverRevision != null && first is Outcome.Failure &&
                 ApiChatFallback.canRetry(first, sb.isNotEmpty(), toolsStarted)) {
-                nextChatAttempt(withUser, modelRef, handoverRevision, cancel)
+                nextChatAttempt(withUser, modelRef, handoverRevision, cancel, requiresImage = image != null)
             } else null
             var handover: String? = null
             val r = if (next == null) first else {

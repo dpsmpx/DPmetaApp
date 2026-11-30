@@ -177,7 +177,8 @@ internal object ApiProjectRuntime {
             if ((observed.keys + paths).distinct().size > 128) { incompleteEvidence = true; return Outcome.success(Unit) }
             return when (val r = workspace.hashes(paths)) { is Outcome.Failure -> r; is Outcome.Success -> { observed.putAll(r.value); Outcome.success(Unit) } }
         }
-        fun prepare(conversation: com.dpsmpx.dpai.providers.Conversation, text: String, cancel: Cancel): Outcome<Pair<List<com.dpsmpx.dpai.providers.ChatMessage>, String>> {
+        fun prepare(conversation: com.dpsmpx.dpai.providers.Conversation, text: String, cancel: Cancel,
+                    visualTokens: Long = 0): Outcome<Pair<List<com.dpsmpx.dpai.providers.ChatMessage>, String>> {
             (current() as? Outcome.Failure)?.let { return it }
             contextCancel = cancel
             val firstGoal = conversation.entries.firstOrNull { it.role == com.dpsmpx.dpai.providers.ChatRole.USER &&
@@ -191,7 +192,7 @@ internal object ApiProjectRuntime {
             val service = CanonicalJson.write(JsonObject.of("system" to JsonString(baseSystem), "tools" to toolArray,
                 "messages" to JsonArray(requiredMessages.map(::JsonString))))
             val packetChars = contextProfile.maxChars - service.length - 2000
-            val packetTokens = contextProfile.maxTokens - com.dpsmpx.dpai.contexts.TokenEstimate.of(service) - 1000
+            val packetTokens = contextProfile.maxTokens - com.dpsmpx.dpai.contexts.TokenEstimate.of(service) - 1000 - visualTokens
             if (packetChars < 1000 || packetTokens < 500) return Outcome.failure(DiagCode.CONTEXT_BUDGET_EXCEEDED,
                 "обязательные инструкции, схемы и запрос человека превышают бюджет контекста")
             val budget = com.dpsmpx.dpai.contexts.ContextPolicy(maxChars = packetChars, maxTokens = packetTokens)
@@ -210,7 +211,7 @@ internal object ApiProjectRuntime {
             val wireSystem = CanonicalJson.write(JsonString(system))
             val history = when (val r = conversation.projectContext(contextScope, hashes, !settings.explicit, contextProfile.historyMessages,
                 contextProfile.maxChars - wireSystem.length - toolText.length - 2000,
-                contextProfile.maxTokens - com.dpsmpx.dpai.contexts.TokenEstimate.of(wireSystem + toolText) - 1000, contextCommit)) {
+                contextProfile.maxTokens - com.dpsmpx.dpai.contexts.TokenEstimate.of(wireSystem + toolText) - 1000 - visualTokens, contextCommit)) {
                 is Outcome.Failure -> return r; is Outcome.Success -> r.value
             }
             val prompt = system + "\nИстория: исключено реплик (область, устаревание, бюджет или промежуточные данные): ${history.omitted}. При необходимости спроси человека о пропущенном."

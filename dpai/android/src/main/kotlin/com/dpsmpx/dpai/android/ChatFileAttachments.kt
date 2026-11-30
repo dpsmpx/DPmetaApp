@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.android
 
+import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +31,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dpsmpx.dpai.chatui.ChatAttachmentSource
+import com.dpsmpx.dpai.chatui.readChatDocument
 import com.dpsmpx.dpai.chatui.readChatTextDocument
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
@@ -39,6 +41,7 @@ import com.dpsmpx.dpai.files.ChatAttachments
 import com.dpsmpx.dpai.files.FileEntry
 import com.dpsmpx.dpai.files.FileNames
 import com.dpsmpx.dpai.files.TextFile
+import com.dpsmpx.dpai.providers.ChatImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,6 +52,8 @@ internal class ChatFileAttachments(private val limit: Int) {
     }
 
     var files by mutableStateOf<List<Entry>>(emptyList())
+        private set
+    var image by mutableStateOf<ChatImage?>(null)
         private set
     var error by mutableStateOf<String?>(null)
     var reading by mutableStateOf(false)
@@ -68,7 +73,7 @@ internal class ChatFileAttachments(private val limit: Int) {
                 return Outcome.failure(DiagCode.STATE_CONFLICT, "проект, дерево или профиль контекста изменились. Уберите вложения проекта и выберите их заново")
             }
         }
-        return ChatAttachments.checkedMessage(text, parts.map(Entry::part), limit)
+        return ChatAttachments.checkedMessage(chatQuestion(text, image), parts.map(Entry::part), limit)
     }
 
     fun add(result: Outcome<Entry>) {
@@ -85,12 +90,23 @@ internal class ChatFileAttachments(private val limit: Int) {
     }
 
     fun remove(entry: Entry) { files = files - entry; error = null }
-    fun restore(entries: List<Entry>) { files = entries; error = null }
-    fun clear() { files = emptyList(); error = null }
+    fun addImage(result: Outcome<ChatImage>) {
+        when (result) {
+            is Outcome.Failure -> error = result.diagnostics.first().message
+            is Outcome.Success -> { image = result.value; error = null }
+        }
+    }
+    fun removeImage() { image = null; error = null }
+    fun restore(entries: List<Entry>, attachedImage: ChatImage? = null) { files = entries; image = attachedImage; error = null }
+    fun clear() = restore(emptyList())
 }
 
+internal fun chatQuestion(text: String, image: ChatImage?): String =
+    if (text.isBlank() && image != null) "Опиши приложенное изображение." else text
+
 @Composable
-internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: (() -> Outcome<ChatProjectFiles>)? = null): ChatFileAttachments {
+internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: (() -> Outcome<ChatProjectFiles>)? = null,
+                                    allowImage: Boolean = false): ChatFileAttachments {
     val state = remember(key, limit) { ChatFileAttachments(limit) }
     state.resolve = resolveProject
     val context = LocalContext.current.applicationContext
@@ -117,11 +133,26 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
         }
     }
     val device = { launcher.launch(arrayOf("*/*")) }
-    state.pick = { if (resolveProject == null) device() else chooseSource = true }
+    val imagePicker = if (allowImage) rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !state.reading) scope.launch {
+            state.reading = true
+            try {
+                state.addImage(withContext(Dispatchers.IO) {
+                    readChatDocument(context, uri, ChatImage.MAX_BYTES.toLong()).then { file ->
+                        val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(file.bytes, 0, file.bytes.size, dimensions)
+                        ChatImage.fromBytes(file.name, dimensions.outMimeType, dimensions.outWidth, dimensions.outHeight, file.bytes)
+                    }
+                })
+            } finally { state.reading = false }
+        }
+    } else null
+    state.pick = { if (resolveProject == null && imagePicker == null) device() else chooseSource = true }
     if (chooseSource) ChatAttachmentSource(
-        onProject = { chooseSource = false; chooseProject = true },
+        onProject = resolveProject?.let { { chooseSource = false; chooseProject = true } },
         onDevice = { chooseSource = false; device() },
         onDismiss = { chooseSource = false },
+        onImage = imagePicker?.let { { chooseSource = false; it.launch(arrayOf("image/png", "image/jpeg")) } },
     )
     if (chooseProject) ChatProjectPicker(state, onClose = { chooseProject = false })
     return state
@@ -129,9 +160,14 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-internal fun ChatAttachmentChips(state: ChatFileAttachments, enabled: Boolean = true, files: List<ChatFileAttachments.Entry> = state.files) {
+internal fun ChatAttachmentChips(state: ChatFileAttachments, enabled: Boolean = true,
+                                 files: List<ChatFileAttachments.Entry> = state.files, image: ChatImage? = state.image) {
     if (state.reading) Text(stringResource(R.string.chat_attachment_loading), style = MaterialTheme.typography.labelSmall)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        image?.let {
+            FilterChip(selected = true, enabled = enabled, onClick = state::removeImage,
+                label = { Text(it.name + if (enabled) " ✕" else "", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+        }
         files.forEach { file ->
             FilterChip(selected = true, enabled = enabled, onClick = { state.remove(file) },
                 label = { Text(file.name + if (enabled) " ✕" else "", maxLines = 1, overflow = TextOverflow.Ellipsis) })

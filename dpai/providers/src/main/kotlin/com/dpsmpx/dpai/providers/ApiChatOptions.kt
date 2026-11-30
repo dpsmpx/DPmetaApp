@@ -18,6 +18,20 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
         private val gemini25ProBudgets = mapOf("low" to 1024, "medium" to 4096, "high" to 16_384)
         private val gemini25FlashBudgets = mapOf("none" to 0) + gemini25ProBudgets
         private val datedSnapshot = Regex("-20[0-9]{2}-[0-9]{2}-[0-9]{2}$")
+        // Claude API IDs из https://platform.claude.com/docs/en/about-claude/models/overview
+        private val imageModels = setOf("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
+
+        fun supportsImage(profile: ApiProfile, model: String): Boolean =
+            profile.kind == ProviderKind.ANTHROPIC && profile.baseUrl == ProviderKind.ANTHROPIC.fixedBaseUrl && model in imageModels
+
+        internal fun imageFailure(profile: ApiProfile, request: ChatRequest): Outcome.Failure? = when {
+            request.image == null -> null
+            !supportsImage(profile, request.model) ->
+                Outcome.failure(DiagCode.UNSUPPORTED, "выбранная модель не поддерживает отправку изображений")
+            request.messages.lastOrNull()?.role != ChatRole.USER ->
+                Outcome.failure(DiagCode.VALUE_INVALID, "изображение должно относиться к последнему сообщению человека")
+            else -> null
+        }
 
         fun efforts(profile: ApiProfile, model: String, outputLimit: Int? = profile.maxOutputTokens): List<String> = when (profile.kind) {
             ProviderKind.ANTHROPIC -> EFFORT_LEVELS
