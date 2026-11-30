@@ -49,7 +49,10 @@ class ProjectToolsProviderTest {
         val t = FakeTransport { FakeReply(200, if (round++ == 0) first else finalReply) }
         val p = Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.openai.com/v1"), Secret(sampleKey("api")), t) as ToolChat
         val calls = arrayListOf<String>()
-        val answer = p.chatWithTools(request, tools, Cancel(), {}) { calls += it.name; ToolResult("файл") }.valueOrNull()!!
+        val answer = p.chatWithTools(request.copy(model = "gpt-5.5", effort = "high"), tools, Cancel(), {}) {
+            calls += it.name
+            ToolResult("файл")
+        }.valueOrNull()!!
         assertEquals(listOf("read_file"), calls)
         assertEquals("Готово", answer.text)
         assertEquals(Measure.observed(7L), answer.usage.input)
@@ -59,6 +62,8 @@ class ProjectToolsProviderTest {
         assertTrue(t.bodyOf().contains("encrypted_content"))
         assertTrue(t.bodyOf().contains("function_call_output"))
         assertTrue(!t.bodyOf().contains("previous_response_id"))
+        assertEquals(2, t.calls.size)
+        for (call in t.calls) assertTrue("\"reasoning\":{\"effort\":\"high\"}" in t.bodyOf(call))
     }
 
     @Test fun incompleteOpenAiResponseNeverExecutesAPartialFunctionCall() {
@@ -146,12 +151,16 @@ class ProjectToolsProviderTest {
         val last = """{"candidates":[{"content":{"role":"model","parts":[{"text":"Готово"}]},"finishReason":"STOP"}]}"""
         val t = FakeTransport { FakeReply(200, if (n++ == 0) first else last) }
         val p = Providers.of(profile(ProviderKind.GEMINI), Secret(sampleKey("api")), t) as ToolChat
-        val answer = p.chatWithTools(request, tools, Cancel(), {}) { ToolResult("текст") }.valueOrNull()!!
+        val answer = p.chatWithTools(request.copy(model = "gemini-3-flash-preview", effort = "low"), tools, Cancel(), {}) {
+            ToolResult("текст")
+        }.valueOrNull()!!
         assertEquals("Готово", answer.text)
         assertTrue(t.bodyOf().contains("thoughtSignature"))
         assertTrue(t.bodyOf().contains("functionResponse"))
         assertTrue(t.bodyOf().contains("gemini-native"))
-        assertEquals("https://generativelanguage.googleapis.com/v1beta/models/model:generateContent", t.last.url.toString())
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent", t.last.url.toString())
+        assertEquals(2, t.calls.size)
+        for (call in t.calls) assertTrue("\"thinkingConfig\":{\"thinkingLevel\":\"LOW\"}" in t.bodyOf(call))
     }
 
     @Test fun cancellationAfterReadPreventsTheNextTool() {

@@ -48,6 +48,24 @@ class OpenAiCompatibleProviderTest {
     }
 
     @Test
+    fun effortAppliesToKnownOpenAiModelsOnly() {
+        val t = FakeTransport { FakeReply(200, stream) }
+        val model = "gpt-5.4-2026-03-05"
+        val official = profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.openai.com/v1", model = model)
+        val p = Providers.of(official, Secret(keyText), t)
+        assertEquals(listOf("none", "low", "medium", "high", "xhigh"), ApiChatOptions.efforts(official, model))
+        p.chat(request.copy(model = model, effort = "xhigh"), Cancel()) {}.valueOrNull()!!
+        assertTrue("\"reasoning_effort\":\"xhigh\"" in t.bodyOf())
+
+        val router = profile(ProviderKind.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1", model = model)
+        assertIs<Outcome.Failure>(ApiChatOptions.select(router, null, "xhigh"))
+        assertIs<Outcome.Failure>(ApiChatOptions.select(official, "gpt-5.4-chat-latest", "xhigh"))
+        assertIs<Outcome.Failure>(ApiChatOptions.select(official, "gpt-6.2-sol", "none"))
+        assertIs<Outcome.Failure>(Providers.of(router, Secret(keyText), t).chat(request.copy(model = model, effort = "xhigh"), Cancel()) {})
+        assertEquals(1, t.calls.size)
+    }
+
+    @Test
     fun otherProvidersGetMaxTokens() {
         val t = FakeTransport { FakeReply(200, stream) }
         Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1"), Secret(keyText), t).chat(request.copy(maxOutputTokens = 500), Cancel()) {}

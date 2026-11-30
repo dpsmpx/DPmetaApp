@@ -45,6 +45,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
     }
 
     override fun chat(request: ChatRequest, cancel: Cancel, onText: (String) -> Unit): Outcome<ChatReply> {
+        ApiChatOptions.effortFailure(profile, request.model, request.effort)?.let { return it }
         val messages = buildList<JsonValue> {
             request.system?.takeIf { it.isNotBlank() }?.let { add(JsonObject.of("role" to jstr("system"), "content" to jstr(it))) }
             request.messages.forEach { m -> add(JsonObject.of("role" to jstr(if (m.role == ChatRole.USER) "user" else "assistant"), "content" to jstr(m.text))) }
@@ -52,6 +53,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
         val body = linkedMapOf<String, JsonValue>("model" to jstr(request.model), "stream" to JsonBool(true), "messages" to JsonArray(messages))
         if (profile.host == OPENAI_HOST) body["stream_options"] = JsonObject.of("include_usage" to JsonBool(true))
         request.maxOutputTokens?.let { body[if (profile.host == OPENAI_HOST) "max_completion_tokens" else "max_tokens"] = JsonNumber.of(it) }
+        request.effort?.let { body["reasoning_effort"] = jstr(it) }
         (request.checkContext(JsonObject(body)) as? Outcome.Failure)?.let { return it }
         val call = HttpCall(
             "POST", url("/chat/completions"), headers + ("accept" to "text/event-stream"),
@@ -90,6 +92,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
     /** Проектные инструменты используют тот же транспорт/список адресов, ключ не уходит в процессы (D-214). */
     override fun chatWithTools(request: ChatRequest, tools: List<ToolSpec>, cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply> {
         if (tools.isEmpty()) return chat(request, cancel, onText)
+        ApiChatOptions.effortFailure(profile, request.model, request.effort)?.let { return it }
         if (profile.host == OPENAI_HOST) return responses(request, tools, cancel, onText, run)
         val messages = buildList<JsonValue> {
             request.system?.takeIf { it.isNotBlank() }?.let { add(JsonObject.of("role" to jstr("system"), "content" to jstr(it))) }
@@ -137,6 +140,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
                 "tools" to JsonArray(tools.map { t -> JsonObject(ToolLoop.schema(t).fields + mapOf("type" to jstr("function"), "strict" to JsonBool(false))) }))
             request.system?.let { body["instructions"] = jstr(it) }
             request.maxOutputTokens?.let { body["max_output_tokens"] = JsonNumber.of(it) }
+            request.effort?.let { body["reasoning"] = JsonObject.of("effort" to jstr(it)) }
             (request.checkContext(JsonObject(body)) as? Outcome.Failure)?.let { return@turn it }
             val reply = when (val r = json(HttpCall("POST", url("/responses"), headers, CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret()), cancel)) {
                 is Outcome.Failure -> return@turn r

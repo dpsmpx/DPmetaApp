@@ -49,6 +49,20 @@ class GeminiProviderTest {
     }
 
     @Test
+    fun effortUsesGeminiThinkingLevelWithTheExistingOutputLimit() {
+        val t = FakeTransport { FakeReply(200, stream) }
+        val account = profile(ProviderKind.GEMINI, model = "gemini-3.1-pro-preview")
+        val model = "models/gemini-3-flash-preview"
+        val selected = ApiChatOptions.select(account, model, "minimal").valueOrNull()!!
+        provider(t).chat(request.copy(model = selected.model, effort = selected.effort), Cancel()) {}.valueOrNull()!!
+        assertTrue("\"generationConfig\":{\"maxOutputTokens\":256,\"thinkingConfig\":{\"thinkingLevel\":\"MINIMAL\"}}" in t.bodyOf())
+
+        assertIs<Outcome.Failure>(ApiChatOptions.select(account, null, "minimal"))
+        assertIs<Outcome.Failure>(provider(t).chat(request.copy(model = "gemini-2.5-flash", effort = "low"), Cancel()) {})
+        assertEquals(1, t.calls.size)
+    }
+
+    @Test
     fun safetyAndBlockedPrompt() {
         val safety = stream.replace("\"STOP\"", "\"SAFETY\"")
         assertEquals(StopKind.REFUSAL, provider(FakeTransport { FakeReply(200, safety) }).chat(request, Cancel()) {}.valueOrNull()!!.stop)

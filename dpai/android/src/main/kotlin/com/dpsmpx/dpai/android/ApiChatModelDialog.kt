@@ -73,7 +73,7 @@ internal fun ApiChatModelDialog(
     val models = (catalog as? Outcome.Success)?.value.orEmpty()
         .filter { it.id != profile.model && it.id.isNotBlank() && ApiProfiles.validModel(it.id) }.distinctBy { it.id }
     val visible = models.filter { query.isBlank() || it.id.contains(query.trim(), ignoreCase = true) || it.name?.contains(query.trim(), ignoreCase = true) == true }
-    val efforts = ApiChatOptions.efforts(profile.kind)
+    val efforts = ApiChatOptions.efforts(profile, current)
     val alternative = model != null && model != profile.model
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -105,6 +105,8 @@ internal fun ApiChatModelDialog(
                                     label = { Text(stringResource(R.string.chat_effort_default)) })
                                 for (level in efforts) FilterChip(selected = depth == level, onClick = { depth = level }, label = { Text(level) })
                             }
+                        } else if (allowed(current)) {
+                            Text(stringResource(R.string.chat_effort_unavailable), style = MaterialTheme.typography.bodySmall)
                         }
                         if (alternative && fullAccess) Text(stringResource(R.string.chat_model_revoke_access), color = MaterialTheme.colorScheme.error)
                     }
@@ -130,7 +132,7 @@ internal fun ApiChatModelDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = allowed(current), onClick = { onApply(model, depth, revision.takeIf { canHandover && autoHandover }) }) {
+            TextButton(enabled = allowed(current), onClick = { onApply(model, depth?.takeIf { it in efforts }, revision.takeIf { canHandover && autoHandover }) }) {
                 Text(stringResource(R.string.chat_model_apply))
             }
         },

@@ -9,19 +9,53 @@ import com.dpsmpx.dpai.core.result.Outcome
 /** Параметры запроса API-чата. Изменение модели здесь не меняет профиль. */
 class ApiChatOptions private constructor(val model: String, val effort: String?) {
     companion object {
-        fun efforts(kind: ProviderKind): List<String> = when (kind) {
+        private val lowToHigh = listOf("low", "medium", "high")
+        private val throughXHigh = lowToHigh + "xhigh"
+        private val throughMax = throughXHigh + "max"
+        private val fromNone = listOf("none") + throughXHigh
+        private val fromMinimal = listOf("minimal") + lowToHigh
+        private val datedSnapshot = Regex("-20[0-9]{2}-[0-9]{2}-[0-9]{2}$")
+
+        fun efforts(profile: ApiProfile, model: String): List<String> = when (profile.kind) {
             ProviderKind.ANTHROPIC -> EFFORT_LEVELS
-            ProviderKind.OPENAI_COMPATIBLE, ProviderKind.GEMINI -> emptyList()
+            ProviderKind.GEMINI -> geminiEfforts(model.removePrefix("models/"))
+            ProviderKind.OPENAI_COMPATIBLE -> if (profile.host == OpenAiCompatibleProvider.OPENAI_HOST) {
+                openAiEfforts(model.replace(datedSnapshot, ""))
+            } else emptyList()
         }
+
+        // Идентификаторы из таблиц провайдеров. Суффиксы preview, pro, chat и image
+        // могут означать отдельный контракт, поэтому наследования по префиксу нет.
+        private fun openAiEfforts(model: String): List<String> = when (model) {
+            "gpt-5" -> fromMinimal
+            "gpt-5.2", "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.5" -> fromNone
+            "gpt-5.6", "gpt-6-sol", "gpt-6-luna" -> listOf("none") + throughMax
+            "gpt-6-astra", "gpt-6.1-sol" -> throughMax
+            "gpt-6.2-astra", "gpt-6.2-sol" -> lowToHigh
+            else -> emptyList()
+        }
+
+        private fun geminiEfforts(model: String): List<String> = when (model) {
+            "gemini-3-pro-preview" -> listOf("low", "high")
+            "gemini-3.1-pro-preview", "gemini-3.8-flash", "gemini-4-carbon", "gemini-4-argon" -> lowToHigh
+            "gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash" -> fromMinimal
+            "gemini-4-neon", "gemini-4-hydrogen" -> throughXHigh
+            else -> emptyList()
+        }
+
+        internal fun effortFailure(profile: ApiProfile, model: String, effort: String?): Outcome.Failure? =
+            if (effort != null && effort !in efforts(profile, model)) {
+                Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "модель не поддерживает выбранное усилие")
+            } else {
+                null
+            }
 
         fun select(profile: ApiProfile, model: String?, effort: String?): Outcome<ApiChatOptions> {
             val selected = model ?: profile.model
             if (selected.isBlank() || !ApiProfiles.validModel(selected)) {
                 return Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "выберите допустимую модель ответа")
             }
-            if (effort != null && effort !in efforts(profile.kind)) {
-                return Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "провайдер не поддерживает выбранное усилие")
-            }
+            effortFailure(profile, selected, effort)?.let { return it }
             return Outcome.success(ApiChatOptions(selected, effort))
         }
     }

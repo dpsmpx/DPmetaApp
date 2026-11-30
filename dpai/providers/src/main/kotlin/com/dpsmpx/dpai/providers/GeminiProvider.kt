@@ -52,6 +52,7 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
         if (!MODEL.matches(model)) {
             return Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "имя модели Gemini — латиница, цифры и ._-", subject)
         }
+        ApiChatOptions.effortFailure(profile, model, request.effort)?.let { return it }
         val body = linkedMapOf<String, JsonValue>(
             "contents" to JsonArray(
                 request.messages.map { m ->
@@ -65,7 +66,7 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
         request.system?.takeIf { it.isNotBlank() }?.let {
             body["systemInstruction"] = JsonObject.of("parts" to JsonArray(listOf(JsonObject.of("text" to jstr(it)))))
         }
-        request.maxOutputTokens?.let { body["generationConfig"] = JsonObject.of("maxOutputTokens" to JsonNumber.of(it)) }
+        generationConfig(request)?.let { body["generationConfig"] = it }
         (request.checkContext(JsonObject(body)) as? Outcome.Failure)?.let { return it }
         val call = HttpCall(
             "POST", url("/models/$model:streamGenerateContent?alt=sse"), headers + ("accept" to "text/event-stream"),
@@ -106,13 +107,15 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
         keyMissing()?.let { return it }
         val model = request.model.removePrefix("models/")
         if (!MODEL.matches(model)) return Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "недопустимое имя модели Gemini")
+        ApiChatOptions.effortFailure(profile, model, request.effort)?.let { return it }
+        val generation = generationConfig(request)
         val messages = request.messages.map { JsonObject.of("role" to jstr(if (it.role == ChatRole.USER) "user" else "model"), "parts" to JsonArray(listOf(JsonObject.of("text" to jstr(it.text))))) }.toMutableList<JsonValue>()
         var serial = 0
         val providerIds = hashMapOf<String, String>()
         return ToolLoop.run(messages, tools, cancel, onText, turn = turn@{ history ->
             val body = linkedMapOf<String, JsonValue>("contents" to JsonArray(history), "tools" to JsonArray(listOf(JsonObject.of("functionDeclarations" to JsonArray(tools.map(ToolLoop::schema))))))
             request.system?.let { body["systemInstruction"] = JsonObject.of("parts" to JsonArray(listOf(JsonObject.of("text" to jstr(it))))) }
-            request.maxOutputTokens?.let { body["generationConfig"] = JsonObject.of("maxOutputTokens" to JsonNumber.of(it)) }
+            generation?.let { body["generationConfig"] = it }
             (request.checkContext(JsonObject(body)) as? Outcome.Failure)?.let { return@turn it }
             val reply = when (val r = json(HttpCall("POST", url("/models/$model:generateContent"), headers, CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret()), cancel)) {
                 is Outcome.Failure -> return@turn r
@@ -147,6 +150,14 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
             providerIds[call.id]?.let { fields["id"] = jstr(it) }
             JsonObject.of("functionResponse" to JsonObject(fields))
         })) }, execute = run, onUsage = request.onToolRoundUsage)
+    }
+
+    private fun generationConfig(request: ChatRequest): JsonObject? {
+        val fields = buildMap<String, JsonValue> {
+            request.maxOutputTokens?.let { put("maxOutputTokens", JsonNumber.of(it)) }
+            request.effort?.let { put("thinkingConfig", JsonObject.of("thinkingLevel" to jstr(it.uppercase()))) }
+        }
+        return fields.takeIf { it.isNotEmpty() }?.let(::JsonObject)
     }
 
     private fun inputTokens(usage: JsonObject): Long? =
