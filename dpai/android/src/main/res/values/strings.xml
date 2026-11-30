@@ -335,10 +335,6 @@
     <string name="chat_handover_needs_policy">Разрешите ещё одну модель в общем режиме MULTI_SEQUENTIAL.</string>
     <string name="chat_handover_detail">При лимите или недоступности запрос с контекстом может один раз уйти другому разрешённому профилю. При ошибке сети, после текста ответа или вызова инструмента перехода нет.</string>
     <string name="chat_handover_used">Автосмена с %1$s на %2$s · %3$s</string>
-    <string name="chat_attachment_source">Откуда приложить файлы?</string>
-    <string name="chat_attachment_text_only">Поддерживаются текстовые файлы UTF-8. Выбранный текст добавится к сообщению.</string>
-    <string name="chat_attachment_project">Из проекта</string>
-    <string name="chat_attachment_device">С устройства</string>
     <plurals name="chat_attachment_max_files">
         <item quantity="one">В одно сообщение можно приложить до %1$d файла.</item>
         <item quantity="few">В одно сообщение можно приложить до %1$d файлов.</item>

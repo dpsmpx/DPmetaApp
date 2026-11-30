@@ -29,6 +29,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.dpsmpx.dpai.chatui.ChatAttachmentSource
 import com.dpsmpx.dpai.chatui.readChatTextDocument
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
@@ -117,18 +118,10 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
     }
     val device = { launcher.launch(arrayOf("*/*")) }
     state.pick = { if (resolveProject == null) device() else chooseSource = true }
-    if (chooseSource) AlertDialog(
-        onDismissRequest = { chooseSource = false },
-        title = { Text(stringResource(R.string.chat_attachment_source)) },
-        text = { Text(stringResource(R.string.chat_attachment_text_only)) },
-        confirmButton = {
-            TextButton(onClick = { chooseSource = false; chooseProject = true }) {
-                Text(stringResource(R.string.chat_attachment_project))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { chooseSource = false; device() }) { Text(stringResource(R.string.chat_attachment_device)) }
-        },
+    if (chooseSource) ChatAttachmentSource(
+        onProject = { chooseSource = false; chooseProject = true },
+        onDevice = { chooseSource = false; device() },
+        onDismiss = { chooseSource = false },
     )
     if (chooseProject) ChatProjectPicker(state, onClose = { chooseProject = false })
     return state
@@ -177,7 +170,7 @@ private fun ChatProjectPicker(state: ChatFileAttachments, onClose: () -> Unit) {
     }
     AlertDialog(
         onDismissRequest = { if (!state.reading) onClose() },
-        title = { Text(stringResource(R.string.chat_attachment_project)) },
+        title = { Text(stringResource(com.dpsmpx.dpai.chatui.R.string.chat_attachment_project)) },
         text = {
             Column {
                 val folder = place?.let { FileNames.name(it.root.replace('\\', '/').trimEnd('/')) }.orEmpty()

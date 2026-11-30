@@ -737,7 +737,10 @@ fun PultApp(
                 top is Nav.Journal -> JournalScreen(loader, back)
                 top is Nav.Edit -> EditScreen(top.project, top.path, loader, back)
                 top is Nav.Brief -> BriefScreen(top, loader, back)
-                top is Nav.Ask -> AskScreen(top, s != null, loader, askProfileDialog, back)
+                top is Nav.Ask -> {
+                    val projects = remember(view.names) { view.names.values.distinct().sortedBy { it.lowercase() } }
+                    AskScreen(top, s != null, projects, loader, askProfileDialog, back)
+                }
                 top is Nav.Commands -> CommandsScreen(loader, back)
                 top is Nav.Branch -> {
                     val pulls = remember(s, top) { s?.let { Screens.card(it, top.project) }?.pulls?.filter { it.head == top.name }?.map { it.number }.orEmpty() }
@@ -1879,7 +1882,7 @@ fun ProjectsDialog(prompt: ProjectsPrompt, onDone: (List<String>?) -> Unit) {
 
 /** Отказ: причина словом, код и сообщение — по «Подробнее» (ТЗ, §6.9; UX-13). */
 @Composable
-private fun FailureText(what: String, f: Screens.Failure) = Column {
+internal fun FailureText(what: String, f: Screens.Failure) = Column {
     DiagnosticBlock("$what: ${f.text}", color = MaterialTheme.colorScheme.error)
     Details(f.details)
 }
@@ -2398,7 +2401,7 @@ private fun DangerDialog(title: String, losses: List<String>, name: String, type
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, askProfileDialog: AskProfileDialog?, onBack: () -> Unit) {
+private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, projects: List<String>, loader: Loader, askProfileDialog: AskProfileDialog?, onBack: () -> Unit) {
     LaunchedEffect(Unit) { loader.askOpen() }
     var profiles by remember { mutableStateOf<List<AskActions.Profile>?>(null) }
     LaunchedEffect(Unit) { loader.askProfiles { profiles = it } }
@@ -2443,17 +2446,29 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, askPro
     val attached = listOfNotNull(fromDocument) + selectedFiles
     val canCompose = pending == null && !saving
     val room = com.dpsmpx.dpai.files.ChatAttachments.MAX_FILES - selectedFiles.size - if (includeDocument) 1 else 0
-    val picker = rememberAskDevicePicker(draftKey, room, canCompose) { incoming, problems ->
+    fun addAttachments(incoming: List<AskActions.AttachedDocument>, problems: List<String>) {
+        if (pending != null) return
         var next = selectedFiles
         val errors = problems.toMutableList()
         for (document in incoming) {
-            if (document in next) continue
+            if (document == fromDocument || document in next) continue
             val expanded = next + document
             val problem = AskActions.attachmentsRefusal(listOfNotNull(fromDocument) + expanded)
             if (problem == null) next = expanded else errors += "${document.source} — $problem"
         }
         selectedFiles = next
         attachmentProblem = errors.distinct().joinToString("\n").ifEmpty { null }
+    }
+    val picker = rememberAskDevicePicker(draftKey, room, pending == null, ::addAttachments)
+    var chooseAttachmentSource by remember(draftKey, projects) { mutableStateOf(false) }
+    var chooseProjectFiles by remember(draftKey, projects) { mutableStateOf(false) }
+    if (chooseAttachmentSource && pending == null && projects.isNotEmpty()) com.dpsmpx.dpai.chatui.ChatAttachmentSource(
+        onProject = { chooseAttachmentSource = false; chooseProjectFiles = true },
+        onDevice = { chooseAttachmentSource = false; picker.pick() },
+        onDismiss = { chooseAttachmentSource = false },
+    )
+    if (chooseProjectFiles && pending == null && projects.isNotEmpty()) androidx.compose.runtime.key(draftKey, projects) {
+        AskProjectAttachmentPicker(projects, nav.project, room, loader, ::addAttachments) { chooseProjectFiles = false }
     }
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     val entries = saved?.entries.orEmpty()
@@ -2618,7 +2633,9 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, askPro
             voiceKey = draftKey,
             value = pending?.question ?: asking, onValueChange = { if (canCompose) asking = it }, canEdit = canCompose,
             canSend = canCompose && !picker.reading && !refreshingProfiles && profile != null && saved != null && filesReady, queued = running != null,
-            onAttach = picker.pick.takeIf { canCompose && !picker.reading && room > 0 },
+            onAttach = if (canCompose && saved != null && !picker.reading && room > 0) {
+                { if (projects.isEmpty()) picker.pick() else chooseAttachmentSource = true }
+            } else null,
             attachments = {
                 if (picker.reading) Text("Читаю вложения…", style = MaterialTheme.typography.labelSmall)
                 if (pending == null && selectedFiles.isNotEmpty()) {
