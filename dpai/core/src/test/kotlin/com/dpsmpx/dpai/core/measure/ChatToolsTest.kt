@@ -47,7 +47,7 @@ class ChatToolsTest {
         val partial = recording.snapshot(partial = true, maxRows = 20)!!
         assertEquals(70L, partial.tools)
         assertEquals(50L, partial.omitted)
-        assertEquals(70L, recording.snapshot()!!.calls.size)
+        assertEquals(70, recording.snapshot()!!.calls.size)
         assertNull(partial.elapsedMs)
         assertNull(partial.sumMs)
         assertEquals(ChatToolState.UNKNOWN, partial.calls.first().state)
