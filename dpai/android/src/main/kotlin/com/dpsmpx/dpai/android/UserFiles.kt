@@ -34,7 +34,6 @@ import com.dpsmpx.dpai.files.SyncReport
 import com.dpsmpx.dpai.storage.document.DocumentStore
 import com.dpsmpx.dpai.storage.vfs.NioVfs
 import com.dpsmpx.dpai.ui.AppDisk
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -158,7 +157,7 @@ class SafTree(private val context: Context, private val tree: Uri) : FileTree {
         if (d.size > maxBytes) return@guard Outcome.failure(DiagCode.VALUE_INVALID, "файл больше ${maxBytes / 1024} КиБ", path)
         val input = resolver.openInputStream(docUri(d.id)) ?: throw IOException("поток не открылся")
         // Размер у провайдера бывает неточным — предел держит и чтение.
-        input.use { readLimited(it, maxBytes) }?.let { Outcome.success(it) }
+        input.use { FileTrees.readLimited(it, maxBytes) }?.let { Outcome.success(it) }
             ?: Outcome.failure(DiagCode.VALUE_INVALID, "файл больше ${maxBytes / 1024} КиБ", path)
     }
 
@@ -211,20 +210,6 @@ class SafTree(private val context: Context, private val tree: Uri) : FileTree {
 
     private fun resolverName(): String? =
         resolver.query(docUri(rootId), arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-
-    companion object {
-        /** Поток целиком, не больше [max]; длиннее — `null`. */
-        fun readLimited(input: java.io.InputStream, max: Long): ByteArray? {
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(64 * 1024)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) return out.toByteArray()
-                out.write(buf, 0, n)
-                if (out.size() > max) return null
-            }
-        }
-    }
 }
 
 /**

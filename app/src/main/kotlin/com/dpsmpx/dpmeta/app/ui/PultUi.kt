@@ -2393,8 +2393,8 @@ private fun DangerDialog(title: String, losses: List<String>, name: String, type
 /**
  * «Спросить Claude» (F-21): модель API-профиля Anthropic из «AI» отвечает о состоянии
  * экосистемы, читая срез инструментами; ответ потоком, под ним — расход токенов. Файл
- * репозитория уходит в вопрос, только если автор открыл экран из документа и не убрал
- * его. История — на телефоне, зашифрованно. Действий отсюда нет.
+ * репозитория и файлы с устройства уходят только вместе с вопросом автора.
+ * История — на телефоне, зашифрованно. Действий отсюда нет.
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
@@ -2428,14 +2428,33 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, askPro
     var checkingPoll by remember(draftKey) { mutableStateOf(false) }
     val openPoll = saved?.openPoll()?.takeIf { poll -> ready.any { it.id == poll.profile.value && it.binding == poll.binding } }
     var clearing by remember { mutableStateOf(false) }
-    // Файл — только явным выбором: экран открыт из документа; «Убрать» — вопрос без него.
     var withFile by rememberSaveable(nav) { mutableStateOf(nav.path != null) }
-    var returnedFile by remember(draftKey) { mutableStateOf<Pair<String, String>?>(null) }
+    var selectedFiles by remember(draftKey) { mutableStateOf<List<AskActions.AttachedDocument>>(emptyList()) }
+    var attachmentProblem by remember(draftKey) { mutableStateOf<String?>(null) }
     var file by remember(nav) { mutableStateOf<Outcome<String>?>(null) }
     LaunchedEffect(nav) { if (nav.project != null && nav.path != null) loader.document(nav.project, nav.path) { file = it } }
     val fileText = (file as? Outcome.Success)?.value
     val fileWhy = fileText?.let(AskActions::fileRefusal)
-    val attached = returnedFile ?: if (nav.path != null && withFile && fileText != null) "${nav.project}:${nav.path}" to fileText else null
+    val documentPath = nav.path?.takeIf { withFile }
+    val includeDocument = documentPath != null
+    val fromDocument = if (documentPath != null && fileText != null && fileWhy == null) {
+        AskActions.AttachedDocument("${nav.project}:$documentPath", documentPath, fileText)
+    } else null
+    val attached = listOfNotNull(fromDocument) + selectedFiles
+    val canCompose = pending == null && !saving
+    val room = com.dpsmpx.dpai.files.ChatAttachments.MAX_FILES - selectedFiles.size - if (includeDocument) 1 else 0
+    val picker = rememberAskDevicePicker(draftKey, room, canCompose) { incoming, problems ->
+        var next = selectedFiles
+        val errors = problems.toMutableList()
+        for (document in incoming) {
+            if (document in next) continue
+            val expanded = next + document
+            val problem = AskActions.attachmentsRefusal(listOfNotNull(fromDocument) + expanded)
+            if (problem == null) next = expanded else errors += "${document.source} — $problem"
+        }
+        selectedFiles = next
+        attachmentProblem = errors.distinct().joinToString("\n").ifEmpty { null }
+    }
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     val entries = saved?.entries.orEmpty()
     LaunchedEffect(entries.size, running != null) { if (entries.isNotEmpty() || running != null) list.animateScrollToItem(entries.size + 1) }
@@ -2525,7 +2544,7 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, askPro
                 com.dpsmpx.dpai.chatui.ChatMessageView(
                     com.dpsmpx.dpai.ui.ChatLine(e.text, "", mine = e.user, work = e.chatWork), failed = e.failed, author = e.model,
                     metadata = buildList {
-                        e.file?.let { add("Файл: $it") }
+                        e.files.forEach { add("Файл: ${it.source}") }
                         e.note?.let { add(it) }
                     },
                     poll = poll?.let { question ->
@@ -2535,8 +2554,8 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, askPro
                     },
                     artifacts = { rendered ->
                         val question = entries.getOrNull(i - 1)
-                        val document = remember(e, question, rendered) { AskActions.artifact(e, question, rendered) }
-                        document?.let { com.dpsmpx.dpai.chatui.ChatArtifactCard(AskArtifactFile(it)) }
+                        val documents = remember(e, question, rendered) { AskActions.artifacts(e, question, rendered) }
+                        for (document in documents) com.dpsmpx.dpai.chatui.ChatArtifactCard(AskArtifactFile(document))
                     },
                 )
             }
@@ -2552,7 +2571,8 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, askPro
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(AskSession.queueProblem ?: "Отправится после текущего ответа", style = MaterialTheme.typography.labelSmall)
-                    pending.file?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall) }
+                    if (pending.files.isNotEmpty()) Text(pending.files.joinToString { it.source },
+                        maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
                 }
                 TextButton(enabled = !saving, onClick = {
                     AskSession.returnToDraft(pending) { result ->
@@ -2562,41 +2582,59 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, askPro
                                 val q = result.value
                                 asking = q.question
                                 com.dpsmpx.dpai.ui.ChatDrafts.set(draftKey, q.question)
-                                returnedFile = q.file?.let { name -> q.fileText?.let { name to it } }
+                                selectedFiles = q.files
                                 withFile = false
+                                attachmentProblem = null
                                 submissionProblem = null
                             }
                         }
                     }
                 }) { Text("Вернуть в черновик") }
             }
-        } else if (returnedFile != null || nav.path != null && withFile) {
+        } else if (includeDocument) {
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text(
-                    returnedFile?.first ?: ("Файл: ${nav.project}:${nav.path}" + when {
+                    "Файл: ${nav.project}:${nav.path}" + when {
                         file == null -> " — читаю…"
                         file is Outcome.Failure -> " — не прочитан"
                         fileWhy != null -> " — $fileWhy"
                         else -> " (${fileText?.length ?: 0} знаков)"
-                    }),
+                    },
                     Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                    color = if (returnedFile == null && (file is Outcome.Failure || fileWhy != null)) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    color = if (file is Outcome.Failure || fileWhy != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                 )
-                TextButton(enabled = !saving, onClick = { withFile = false; returnedFile = null }) { Text("Убрать") }
+                TextButton(enabled = !saving && !picker.reading, onClick = { withFile = false }) { Text("Убрать") }
             }
         }
         submissionProblem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        val fileReady = returnedFile != null || !(nav.path != null && withFile) || (fileText != null && fileWhy == null)
-        val canCompose = pending == null && !saving
+        val limitProblem = AskActions.attachmentsRefusal(attached)
+        (limitProblem ?: attachmentProblem)?.let {
+            Text(it, Modifier.heightIn(max = 80.dp).verticalScroll(rememberScrollState()),
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        val filesReady = (!includeDocument || fromDocument != null) && limitProblem == null
         saved?.let { com.dpsmpx.dpai.chatui.ChatTotalUsage(remember(it) { it.tokens }) }
         com.dpsmpx.dpai.chatui.ChatComposer(
             voiceKey = draftKey,
             value = pending?.question ?: asking, onValueChange = { if (canCompose) asking = it }, canEdit = canCompose,
-            canSend = canCompose && !refreshingProfiles && profile != null && saved != null && fileReady, queued = running != null,
+            canSend = canCompose && !picker.reading && !refreshingProfiles && profile != null && saved != null && filesReady, queued = running != null,
+            onAttach = picker.pick.takeIf { canCompose && !picker.reading && room > 0 },
+            attachments = {
+                if (picker.reading) Text("Читаю вложения…", style = MaterialTheme.typography.labelSmall)
+                if (pending == null && selectedFiles.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (document in selectedFiles) FilterChip(
+                            selected = true, enabled = canCompose && !picker.reading,
+                            onClick = { selectedFiles = selectedFiles - document; attachmentProblem = null },
+                            label = { Text(document.source + " ✕", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                }
+            },
             onStop = if (running != null) ({ AskSession.stop() }) else null,
             onSend = {
                 val p = profile ?: return@ChatComposer
-                val prompt = AskActions.Prompt(p.id, model, effort, asking, attached?.first, attached?.second, p.binding)
+                val prompt = AskActions.Prompt(p.id, model, effort, asking, attached, p.binding)
                 loader.askSend(prompt, running?.id) { result ->
                     when (result) {
                         is Outcome.Failure -> submissionProblem = result.errors.first().message
@@ -2604,7 +2642,8 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, askPro
                             asking = ""
                             com.dpsmpx.dpai.ui.ChatDrafts.set(draftKey, null)
                             withFile = false
-                            returnedFile = null
+                            selectedFiles = emptyList()
+                            attachmentProblem = null
                             submissionProblem = null
                         }
                     }

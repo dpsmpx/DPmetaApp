@@ -103,38 +103,43 @@ class AskActionsTest {
     fun contextSkipsFailedAnswersAndCarriesTheFile() {
         val entries = listOf(
             AskActions.Entry(false, "осиротевший ответ", 1),
-            AskActions.Entry(true, "Что в файле?", 2, file = "Alpha:TODO.md", fileText = "- пункт"),
+            AskActions.Entry(true, "Что в файле?", 2, files = listOf(AskActions.AttachedDocument("Alpha:TODO.md", "TODO.md", "- пункт"))),
             AskActions.Entry(false, "оборванный", 3, failed = true),
             AskActions.Entry(true, "А теперь?", 4),
             AskActions.Entry(false, "Вот так.", 5),
         )
         val turns = AskActions.turns(entries)
         assertEquals(listOf(true, true, false), turns.map { it.user }, "первой — реплика человека; неудачный ответ не уходит")
-        assertEquals("Что в файле?\n\n<file source=\"Alpha:TODO.md\">\n- пункт\n</file>", turns.first().text)
+        assertEquals("Что в файле?\n\nФайл «Alpha:TODO.md»:\n```\n- пункт\n```", turns.first().text)
         assertEquals(null, AskActions.fileRefusal("x".repeat(AskActions.MAX_FILE_CHARS)))
         assertTrue(AskActions.fileRefusal("x".repeat(AskActions.MAX_FILE_CHARS + 1)) != null, "длинный файл не режется молча")
     }
 
     @Test
     fun artifactUsesOnlyTheDocumentAttachedToItsQuestion() {
-        val question = AskActions.Entry(true, "Что в файле?", 1, file = "Alpha:docs/note.md", fileText = "снимок текста")
+        val document = AskActions.AttachedDocument("Alpha:docs/note.md", "docs/note.md", "снимок текста")
+        val phone = AskActions.AttachedDocument("Устройство:note.md", "note.md", "выбранный файл")
+        val question = AskActions.Entry(true, "Что в файлах?", 1, files = listOf(document, phone))
         val reply = AskActions.Entry(false, "[Скачать](artifact:attached)", 2)
         val stored = AskActions.fromJson(AskActions.toJson(AskActions.Saved(listOf(question, reply)))).valueOrNull()!!.entries
         val markdown = com.dpsmpx.dpai.ui.Markdown.render(reply.text)
-        val artifact = AskActions.artifact(stored[1], stored[0], markdown)
-        assertEquals(AskActions.AttachedDocument("Alpha:docs/note.md", "docs/note.md", "снимок текста"), artifact)
-        assertTrue("(artifact:attached)" in AskActions.system(snapshot(), artifact))
+        assertEquals(listOf(document), AskActions.artifacts(stored[1], stored[0], markdown))
+        val links = "[2](artifact:attached-2) [1](artifact:attached) [9](artifact:attached-9) [Путь](artifact:note.md)"
+        assertEquals(listOf(document, phone), AskActions.artifacts(stored[1], stored[0], com.dpsmpx.dpai.ui.Markdown.render(links)))
+        assertTrue("(artifact:attached)" in AskActions.system(snapshot(), question.files))
+        assertTrue("(artifact:attached-2)" in AskActions.system(snapshot(), question.files))
         assertFalse("(artifact:attached)" in AskActions.system(snapshot()))
-        assertEquals(null, AskActions.artifact(reply, question.copy(file = null, fileText = null), markdown))
-        assertEquals(null, AskActions.artifact(reply, reply, markdown))
-        assertEquals(null, AskActions.artifact(reply.copy(failed = true), question, markdown))
+        assertTrue(AskActions.artifacts(reply, question.copy(files = emptyList()), markdown).isEmpty())
+        assertTrue(AskActions.artifacts(reply, reply, markdown).isEmpty())
+        assertTrue(AskActions.artifacts(reply.copy(failed = true), question, markdown).isEmpty())
         for (text in listOf("[Другой файл](artifact:docs/note.md)", "[Ссылка](https://example.org/note.md)", "`${reply.text}`")) {
-            assertEquals(null, AskActions.artifact(reply.copy(text = text), question, com.dpsmpx.dpai.ui.Markdown.render(text)))
+            assertTrue(AskActions.artifacts(reply.copy(text = text), question, com.dpsmpx.dpai.ui.Markdown.render(text)).isEmpty())
         }
-        for (file in listOf("Alpha:../note.md", "Alpha:.env", "Alpha:figure.png")) {
-            assertEquals(null, AskActions.artifact(reply, question.copy(file = file), markdown))
+        for (path in listOf("../note.md", ".env", "figure.png")) {
+            val refused = question.copy(files = listOf(document.copy(source = "Alpha:$path", path = path)))
+            assertTrue(AskActions.artifacts(reply, refused, markdown).isEmpty())
         }
-        assertEquals(null, AskActions.artifact(reply, question.copy(fileText = "не текст\u0000"), markdown))
+        assertTrue(AskActions.artifacts(reply, question.copy(files = listOf(document.copy(text = "не текст\u0000"))), markdown).isEmpty())
     }
 
     @Test
@@ -152,7 +157,7 @@ class AskActionsTest {
     fun historyRoundTripIsStrict() {
         val saved = AskActions.Saved(
             listOf(
-                AskActions.Entry(true, "Вопрос", 1, file = "Alpha:TODO.md", fileText = "текст"),
+                AskActions.Entry(true, "Вопрос", 1, files = listOf(AskActions.AttachedDocument("Alpha:TODO.md", "TODO.md", "текст"))),
                 AskActions.Entry(false, "Ответ", 2, "claude-opus-5-5", "оборван по пределу длины ответа", false, 10, 20),
             ),
             "acc_1", "claude-opus-5-5", "high",
@@ -164,6 +169,33 @@ class AskActionsTest {
         assertEquals(DiagCode.FORMAT_UNRECOGNIZED, assertIs<Outcome.Failure>(read("""{"format":"dpai.api-chats","version":1}""")).errors.single().code)
         assertEquals(DiagCode.VALUE_INVALID, assertIs<Outcome.Failure>(read("""{"format":"dpmeta.ask","version":1,"entries":[{"role":"system","text":"x","at":1}]}""")).errors.single().code)
         assertEquals(null, read("""{"format":"dpmeta.ask","version":1,"effort":"ultra","entries":[]}""").valueOrNull()!!.effort, "неизвестный effort — умолчание модели")
+    }
+
+    @Test
+    fun oldDocumentAndQueuedSnapshotMigrateWithoutChangingTheirLink() {
+        val old = """{"format":"dpmeta.ask","version":5,"entries":[{"role":"user","text":"Вопрос","at":1,"file":"Alpha:docs/note.md","fileText":"снимок"}],
+            "queued":{"profile":"profile","model":"model","question":"Следующий","file":"Beta:README.md","fileText":"очередь"}}"""
+        val restored = AskActions.fromJson(input(old)).valueOrNull()!!
+        val note = AskActions.AttachedDocument("Alpha:docs/note.md", "docs/note.md", "снимок")
+        assertEquals(listOf(note), restored.entries.single().files)
+        assertEquals(listOf(AskActions.AttachedDocument("Beta:README.md", "README.md", "очередь")), restored.queued!!.files)
+        val link = "[Документ](artifact:attached)"
+        val reply = AskActions.Entry(false, link, 2)
+        assertEquals(listOf(note), AskActions.artifacts(reply, restored.entries.single(), com.dpsmpx.dpai.ui.Markdown.render(link)))
+        val encoded = AskActions.toJson(restored)
+        assertEquals(restored, AskActions.fromJson(encoded).valueOrNull())
+        assertIs<Outcome.Failure>(AskActions.fromJson(input(CanonicalJson.write(encoded).replace("\"files\":[", "\"file\":\"legacy\",\"files\":["))))
+    }
+
+    @Test
+    fun attachmentLimitsApplyToAllSnapshotsTogether() {
+        val base = AskActions.AttachedDocument("Alpha:test.txt", "test.txt", "text")
+        val prompt = AskActions.Prompt("profile", "model", null, "Сравни", emptyList(), null)
+        assertNull(prompt.copy(files = listOf(base, base.copy(text = "другие данные"))).refusal())
+        assertTrue(prompt.copy(files = List(com.dpsmpx.dpai.files.ChatAttachments.MAX_FILES + 1) { base }).refusal() != null)
+        val large = base.copy(text = "a".repeat(AskActions.MAX_FILE_CHARS))
+        assertNull(prompt.copy(files = listOf(large)).refusal())
+        assertTrue(prompt.copy(files = listOf(large, base)).refusal() != null)
     }
 
     @Test

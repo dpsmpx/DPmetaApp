@@ -1,8 +1,5 @@
 package com.dpsmpx.dpai.android
 
-import android.content.Context
-import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +29,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.dpsmpx.dpai.chatui.readChatTextDocument
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.result.map
@@ -40,7 +38,6 @@ import com.dpsmpx.dpai.files.ChatAttachments
 import com.dpsmpx.dpai.files.FileEntry
 import com.dpsmpx.dpai.files.FileNames
 import com.dpsmpx.dpai.files.TextFile
-import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -108,7 +105,9 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                 state.error = null
                 val room = (ChatAttachments.MAX_FILES - state.files.size).coerceAtLeast(0)
                 for (uri in uris.take(room)) {
-                    state.add(withContext(Dispatchers.IO) { readAttachment(context, uri) })
+                    state.add(withContext(Dispatchers.IO) {
+                        readChatTextDocument(context, uri).map { ChatFileAttachments.Entry(it.name, it.text) }
+                    })
                     state.error?.let(errors::add)
                 }
                 if (uris.size > room) errors += maxFiles
@@ -242,24 +241,4 @@ private fun ChatProjectPicker(state: ChatFileAttachments, onClose: () -> Unit) {
         },
         dismissButton = { TextButton(enabled = !state.reading, onClick = onClose) { Text(stringResource(R.string.routing_cancel)) } },
     )
-}
-
-private fun readAttachment(context: Context, uri: Uri): Outcome<ChatFileAttachments.Entry> {
-    val max = ChatAttachments.MAX_BYTES
-    val name = try {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-    } catch (_: SecurityException) { null }
-    catch (_: IllegalArgumentException) { null }
-    val label = name.orEmpty().filterNot(Char::isISOControl).take(255).ifBlank { "файл" }
-    val bytes = try {
-        context.contentResolver.openInputStream(uri)?.use { SafTree.readLimited(it, max) }
-    } catch (e: IOException) {
-        return Outcome.failure(DiagCode.STORAGE_IO_FAILED, "не прочитан: ${e.javaClass.simpleName}", label)
-    } catch (e: SecurityException) {
-        return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "нет доступа: ${e.javaClass.simpleName}", label)
-    } catch (_: IllegalArgumentException) {
-        return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "адрес файла недоступен", label)
-    } ?: return Outcome.failure(DiagCode.VALUE_INVALID, "файл недоступен или больше ${max / 1024} КиБ", label)
-    return TextFile.decode(bytes, max).map { ChatFileAttachments.Entry(label, it) }
 }

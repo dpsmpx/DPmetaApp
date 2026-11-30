@@ -2,6 +2,8 @@ package com.dpsmpx.dpai.files
 
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 
 /** Размер и время изменения файла (мс): по ним синхронизация видит, что файл менялся (D-99). */
 data class FileMeta(val size: Long, val modified: Long)
@@ -31,6 +33,18 @@ interface FileTree {
 }
 
 object FileTrees {
+    /** Снимок потока целиком. Более длинный файл не возвращается частично. */
+    fun readLimited(input: InputStream, max: Long): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) return out.toByteArray()
+            if (out.size().toLong() + count > max) return null
+            out.write(buffer, 0, count)
+        }
+    }
+
     /**
      * Все файлы дерева: путь → сведения. Больше [maxFiles] — отказ: копия
      * без части файлов выглядела бы целой. Негодные имена (`FileNames`)

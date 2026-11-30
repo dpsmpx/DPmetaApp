@@ -47,16 +47,20 @@ class AskStoreTest {
         val vfs = NioVfs(dir)
         val store = AskStore(vfs, keyProvider = { key })
         val prior = AskActions.Entry(true, "Первый вопрос", 1)
-        val prompt = AskActions.Prompt("profile", "model", "high", "Отложенный вопрос 🧩", "Alpha:README.md",
-            "private snapshot", "ac".repeat(32))
+        val files = listOf(
+            AskActions.AttachedDocument("Alpha:README.md", "README.md", "private snapshot"),
+            AskActions.AttachedDocument("Устройство:notes.txt", "notes.txt", "saved device text"),
+        )
+        val prompt = AskActions.Prompt("profile", "model", "high", "Отложенный вопрос 🧩", files, "ac".repeat(32))
         val saved = AskActions.Saved(listOf(prior), queued = prompt)
         assertIs<Outcome.Success<Unit>>(store.save(saved))
         val disk = vfs.read("ask.sealed")!!.decodeToString()
         assertFalse(prompt.question in disk)
         assertFalse("private snapshot" in disk)
+        assertFalse("saved device text" in disk)
         assertEquals(saved, AskStore(NioVfs(dir), keyProvider = { key }).load().valueOrNull())
 
-        val delivered = saved.copy(entries = listOf(prior, AskActions.Entry(true, prompt.question, 2, file = prompt.file, fileText = prompt.fileText)), queued = null)
+        val delivered = saved.copy(entries = listOf(prior, AskActions.Entry(true, prompt.question, 2, files = prompt.files)), queued = null)
         val torn = object : Vfs by vfs {
             override fun rename(from: String, to: String) { throw IOException("replacement failed") }
         }

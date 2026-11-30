@@ -225,7 +225,7 @@ object AskSession {
 
     private fun start(current: AskActions.Saved, bridge: Bridge, snapshot: () -> AskActions.Snapshot, prompt: AskActions.Prompt,
                       source: Source, done: (Outcome<Unit>) -> Unit = {}) {
-        val asked = AskActions.Entry(true, prompt.question.trim(), Clock.SYSTEM.now().epochMillis, file = prompt.file, fileText = prompt.fileText)
+        val asked = AskActions.Entry(true, prompt.question.trim(), Clock.SYSTEM.now().epochMillis, files = prompt.files)
         val next = current.plus(asked).copy(profile = prompt.profile,
             model = prompt.model, effort = prompt.effort, queued = current.queued.takeIf { source == Source.POLL })
         // Реплика и состояние опроса или очереди записываются вместе до сетевого вызова.
@@ -250,7 +250,7 @@ object AskSession {
             val started = Clock.SYSTEM.monotonicNanos()
             var measured = ChatTokens()
             val activity = ChatTools.Recorder(Clock.SYSTEM)
-            val request = AskActions.Request(prompt.profile, prompt.model, prompt.effort, AskActions.system(snap, AskActions.attachedDocument(asked)),
+            val request = AskActions.Request(prompt.profile, prompt.model, prompt.effort, AskActions.system(snap, asked.files),
                 AskActions.turns(current.entries), AskActions.TOOLS, prompt.binding.takeIf { source != Source.DIRECT },
                 onToolRoundUsage = { input, output -> measured += ChatTokens.of(input, output) })
             val text = StringBuilder()
