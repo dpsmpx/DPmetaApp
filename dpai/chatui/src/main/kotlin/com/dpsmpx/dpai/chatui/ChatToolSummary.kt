@@ -53,7 +53,7 @@ fun ChatToolSummary(summary: ChatTools) {
                 })
                 val title = if (call.command) stringResource(R.string.chat_tools_command, call.name) else call.name
                 Text(title, style = MaterialTheme.typography.labelMedium)
-                call.purpose?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                Text(call.purpose ?: stringResource(R.string.chat_tools_unknown_purpose), style = MaterialTheme.typography.bodySmall)
                 val result = stringResource(R.string.chat_tools_detail, state, chatDuration(call.durationMs), call.resultBytes?.toString() ?: "?")
                 val exit = call.exitCode?.let { stringResource(R.string.chat_tools_exit, it) }
                 Text(listOfNotNull(result, exit).joinToString(" · "), style = MaterialTheme.typography.labelSmall,

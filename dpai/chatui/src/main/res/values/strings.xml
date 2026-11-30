@@ -42,4 +42,5 @@
     <string name="chat_tools_partial">Доступна часть событий хода</string>
     <string name="chat_tools_exit">Код выхода %1$d</string>
     <string name="chat_tools_more">Показать ещё</string>
+    <string name="chat_tools_unknown_purpose">Назначение неизвестно</string>
 </resources>

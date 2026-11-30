@@ -42,4 +42,5 @@
     <string name="chat_tools_partial">Only part of the turn was observed</string>
     <string name="chat_tools_exit">Exit code %1$d</string>
     <string name="chat_tools_more">Show more</string>
+    <string name="chat_tools_unknown_purpose">Purpose unknown</string>
 </resources>
