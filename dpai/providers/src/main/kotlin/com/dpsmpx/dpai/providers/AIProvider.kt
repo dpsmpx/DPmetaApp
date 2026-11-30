@@ -39,6 +39,8 @@ data class ChatRequest(
     val onToolRoundUsage: ((input: Long?, output: Long?) -> Unit)? = null,
     /** Изображение только к последней реплике человека в этом ходе. */
     val image: ChatImage? = null,
+    /** PDF только к последней реплике человека в этом ходе. */
+    val pdf: ChatPdf? = null,
 )
 
 /** Инструмент для модели (D-118): имя, когда его звать, схема входа (JSON Schema). */

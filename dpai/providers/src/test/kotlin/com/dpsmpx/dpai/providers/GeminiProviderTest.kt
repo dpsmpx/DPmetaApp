@@ -91,6 +91,44 @@ class GeminiProviderTest {
     }
 
     @Test
+    fun pdfAndImageAreInTheLatestGeminiUserMessageOnly() {
+        val pdf = sampleChatPdf()
+        val image = sampleChatImage(5000)
+        val t = FakeTransport { FakeReply(200, stream) }
+        val p = provider(t)
+        val visual = request.copy(model = "models/gemini-4-hydrogen", pdf = pdf, image = image,
+            inputBudget = ContextInputBudget(2000, 4000))
+        assertIs<Outcome.Success<ChatReply>>(p.chat(visual, Cancel()) {})
+        val contents = JsonParser().parse(t.bodyOf()).valueOrNull().obj()?.get("contents").arr()
+        assertEquals(listOf("Привет", "Здравствуйте"), contents.dropLast(1).map {
+            it.obj()?.get("parts").arr().single().obj()?.get("text").str()
+        })
+        val parts = contents.last().obj()?.get("parts").arr()
+        val document = parts.first().obj()?.get("inlineData").obj()
+        assertEquals(ChatPdf.MEDIA_TYPE, document?.get("mimeType").str())
+        assertEquals(pdf.base64, document?.get("data").str())
+        assertEquals("Ещё", parts[1].obj()?.get("text").str())
+        assertEquals("image/png", parts[2].obj()?.get("inlineData").obj()?.get("mimeType").str())
+        assertFalse(pdf.name in t.bodyOf())
+        assertIs<Outcome.Success<ChatReply>>(p.chat(visual.copy(image = null, pdf = null), Cancel()) {})
+        assertFalse("inlineData" in t.bodyOf())
+    }
+
+    @Test
+    fun invalidPdfAndUnsupportedDestinationsNeverReachTheNetwork() {
+        val pdf = sampleChatPdf()
+        assertIs<Outcome.Failure>(ChatPdf.fromBytes("large.pdf", ChatPdf.MAX_PAGES + 1, "%PDF-1.7".toByteArray()))
+        assertIs<Outcome.Failure>(ChatPdf.fromBytes("wrong.pdf", 1, "Not a PDF".toByteArray()))
+        assertIs<Outcome.Failure>(ChatPdf.fromBase64("wrong.pdf", 1, "broken base64"))
+        val t = FakeTransport { error("PDF не должен попасть в сеть") }
+        val visual = request.copy(model = "gemini-3.8-live", pdf = pdf)
+        assertEquals(DiagCode.UNSUPPORTED, provider(t).chat(visual, Cancel()) {}.errors.single().code)
+        val anthropic = Providers.of(profile(ProviderKind.ANTHROPIC), key, t)
+        assertEquals(DiagCode.UNSUPPORTED, anthropic.chat(visual.copy(model = "claude-opus-5-5"), Cancel()) {}.errors.single().code)
+        assertTrue(t.calls.isEmpty())
+    }
+
+    @Test
     fun effortUsesGeminiThinkingLevelWithTheExistingOutputLimit() {
         val t = FakeTransport { FakeReply(200, stream) }
         val account = profile(ProviderKind.GEMINI, model = "gemini-3.1-pro-preview")
@@ -181,3 +219,6 @@ class GeminiProviderTest {
         assertEquals(DiagCode.PROVIDER_RATE_LIMITED, assertIs<Outcome.Failure>(provider(FakeTransport { FakeReply(200, inStream) }).chat(request, Cancel()) {}).errors.single().code)
     }
 }
+
+internal fun sampleChatPdf(pages: Int = 3): ChatPdf =
+    ChatPdf.fromBytes("report.pdf", pages, "%PDF-1.7".toByteArray().copyOf(5000)).valueOrNull()!!

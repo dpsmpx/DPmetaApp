@@ -26,7 +26,7 @@ internal class AdmittedProvider(
 
     private fun admitted(request: ChatRequest, run: () -> Outcome<ChatReply>): Outcome<ChatReply> {
         if (request.model.isBlank()) return Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "модель ответа не выбрана")
-        ApiChatOptions.imageFailure(profile, request)?.let { return it }
+        ApiChatOptions.attachmentFailure(profile, request)?.let { return it }
         val ref = try { AiModelRef.api(profile, request.model) } catch (_: IllegalArgumentException) {
             return Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "неверное имя модели ответа")
         }

@@ -274,4 +274,27 @@ class ProjectToolsProviderTest {
         assertTrue("thoughtSignature" in t.bodyOf(t.calls[1]))
         assertTrue("содержимое файла" in t.bodyOf(t.calls[1]))
     }
+
+    @Test fun geminiKeepsThePdfAndUsesThePageBudgetInToolRounds() {
+        val pdf = sampleChatPdf()
+        val account = profile(ProviderKind.GEMINI)
+        assertEquals(1680L, ApiChatOptions.estimatedAttachmentTokens(account, "gemini-4-carbon", null, pdf))
+        assertEquals(774L, ApiChatOptions.estimatedAttachmentTokens(account, "models/gemini-2.5-flash-lite", null, pdf))
+        val first = """{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"read_file","args":{}},"thoughtSignature":"signed"}]},"finishReason":"STOP"}]}"""
+        val last = """{"candidates":[{"content":{"role":"model","parts":[{"text":"Готово"}]},"finishReason":"STOP"}]}"""
+        var round = 0
+        val t = FakeTransport { FakeReply(200, if (round++ == 0) first else last) }
+        val p = Providers.of(account, Secret(sampleKey("api")), t) as ToolChat
+        val visual = request.copy(model = "gemini-4-carbon", pdf = pdf, inputBudget = ContextInputBudget(2000, 3000))
+        assertEquals("Готово", p.chatWithTools(visual, tools, Cancel(), {}) { ToolResult("результат") }.valueOrNull()?.text)
+        val histories = t.calls.map { JsonParser().parse(t.bodyOf(it)).valueOrNull().obj()?.get("contents").arr() }
+        assertEquals(2, histories.size)
+        assertEquals(histories.first().single(), histories.last().first())
+        assertTrue(pdf.base64 in t.bodyOf(t.calls[1]))
+        assertTrue("результат" in t.bodyOf(t.calls[1]))
+        val restricted = visual.copy(inputBudget = ContextInputBudget(2000, 1680))
+        val failure = p.chatWithTools(restricted, tools, Cancel(), {}) { error("Бюджет закончился") }
+        assertEquals(com.dpsmpx.dpai.core.diagnostics.DiagCode.CONTEXT_BUDGET_EXCEEDED, failure.errors.single().code)
+        assertEquals(2, t.calls.size)
+    }
 }

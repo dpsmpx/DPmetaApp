@@ -36,6 +36,7 @@ import com.dpsmpx.dpai.accounts.AiModelRef
 import com.dpsmpx.dpai.providers.ApiChatFallback
 import com.dpsmpx.dpai.providers.ApiChatOptions
 import com.dpsmpx.dpai.providers.ChatImage
+import com.dpsmpx.dpai.providers.ChatPdf
 import com.dpsmpx.dpai.providers.Cancel
 import com.dpsmpx.dpai.providers.ChatEntry
 import com.dpsmpx.dpai.providers.ChatHandoff
@@ -90,6 +91,7 @@ object ModelsStore {
         val effort: String?,
         val handoverRevision: String?,
         val image: ChatImage? = null,
+        val pdf: ChatPdf? = null,
     )
 
     /** Только живой ход даёт право продолжить автоматически. После восстановления ждём человека. */
@@ -472,7 +474,7 @@ object ModelsStore {
     }
 
     @Synchronized
-    private fun nextChatAttempt(conv: Conversation, from: AiModelRef, revision: String, cancel: Cancel, image: ChatImage?): ChatAttempt? {
+    private fun nextChatAttempt(conv: Conversation, from: AiModelRef, revision: String, cancel: Cancel, message: Submission): ChatAttempt? {
         val gate = AiAdmission.global
         val policy = gate.snapshot().policy ?: return null
         if (policy.revision != revision || cancel.cancelled || chatFullAccess(conv.id)) return null
@@ -482,7 +484,7 @@ object ModelsStore {
             val profile = profileFlow.value.firstOrNull { it.id == candidate.profile } ?: continue
             val model = candidate.model ?: continue
             if (AiModelRef.api(profile, model) != candidate) continue
-            if (ApiChatOptions.imageFailure(profile, model, image) != null) continue
+            if (ApiChatOptions.attachmentFailure(profile, model, message.image, message.pdf) != null) continue
             if (Providers.keyRequired(profile.kind) && !hasKey(profile.id)) continue
             if (LocalModel.isOwn(app, profile) && !LocalModel.usable(profile)) continue
             val options = ApiChatOptions.select(profile, model, null).valueOrNull() ?: continue
@@ -513,7 +515,7 @@ object ModelsStore {
             if (active != null) return "ответ ещё идёт"
             return start(conv, message, options)
         }
-        ApiChatOptions.imageFailure(profile, options.model, message.image)?.let { return it.errors.first().message }
+        ApiChatOptions.attachmentFailure(profile, options.model, message.image, message.pdf)?.let { return it.errors.first().message }
         if (active?.cancel !== after || after.cancelled) return "текущий ход завершился или остановлен: отправьте сообщение снова"
         if (workspace?.project?.project != conv.project) return "рабочее дерево проекта недоступно"
         val gate = AiAdmission.global
@@ -604,7 +606,8 @@ object ModelsStore {
         val profile = message.profile
         val text = message.text
         val image = message.image
-        ApiChatOptions.imageFailure(profile, options.model, image)?.let { return it.errors.first().message }
+        val pdf = message.pdf
+        ApiChatOptions.attachmentFailure(profile, options.model, image, pdf)?.let { return it.errors.first().message }
         val handoverRevision = message.handoverRevision
         val modelRef = AiModelRef.api(profile, options.model)
         val admission = AiAdmission.global.check(modelRef)
@@ -617,8 +620,11 @@ object ModelsStore {
             if (chatFullAccess(conversationId)) return "сначала отключите полный доступ"
         }
         val initial = ChatAttempt(profile, options, provider(profile))
-        val withUser = conv.plus(ChatEntry(ChatRole.USER, text,
-            note = image?.let { app.getString(R.string.chat_image_sent, it.name) }))
+        val attachmentNote = listOfNotNull(
+            image?.let { app.getString(R.string.chat_image_sent, it.name) },
+            pdf?.let { app.getString(R.string.chat_pdf_sent, it.name) },
+        ).joinToString("\n").ifEmpty { null }
+        val withUser = conv.plus(ChatEntry(ChatRole.USER, text, note = attachmentNote))
             .let { if (it.title.isBlank()) it.copy(title = Conversation.title(text)) else it }
         val queued = if (pending == null) sealedScheduled else sealedScheduled - conversationId
         if (!upsert(withUser, queued)) return "сообщение не сохранено"
@@ -657,7 +663,7 @@ object ModelsStore {
                 if (project == null) {
                     val history = withUser.context()
                     val request = ChatRequest(choice.model, history, PollQuestion.prompt, attempt.profile.maxOutputTokens,
-                        effort = choice.effort, beforeSend = ::authorize, image = image)
+                        effort = choice.effort, beforeSend = ::authorize, image = image, pdf = pdf)
                     // Некоторые шаблоны llama.cpp и OpenAI-совместимые модели принимают только user/assistant.
                     val compatible = if (attempt.profile.kind == ProviderKind.OPENAI_COMPATIBLE && history.lastOrNull()?.role == ChatRole.USER) {
                         val prompt = ChatMessage(ChatRole.USER, "${PollQuestion.prompt}\n\nUser message:\n$text")
@@ -673,7 +679,7 @@ object ModelsStore {
                             if (pending?.workspace?.let(session::matches) == false) {
                                 return@use Outcome.failure(DiagCode.STATE_CONFLICT, "проект или профиль контекста изменились")
                             }
-                            val visualTokens = ApiChatOptions.estimatedImageTokens(attempt.profile, choice.model, image)
+                            val visualTokens = ApiChatOptions.estimatedAttachmentTokens(attempt.profile, choice.model, image, pdf)
                             val prepared = when (val r = session.prepare(withUser, text, cancel, visualTokens)) {
                                 is Outcome.Failure -> return@use r
                                 is Outcome.Success -> r.value
@@ -687,6 +693,7 @@ object ModelsStore {
                                 inputBudget = com.dpsmpx.dpai.providers.ContextInputBudget(session.contextProfile.maxChars, session.contextProfile.maxTokens),
                                 onToolRoundUsage = recordUsage,
                                 image = image,
+                                pdf = pdf,
                                 beforeSend = { when (val allowed = authorize()) { is Outcome.Failure -> allowed; is Outcome.Success -> session.authorizeContext() } }),
                                 session.tools, cancel, onText) { call ->
                                 toolsStarted = true
@@ -721,7 +728,7 @@ object ModelsStore {
             val first = runAttempt(initial, pending?.policyRevision)
             val next = if (handoverRevision != null && first is Outcome.Failure &&
                 ApiChatFallback.canRetry(first, sb.isNotEmpty(), toolsStarted)) {
-                nextChatAttempt(withUser, modelRef, handoverRevision, cancel, image)
+                nextChatAttempt(withUser, modelRef, handoverRevision, cancel, message)
             } else null
             var handover: String? = null
             val r = if (next == null) first else {

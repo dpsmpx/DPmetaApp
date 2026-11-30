@@ -20,9 +20,9 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
         private val datedSnapshot = Regex("-20[0-9]{2}-[0-9]{2}-[0-9]{2}$")
         // Claude API IDs из https://platform.claude.com/docs/en/about-claude/models/overview
         private val anthropicImageModels = setOf("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
-        // Image input and text output in https://ai.google.dev/gemini-api/docs/models
+        // Image and PDF input, text output: https://ai.google.dev/gemini-api/docs/models
         private const val geminiTiledImageModel = "gemini-2.5-flash-lite"
-        private val geminiImageModels = setOf(
+        private val geminiMultimodalModels = setOf(
             "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon",
             "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
             "gemini-3.1-pro-preview", "gemini-3-flash-preview", geminiTiledImageModel,
@@ -43,12 +43,27 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
 
         fun supportsImage(profile: ApiProfile, model: String): Boolean = when (profile.kind) {
             ProviderKind.ANTHROPIC -> profile.baseUrl == ProviderKind.ANTHROPIC.fixedBaseUrl && model in anthropicImageModels
-            ProviderKind.GEMINI -> profile.baseUrl == ProviderKind.GEMINI.fixedBaseUrl && model.removePrefix("models/") in geminiImageModels
+            ProviderKind.GEMINI -> geminiSupportsAttachments(profile, model)
             ProviderKind.OPENAI_COMPATIBLE -> when (profile.baseUrl) {
                 ApiPresets.OPENAI_BASE_URL -> model.replace(datedSnapshot, "") in openAiImagePatchLimits
                 ApiPresets.XAI_BASE_URL -> model in grokImageModels
                 else -> false
             }
+        }
+
+        fun supportsPdf(profile: ApiProfile, model: String): Boolean =
+            profile.kind == ProviderKind.GEMINI && geminiSupportsAttachments(profile, model)
+
+        private fun geminiSupportsAttachments(profile: ApiProfile, model: String): Boolean =
+            profile.baseUrl == ProviderKind.GEMINI.fixedBaseUrl && model.removePrefix("models/") in geminiMultimodalModels
+
+        /** Бюджет всех двоичных вложений до получения фактического расхода. */
+        fun estimatedAttachmentTokens(profile: ApiProfile, model: String, image: ChatImage?, pdf: ChatPdf?): Long {
+            // PDF с настройками по умолчанию: https://ai.google.dev/gemini-api/docs/document-processing#tokens-and-billing
+            val pdfTokens = if (pdf != null && supportsPdf(profile, model)) {
+                pdf.pages * (if (model.removePrefix("models/") == geminiTiledImageModel) 258L else 560L)
+            } else 0L
+            return estimatedImageTokens(profile, model, image) + pdfTokens
         }
 
         /** Резерв для контекста хода. Фактический расход сообщает API. */
@@ -89,11 +104,16 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
             else -> null
         }
 
-        internal fun imageFailure(profile: ApiProfile, request: ChatRequest): Outcome.Failure? =
-            imageFailure(profile, request.model, request.image) ?: if (
-                request.image != null && request.messages.lastOrNull()?.role != ChatRole.USER
+        fun attachmentFailure(profile: ApiProfile, model: String, image: ChatImage?, pdf: ChatPdf?): Outcome.Failure? =
+            imageFailure(profile, model, image) ?: if (pdf != null && !supportsPdf(profile, model)) {
+                Outcome.failure(DiagCode.UNSUPPORTED, "выбранная модель не поддерживает отправку PDF")
+            } else null
+
+        internal fun attachmentFailure(profile: ApiProfile, request: ChatRequest): Outcome.Failure? =
+            attachmentFailure(profile, request.model, request.image, request.pdf) ?: if (
+                (request.image != null || request.pdf != null) && request.messages.lastOrNull()?.role != ChatRole.USER
             ) {
-                Outcome.failure(DiagCode.VALUE_INVALID, "изображение должно относиться к последнему сообщению человека")
+                Outcome.failure(DiagCode.VALUE_INVALID, "вложение должно относиться к последнему сообщению человека")
             } else null
 
         fun efforts(profile: ApiProfile, model: String, outputLimit: Int? = profile.maxOutputTokens): List<String> = when (profile.kind) {

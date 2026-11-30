@@ -12,6 +12,7 @@ import com.dpsmpx.dpai.files.ChatAttachments
 import com.dpsmpx.dpai.providers.ChatBook
 import com.dpsmpx.dpai.providers.ChatEntry
 import com.dpsmpx.dpai.providers.ChatImage
+import com.dpsmpx.dpai.providers.ChatPdf
 import com.dpsmpx.dpai.core.chat.ChatPoll
 import com.dpsmpx.dpai.providers.ChatRole
 import com.dpsmpx.dpai.providers.Conversation
@@ -102,6 +103,25 @@ class ApiChatRecordsTest {
         val disk = dir.resolve("docs").resolve("api-chats").toFile().readText()
         assertFalse(image.name in disk)
         assertFalse(image.base64 in disk)
+    }
+
+    @Test fun pdfSurvivesRestartWithItsPageCountAndStaysEncrypted() {
+        val pdf = ChatPdf.fromBytes("private-report.pdf", 7, "%PDF-1.7\nprivate report bytes".toByteArray()).valueOrNull()!!
+        val document = message.copy(question = "", text = chatQuestion("", null, pdf), attachments = emptyList(),
+            profile = profile.copy(kind = ProviderKind.GEMINI, baseUrl = ProviderKind.GEMINI.fixedBaseUrl!!),
+            model = "gemini-4-carbon", pdf = pdf)
+        val encrypted = store().seal(chat.id, document).valueOrNull()!!
+        assertIs<Outcome.Success<Unit>>(store().write(listOf(chat), mapOf(chat.id to encrypted)))
+        val restarted = store()
+        val saved = restarted.read().valueOrNull()!!
+        val restored = restarted.open(chat.id, saved.queued.getValue(chat.id)).valueOrNull()!!
+        assertEquals(document.copy(pdf = null), restored.copy(pdf = null))
+        assertEquals(pdf.name, restored.pdf?.name)
+        assertEquals(pdf.pages, restored.pdf?.pages)
+        assertEquals(pdf.base64, restored.pdf?.base64)
+        val disk = dir.resolve("docs").resolve("api-chats").toFile().readText()
+        assertFalse(pdf.name in disk)
+        assertFalse(pdf.base64 in disk)
     }
 
     @Test fun historyWritesDoNotDiscardAnUnreadableEncryptedQuestion() {

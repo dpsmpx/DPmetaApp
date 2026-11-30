@@ -53,7 +53,7 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
 
     override fun chat(request: ChatRequest, cancel: Cancel, onText: (String) -> Unit): Outcome<ChatReply> {
         keyMissing()?.let { return it }
-        ApiChatOptions.imageFailure(profile, request)?.let { return it }
+        ApiChatOptions.attachmentFailure(profile, request)?.let { return it }
         val messages = JsonArray(messages(request))
         return when (val t = turn(request, messages, emptyList(), cancel, onText)) {
             is Outcome.Failure -> t
@@ -70,7 +70,7 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
      */
     override fun chatWithTools(request: ChatRequest, tools: List<ToolSpec>, cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply> {
         keyMissing()?.let { return it }
-        ApiChatOptions.imageFailure(profile, request)?.let { return it }
+        ApiChatOptions.attachmentFailure(profile, request)?.let { return it }
         val messages = messages(request).toMutableList()
         val text = StringBuilder()
         var input: Long? = null

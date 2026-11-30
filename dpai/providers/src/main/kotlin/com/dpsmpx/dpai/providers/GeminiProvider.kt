@@ -53,7 +53,7 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
             return Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "имя модели Gemini — латиница, цифры и ._-", subject)
         }
         ApiChatOptions.effortFailure(profile, model, request.effort, request.maxOutputTokens)?.let { return it }
-        ApiChatOptions.imageFailure(profile, request)?.let { return it }
+        ApiChatOptions.attachmentFailure(profile, request)?.let { return it }
         val messages = contents(request)
         val body = linkedMapOf<String, JsonValue>("contents" to JsonArray(messages))
         request.system?.takeIf { it.isNotBlank() }?.let {
@@ -101,7 +101,7 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
         val model = request.model.removePrefix("models/")
         if (!MODEL.matches(model)) return Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "недопустимое имя модели Gemini")
         ApiChatOptions.effortFailure(profile, model, request.effort, request.maxOutputTokens)?.let { return it }
-        ApiChatOptions.imageFailure(profile, request)?.let { return it }
+        ApiChatOptions.attachmentFailure(profile, request)?.let { return it }
         val generation = generationConfig(model, request)
         val messages = contents(request).toMutableList()
         var serial = 0
@@ -147,26 +147,29 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
     }
 
     private fun contents(request: ChatRequest): List<JsonValue> = request.messages.mapIndexed { index, message ->
-        val image = request.image?.takeIf { index == request.messages.lastIndex }
-        content(message, image, image?.base64.orEmpty())
+        if (index == request.messages.lastIndex) content(message, request.image, request.pdf)
+        else content(message, null, null)
     }
 
-    private fun content(message: ChatMessage, image: ChatImage?, data: String): JsonObject = JsonObject.of(
+    private fun content(message: ChatMessage, image: ChatImage?, pdf: ChatPdf?, includeBytes: Boolean = true): JsonObject = JsonObject.of(
         "role" to jstr(if (message.role == ChatRole.USER) "user" else "model"),
         "parts" to JsonArray(buildList {
-            if (image == null || message.text.isNotBlank()) add(JsonObject.of("text" to jstr(message.text)))
+            pdf?.let { add(inlineData(ChatPdf.MEDIA_TYPE, if (includeBytes) it.base64 else "")) }
+            if (image == null && pdf == null || message.text.isNotBlank()) add(JsonObject.of("text" to jstr(message.text)))
             image?.let {
-                add(JsonObject.of("inlineData" to JsonObject.of("mimeType" to jstr(it.mediaType), "data" to jstr(data))))
+                add(inlineData(it.mediaType, if (includeBytes) it.base64 else ""))
             }
         }),
     )
 
+    private fun inlineData(mimeType: String, bytes: String) =
+        JsonObject.of("inlineData" to JsonObject.of("mimeType" to jstr(mimeType), "data" to jstr(bytes)))
+
     private fun checkContext(request: ChatRequest, body: Map<String, JsonValue>, messages: List<JsonValue>): Outcome<Unit> {
-        val image = request.image
-        if (image == null || request.inputBudget == null) return request.checkContext(JsonObject(body))
+        if (request.inputBudget == null || request.image == null && request.pdf == null) return request.checkContext(JsonObject(body))
         val normalized = messages.toMutableList()
-        normalized[request.messages.lastIndex] = content(request.messages.last(), image, "")
-        val visualTokens = ApiChatOptions.estimatedImageTokens(profile, request.model, image)
+        normalized[request.messages.lastIndex] = content(request.messages.last(), request.image, request.pdf, includeBytes = false)
+        val visualTokens = ApiChatOptions.estimatedAttachmentTokens(profile, request.model, request.image, request.pdf)
         return request.checkContext(JsonObject(body + ("contents" to JsonArray(normalized))), visualTokens)
     }
 

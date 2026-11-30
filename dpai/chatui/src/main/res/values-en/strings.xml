@@ -76,4 +76,5 @@
     <string name="chat_attachment_project">From project</string>
     <string name="chat_attachment_device">From device</string>
     <string name="chat_attachment_image">PNG or JPEG image</string>
+    <string name="chat_attachment_pdf">PDF document</string>
 </resources>

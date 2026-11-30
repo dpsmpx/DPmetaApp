@@ -52,7 +52,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
 
     override fun chat(request: ChatRequest, cancel: Cancel, onText: (String) -> Unit): Outcome<ChatReply> {
         ApiChatOptions.effortFailure(profile, request.model, request.effort)?.let { return it }
-        ApiChatOptions.imageFailure(profile, request)?.let { return it }
+        ApiChatOptions.attachmentFailure(profile, request)?.let { return it }
         val messages = messages(request, MessageFormat.CHAT)
         val body = linkedMapOf<String, JsonValue>("model" to jstr(request.model), "stream" to JsonBool(true), "messages" to JsonArray(messages))
         if (profile.host == OPENAI_HOST || profile.host == ApiPresets.XAI_HOST) {
@@ -99,7 +99,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
     override fun chatWithTools(request: ChatRequest, tools: List<ToolSpec>, cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply> {
         if (tools.isEmpty()) return chat(request, cancel, onText)
         ApiChatOptions.effortFailure(profile, request.model, request.effort)?.let { return it }
-        ApiChatOptions.imageFailure(profile, request)?.let { return it }
+        ApiChatOptions.attachmentFailure(profile, request)?.let { return it }
         if (profile.host == OPENAI_HOST) return responses(request, tools, cancel, onText, run)
         val messages = messages(request, MessageFormat.CHAT).toMutableList()
         var visualTokens = ApiChatOptions.estimatedImageTokens(profile, request.model, request.image)

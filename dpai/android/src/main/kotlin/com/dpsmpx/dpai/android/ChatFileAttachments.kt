@@ -42,6 +42,7 @@ import com.dpsmpx.dpai.files.FileEntry
 import com.dpsmpx.dpai.files.FileNames
 import com.dpsmpx.dpai.files.TextFile
 import com.dpsmpx.dpai.providers.ChatImage
+import com.dpsmpx.dpai.providers.ChatPdf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -54,6 +55,8 @@ internal class ChatFileAttachments(private val limit: Int) {
     var files by mutableStateOf<List<Entry>>(emptyList())
         private set
     var image by mutableStateOf<ChatImage?>(null)
+        private set
+    var pdf by mutableStateOf<ChatPdf?>(null)
         private set
     var error by mutableStateOf<String?>(null)
     var reading by mutableStateOf(false)
@@ -73,7 +76,7 @@ internal class ChatFileAttachments(private val limit: Int) {
                 return Outcome.failure(DiagCode.STATE_CONFLICT, "проект, дерево или профиль контекста изменились. Уберите вложения проекта и выберите их заново")
             }
         }
-        return ChatAttachments.checkedMessage(chatQuestion(text, image), parts.map(Entry::part), limit)
+        return ChatAttachments.checkedMessage(chatQuestion(text, image, pdf), parts.map(Entry::part), limit)
     }
 
     fun add(result: Outcome<Entry>) {
@@ -97,16 +100,33 @@ internal class ChatFileAttachments(private val limit: Int) {
         }
     }
     fun removeImage() { image = null; error = null }
-    fun restore(entries: List<Entry>, attachedImage: ChatImage? = null) { files = entries; image = attachedImage; error = null }
+    fun addPdf(result: Outcome<ChatPdf>) {
+        when (result) {
+            is Outcome.Failure -> error = result.diagnostics.first().message
+            is Outcome.Success -> { pdf = result.value; error = null }
+        }
+    }
+    fun removePdf() { pdf = null; error = null }
+    fun restore(entries: List<Entry>, attachedImage: ChatImage? = null, attachedPdf: ChatPdf? = null) {
+        files = entries
+        image = attachedImage
+        pdf = attachedPdf
+        error = null
+    }
     fun clear() = restore(emptyList())
 }
 
-internal fun chatQuestion(text: String, image: ChatImage?): String =
-    if (text.isBlank() && image != null) "Опиши приложенное изображение." else text
+internal fun chatQuestion(text: String, image: ChatImage?, pdf: ChatPdf? = null): String = when {
+    text.isNotBlank() -> text
+    image != null && pdf != null -> "Опиши приложенные документ и изображение."
+    pdf != null -> "Опиши приложенный документ."
+    image != null -> "Опиши приложенное изображение."
+    else -> text
+}
 
 @Composable
 internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: (() -> Outcome<ChatProjectFiles>)? = null,
-                                    allowImage: Boolean = false): ChatFileAttachments {
+                                    allowImage: Boolean = false, allowPdf: Boolean = false): ChatFileAttachments {
     val state = remember(key, limit) { ChatFileAttachments(limit) }
     state.resolve = resolveProject
     val context = LocalContext.current.applicationContext
@@ -147,12 +167,23 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
             } finally { state.reading = false }
         }
     } else null
-    state.pick = { if (resolveProject == null && imagePicker == null) device() else chooseSource = true }
+    val pdfPicker = if (allowPdf) rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !state.reading) scope.launch {
+            state.reading = true
+            try {
+                state.addPdf(withContext(Dispatchers.IO) {
+                    readChatDocument(context, uri, ChatPdf.MAX_BYTES.toLong()).then { inspectChatPdf(context, it) }
+                })
+            } finally { state.reading = false }
+        }
+    } else null
+    state.pick = { if (resolveProject == null && imagePicker == null && pdfPicker == null) device() else chooseSource = true }
     if (chooseSource) ChatAttachmentSource(
         onProject = resolveProject?.let { { chooseSource = false; chooseProject = true } },
         onDevice = { chooseSource = false; device() },
         onDismiss = { chooseSource = false },
         onImage = imagePicker?.let { { chooseSource = false; it.launch(arrayOf("image/png", "image/jpeg")) } },
+        onPdf = pdfPicker?.let { { chooseSource = false; it.launch(arrayOf(ChatPdf.MEDIA_TYPE)) } },
     )
     if (chooseProject) ChatProjectPicker(state, onClose = { chooseProject = false })
     return state
@@ -161,11 +192,16 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun ChatAttachmentChips(state: ChatFileAttachments, enabled: Boolean = true,
-                                 files: List<ChatFileAttachments.Entry> = state.files, image: ChatImage? = state.image) {
+                                 files: List<ChatFileAttachments.Entry> = state.files, image: ChatImage? = state.image,
+                                 pdf: ChatPdf? = state.pdf) {
     if (state.reading) Text(stringResource(R.string.chat_attachment_loading), style = MaterialTheme.typography.labelSmall)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         image?.let {
             FilterChip(selected = true, enabled = enabled, onClick = state::removeImage,
+                label = { Text(it.name + if (enabled) " ✕" else "", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+        }
+        pdf?.let {
+            FilterChip(selected = true, enabled = enabled, onClick = state::removePdf,
                 label = { Text(it.name + if (enabled) " ✕" else "", maxLines = 1, overflow = TextOverflow.Ellipsis) })
         }
         files.forEach { file ->

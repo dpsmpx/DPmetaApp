@@ -11,6 +11,10 @@ import com.dpsmpx.dpmeta.app.AppLock
  */
 class DpmetaApplication : DpaiApplication() {
     override fun onCreate() {
+        if (android.os.Process.isIsolated()) {
+            super.onCreate()
+            return
+        }
         // Раздел пульта и токен GitHub в резервной копии (D-151) — до super: восстановленное
         // раскладывается в его начале и должно знать раздел пульта.
         registerBackup()
