@@ -144,7 +144,7 @@ class ScreenshotsTest {
                     )
                     com.dpsmpx.dpai.chatui.ChatTotalUsage(ChatTokens(1_220_000, incomplete = true))
                     com.dpsmpx.dpai.chatui.ChatComposer(if (queued) (1..30).joinToString("\n") { "Строка $it длинного черновика" } else "Следующий вопрос", {}, {}, canSend = !streaming,
-                        queued = queued, onStop = if (queued || streaming) ({}) else null)
+                        voiceKey = name, queued = queued, onStop = if (queued || streaming) ({}) else null)
                 }
             }
         }

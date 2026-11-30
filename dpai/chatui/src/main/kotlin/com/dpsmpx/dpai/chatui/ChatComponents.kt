@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.dpsmpx.dpai.ui.ChatLine
 import com.dpsmpx.dpai.ui.Markdown
+import com.dpsmpx.dpai.ui.appendDictation
 
 /** Один заголовок для всех подключений; действия и состояние предоставляет прежняя оболочка. */
 @Composable
@@ -133,7 +135,7 @@ fun ChatComposer(value: String, onValueChange: (String) -> Unit, onSend: () -> U
                  canSend: Boolean, canEdit: Boolean = true, onStop: (() -> Unit)? = null,
                  queued: Boolean = false, hasAttachments: Boolean = false, placeholder: String? = null,
                  maxHeight: Dp = 240.dp, onAttach: (() -> Unit)? = null, attachments: @Composable () -> Unit = {},
-                 actions: @Composable () -> Unit = {}) {
+                 voiceKey: String? = null, actions: @Composable () -> Unit = {}) {
     Column(Modifier.fillMaxWidth().heightIn(max = maxHeight.coerceAtLeast(56.dp)).padding(horizontal = 8.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         // Много вложений не должны вытеснять ввод и остановку за экран.
         Column(Modifier.heightIn(max = 56.dp).verticalScroll(rememberScrollState())) { attachments() }
@@ -145,6 +147,9 @@ fun ChatComposer(value: String, onValueChange: (String) -> Unit, onSend: () -> U
             OutlinedTextField(value, onValueChange, Modifier.weight(1f).heightIn(max = maxHeight.coerceAtLeast(56.dp)),
                 enabled = canEdit, placeholder = { Text(placeholder ?: stringResource(R.string.chat_message)) },
                 maxLines = Int.MAX_VALUE, textStyle = MaterialTheme.typography.bodyMedium)
+            if (voiceKey != null) key(voiceKey, canEdit) {
+                ChatVoiceInput(canEdit) { spoken -> onValueChange(appendDictation(value, spoken)) }
+            }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(enabled = canSend && (value.isNotBlank() || hasAttachments), onClick = onSend) { Text(stringResource(if (queued) R.string.chat_queue else R.string.chat_send)) }

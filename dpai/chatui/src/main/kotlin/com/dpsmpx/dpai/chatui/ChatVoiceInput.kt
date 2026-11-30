@@ -1,0 +1,278 @@
+package com.dpsmpx.dpai.chatui
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.speech.ModelDownloadListener
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
+import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import java.util.Locale
+import kotlinx.coroutines.delay
+
+@Composable
+internal fun ChatVoiceInput(enabled: Boolean, onText: (String) -> Unit) {
+    val context = LocalContext.current
+    val transcript by rememberUpdatedState(onText)
+    var open by remember { mutableStateOf(false) }
+    var permissionRequest by remember { mutableStateOf<VoiceOptions?>(null) }
+    val session = remember(context) { DictationSession(context) }
+
+    fun close() {
+        open = false
+        permissionRequest = null
+        session.reset()
+    }
+
+    fun listen(options: VoiceOptions) = session.listen(options) { phrase ->
+        close()
+        transcript(phrase)
+    }
+
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val requested = permissionRequest
+        permissionRequest = null
+        if (open && requested != null) {
+            if (granted) listen(requested) else session.status = R.string.chat_voice_permission
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { close() }
+    DisposableEffect(session) { onDispose { session.reset() } }
+
+    IconButton(enabled = enabled, onClick = { open = true }) {
+        Icon(painterResource(R.drawable.chat_microphone), stringResource(R.string.chat_voice))
+    }
+
+    if (open) {
+        var offline by remember { mutableStateOf(true) }
+        var russian by remember { mutableStateOf(Locale.getDefault().language == "ru") }
+        val options = VoiceOptions(offline, if (russian) "ru-RU" else "en-US")
+        val available = remember(context, offline) { session.isAvailable(offline) }
+        val idle = session.phase == VoicePhase.IDLE && permissionRequest == null
+        LaunchedEffect(session.phase) {
+            when (session.phase) {
+                VoicePhase.LISTENING -> { delay(45_000); session.finish() }
+                VoicePhase.FINISHING -> { delay(10_000); session.end(R.string.chat_voice_timeout) }
+                else -> Unit
+            }
+        }
+        AlertDialog(
+            onDismissRequest = ::close,
+            title = { Text(stringResource(R.string.chat_voice)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(offline, { offline = true; session.reset() }, { Text(stringResource(R.string.chat_voice_offline)) }, enabled = idle)
+                        FilterChip(!offline, { offline = false; session.reset() }, { Text(stringResource(R.string.chat_voice_system)) }, enabled = idle)
+                    }
+                    Text(stringResource(if (offline) R.string.chat_voice_offline_hint else R.string.chat_voice_system_hint))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(russian, { russian = true; session.reset() }, { Text("Русский") }, enabled = idle)
+                        FilterChip(!russian, { russian = false; session.reset() }, { Text("English") }, enabled = idle)
+                    }
+                    if (offline && available && Build.VERSION.SDK_INT >= 33) {
+                        TextButton(enabled = idle, onClick = { session.download(options) }) {
+                            Text(stringResource(R.string.chat_voice_download))
+                        }
+                    }
+                    when {
+                        !available -> Text(stringResource(if (offline) R.string.chat_voice_no_offline else R.string.chat_voice_unavailable))
+                        session.progress >= 0 -> Text(stringResource(R.string.chat_voice_progress, session.progress))
+                        session.status != 0 -> Text(stringResource(session.status))
+                    }
+                }
+            },
+            confirmButton = {
+                if (session.phase == VoicePhase.LISTENING) {
+                    TextButton(onClick = session::finish) { Text(stringResource(R.string.chat_voice_finish)) }
+                } else {
+                    TextButton(enabled = idle && available, onClick = {
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                            listen(options)
+                        } else {
+                            permissionRequest = options
+                            permission.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }) { Text(stringResource(R.string.chat_voice_start)) }
+                }
+            },
+            dismissButton = { TextButton(onClick = ::close) { Text(stringResource(R.string.chat_voice_cancel)) } },
+        )
+    }
+}
+
+private data class VoiceOptions(val offline: Boolean, val language: String) {
+    fun intent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+        .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, offline)
+        .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+}
+
+private enum class VoicePhase { IDLE, LISTENING, FINISHING, DOWNLOADING }
+
+private class DictationSession(private val context: Context) {
+    var phase by mutableStateOf(VoicePhase.IDLE)
+        private set
+    @get:StringRes var status by mutableIntStateOf(0)
+    var progress by mutableIntStateOf(-1)
+        private set
+    private var recognizer: SpeechRecognizer? = null
+
+    fun isAvailable(offline: Boolean): Boolean = try {
+        if (offline) Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        else SpeechRecognizer.isRecognitionAvailable(context)
+    } catch (_: RuntimeException) {
+        false
+    }
+
+    private fun launch(offline: Boolean, action: (SpeechRecognizer) -> Unit) {
+        reset()
+        try {
+            val client = if (offline) {
+                if (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                    end(R.string.chat_voice_no_offline)
+                    return
+                }
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            } else {
+                if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+                    end(R.string.chat_voice_unavailable)
+                    return
+                }
+                SpeechRecognizer.createSpeechRecognizer(context)
+            }
+            recognizer = client
+            action(client)
+        } catch (_: RuntimeException) {
+            end(R.string.chat_voice_unavailable)
+        }
+    }
+
+    fun listen(options: VoiceOptions, onText: (String) -> Unit) = launch(options.offline) { client ->
+        phase = VoicePhase.LISTENING
+        status = R.string.chat_voice_starting
+        client.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                if (recognizer === client && phase == VoicePhase.LISTENING) status = R.string.chat_voice_listening
+            }
+            override fun onBeginningOfSpeech() = Unit
+            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+            override fun onEndOfSpeech() {
+                if (recognizer === client) awaitingResult()
+            }
+            override fun onPartialResults(partialResults: Bundle?) = Unit
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            override fun onError(error: Int) {
+                if (recognizer === client) end(errorMessage(error))
+            }
+            override fun onResults(results: Bundle?) {
+                if (recognizer !== client) return
+                val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                end(if (phrase.isNullOrBlank()) R.string.chat_voice_no_match else 0)
+                if (!phrase.isNullOrBlank()) onText(phrase)
+            }
+        })
+        client.startListening(options.intent())
+    }
+
+    private fun awaitingResult() {
+        phase = VoicePhase.FINISHING
+        status = R.string.chat_voice_recognizing
+    }
+
+    fun finish() {
+        if (phase != VoicePhase.LISTENING) return
+        awaitingResult()
+        try {
+            recognizer?.stopListening()
+        } catch (_: RuntimeException) {
+            end(R.string.chat_voice_failed)
+        }
+    }
+
+    @RequiresApi(33)
+    fun download(options: VoiceOptions) = launch(offline = true) { client ->
+        if (Build.VERSION.SDK_INT >= 34) downloadWithProgress(client, options.intent())
+        else {
+            client.triggerModelDownload(options.intent())
+            status = R.string.chat_voice_download_requested
+        }
+    }
+
+    @RequiresApi(34)
+    private fun downloadWithProgress(client: SpeechRecognizer, intent: Intent) {
+        phase = VoicePhase.DOWNLOADING
+        status = R.string.chat_voice_downloading
+        client.triggerModelDownload(intent, context.mainExecutor, object : ModelDownloadListener {
+            override fun onProgress(completedPercent: Int) {
+                if (recognizer === client) progress = completedPercent.coerceIn(0, 100)
+            }
+            override fun onSuccess() {
+                if (recognizer === client) end(R.string.chat_voice_downloaded)
+            }
+            override fun onScheduled() {
+                if (recognizer === client) end(R.string.chat_voice_download_scheduled)
+            }
+            override fun onError(error: Int) {
+                if (recognizer === client) end(errorMessage(error))
+            }
+        })
+    }
+
+    fun end(@StringRes message: Int) {
+        val previous = recognizer
+        recognizer = null
+        // destroy() detaches callbacks and cancels work retained by the recognition client.
+        if (previous != null) runCatching { previous.destroy() }
+        phase = VoicePhase.IDLE
+        status = message
+        progress = -1
+    }
+
+    fun reset() = end(0)
+}
+
+@StringRes
+private fun errorMessage(error: Int): Int = when (error) {
+    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> R.string.chat_voice_no_match
+    SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> R.string.chat_voice_language_unsupported
+    SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> R.string.chat_voice_language_unavailable
+    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> R.string.chat_voice_permission
+    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> R.string.chat_voice_network_error
+    SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> R.string.chat_voice_busy
+    else -> R.string.chat_voice_failed
+}

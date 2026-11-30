@@ -5,6 +5,13 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class ChatDraftsTest {
+    @Test fun dictationAppendsToTheCurrentDraftAndPreservesFormatting() {
+        assertEquals("проверить сборку", appendDictation("проверить", " сборку "))
+        assertEquals("Проверь:\n  Gradle", appendDictation("Проверь:\n  ", "Gradle"))
+        assertEquals("hello", appendDictation("", "hello"))
+        assertEquals("draft\n", appendDictation("draft\n", " \t"))
+    }
+
     @Test fun differentConnectionsKeepIndependentDraftsAcrossScreenRecreation() {
         val api = "chat:api:sample"
         val cli = "chat:sample"

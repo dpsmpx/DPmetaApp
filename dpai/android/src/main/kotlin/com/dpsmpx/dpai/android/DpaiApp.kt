@@ -1077,6 +1077,7 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
     Column {
         (attachments.error ?: status)?.let { DiagnosticText(it, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
         com.dpsmpx.dpai.chatui.ChatComposer(
+            voiceKey = draftKey,
             value = text, onValueChange = { text = it; Drafts.set(draftKey, it) }, canEdit = canSend && !busy, canSend = canSend && !busy && !attachments.reading,
             queued = afterCurrent, maxHeight = maxHeight, hasAttachments = attachments.files.isNotEmpty(),
             onAttach = attachments.pick.takeIf { canSend && !busy && !attachments.reading },

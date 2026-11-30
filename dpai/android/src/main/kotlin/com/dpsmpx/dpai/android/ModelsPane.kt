@@ -810,6 +810,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
         com.dpsmpx.dpai.chatui.ChatTotalUsage(remember(c) { c.tokens })
         val canCompose = pending == null && !queueUnreadable && !sending
         com.dpsmpx.dpai.chatui.ChatComposer(
+            voiceKey = draftKey,
             value = pending?.submission?.question ?: input, onValueChange = { if (canCompose) input = it }, canEdit = canCompose,
             canSend = canCompose && p != null && !attachments.reading,
             queued = live != null, hasAttachments = attachments.files.isNotEmpty(),

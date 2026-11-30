@@ -2570,6 +2570,7 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
         val canCompose = pending == null && !saving
         saved?.let { com.dpsmpx.dpai.chatui.ChatTotalUsage(remember(it) { it.tokens }) }
         com.dpsmpx.dpai.chatui.ChatComposer(
+            voiceKey = draftKey,
             value = pending?.question ?: asking, onValueChange = { if (canCompose) asking = it }, canEdit = canCompose,
             canSend = canCompose && profile != null && saved != null && fileReady, queued = running != null,
             onStop = if (running != null) ({ AskSession.stop() }) else null,
