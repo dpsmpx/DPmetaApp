@@ -101,7 +101,9 @@ fun ModelsPane(controller: Controller, model: DemoModel, onChatVisible: (Boolean
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     val requestedChat by ApiQuickStartRequests.chat.collectAsState()
     LaunchedEffect(requestedChat) { requestedChat?.let { open = it; ApiQuickStartRequests.chat.value = null } }
-    LaunchedEffect(Unit) { if (!ApiQuickStartRequests.seen(context)) ApiQuickStartRequests.request() }
+    LaunchedEffect(Unit) {
+        if (requestedChat == null && open == null && !ApiQuickStartRequests.seen(context)) ApiQuickStartRequests.request()
+    }
     var usageOf by rememberSaveable { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<ApiProfile?>(null) }
     var creating by remember { mutableStateOf(false) }
