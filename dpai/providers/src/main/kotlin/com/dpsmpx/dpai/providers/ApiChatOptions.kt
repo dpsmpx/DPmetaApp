@@ -19,10 +19,42 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
         private val gemini25FlashBudgets = mapOf("none" to 0) + gemini25ProBudgets
         private val datedSnapshot = Regex("-20[0-9]{2}-[0-9]{2}-[0-9]{2}$")
         // Claude API IDs из https://platform.claude.com/docs/en/about-claude/models/overview
-        private val imageModels = setOf("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
+        private val anthropicImageModels = setOf("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
+        // Image input and text output in https://ai.google.dev/gemini-api/docs/models
+        private const val geminiTiledImageModel = "gemini-2.5-flash-lite"
+        private val geminiImageModels = setOf(
+            "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon",
+            "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
+            "gemini-3.1-pro-preview", "gemini-3-flash-preview", geminiTiledImageModel,
+        )
 
-        fun supportsImage(profile: ApiProfile, model: String): Boolean =
-            profile.kind == ProviderKind.ANTHROPIC && profile.baseUrl == ProviderKind.ANTHROPIC.fixedBaseUrl && model in imageModels
+        fun supportsImage(profile: ApiProfile, model: String): Boolean {
+            if (profile.baseUrl != profile.kind.fixedBaseUrl) return false
+            return when (profile.kind) {
+                ProviderKind.ANTHROPIC -> model in anthropicImageModels
+                ProviderKind.GEMINI -> model.removePrefix("models/") in geminiImageModels
+                ProviderKind.OPENAI_COMPATIBLE -> false
+            }
+        }
+
+        /** Резерв для контекста хода. Фактический расход сообщает API. */
+        fun estimatedImageTokens(profile: ApiProfile, model: String, image: ChatImage?): Long {
+            if (image == null || !supportsImage(profile, model)) return 0
+            return when (profile.kind) {
+                ProviderKind.ANTHROPIC -> image.anthropicTokens
+                ProviderKind.GEMINI -> if (model.removePrefix("models/") == geminiTiledImageModel) geminiTiledTokens(image) else 1120
+                ProviderKind.OPENAI_COMPATIBLE -> 0
+            }
+        }
+
+        private fun geminiTiledTokens(image: ChatImage): Long {
+            // https://ai.google.dev/gemini-api/docs/image-understanding#token-calculation
+            if (maxOf(image.width, image.height) <= 384) return 258
+            val crop = (minOf(image.width, image.height) * 2 / 3).coerceIn(1, 768)
+            val columns = (image.width + crop - 1) / crop
+            val rows = (image.height + crop - 1) / crop
+            return 258L * columns * rows
+        }
 
         internal fun imageFailure(profile: ApiProfile, request: ChatRequest): Outcome.Failure? = when {
             request.image == null -> null

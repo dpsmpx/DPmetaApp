@@ -71,7 +71,7 @@ class AnthropicToolsTest {
         val subsequent = (body(t, 1)["messages"] as JsonArray).items.first()
         assertEquals(first, subsequent)
         assertTrue(image.base64 in t.bodyOf(t.calls[1]))
-        val restricted = input.copy(inputBudget = ContextInputBudget(maxChars = 2000, maxTokens = image.estimatedTokens))
+        val restricted = input.copy(inputBudget = ContextInputBudget(maxChars = 2000, maxTokens = image.anthropicTokens))
         val stopped = toolChat.chatWithTools(restricted, tools, Cancel(), {}) { error("Нет доступного контекста") }
         assertEquals(DiagCode.CONTEXT_BUDGET_EXCEEDED, assertIs<Outcome.Failure>(stopped).errors.single().code)
         assertEquals(2, t.calls.size)

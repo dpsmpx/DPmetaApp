@@ -5,6 +5,7 @@ import com.dpsmpx.dpai.core.diagnostics.Secret
 import com.dpsmpx.dpai.core.measure.Measure
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.JsonObject
+import com.dpsmpx.dpai.core.serialization.JsonParser
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -205,5 +206,23 @@ class ProjectToolsProviderTest {
             assertEquals(1, invoked)
             assertTrue(!t.bodyOf().contains("gemini-"))
         }
+    }
+
+    @Test fun geminiKeepsImageInTheOriginalMessageDuringToolRounds() {
+        var round = 0
+        val first = """{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"read_file","args":{}},"thoughtSignature":"signed"}]},"finishReason":"STOP"}]}"""
+        val last = """{"candidates":[{"content":{"role":"model","parts":[{"text":"Готово"}]},"finishReason":"STOP"}]}"""
+        val t = FakeTransport { FakeReply(200, if (round++ == 0) first else last) }
+        val provider = Providers.of(profile(ProviderKind.GEMINI), Secret(sampleKey("api")), t) as ToolChat
+        val image = sampleChatImage(5000)
+        val visual = request.copy(model = "gemini-4-carbon", image = image, inputBudget = ContextInputBudget(2000, 2000))
+        val result = provider.chatWithTools(visual, tools, Cancel(), {}) { ToolResult("содержимое файла") }
+        assertEquals("Готово", result.valueOrNull()?.text)
+        assertEquals(2, t.calls.size)
+        val histories = t.calls.map { JsonParser().parse(t.bodyOf(it)).valueOrNull().obj()?.get("contents").arr() }
+        assertEquals(histories[0].single(), histories[1].first())
+        assertTrue(image.base64 in t.bodyOf(t.calls[1]))
+        assertTrue("thoughtSignature" in t.bodyOf(t.calls[1]))
+        assertTrue("содержимое файла" in t.bodyOf(t.calls[1]))
     }
 }

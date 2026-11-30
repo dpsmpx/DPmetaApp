@@ -53,21 +53,14 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
             return Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "имя модели Gemini — латиница, цифры и ._-", subject)
         }
         ApiChatOptions.effortFailure(profile, model, request.effort, request.maxOutputTokens)?.let { return it }
-        val body = linkedMapOf<String, JsonValue>(
-            "contents" to JsonArray(
-                request.messages.map { m ->
-                    JsonObject.of(
-                        "role" to jstr(if (m.role == ChatRole.USER) "user" else "model"),
-                        "parts" to JsonArray(listOf(JsonObject.of("text" to jstr(m.text)))),
-                    )
-                },
-            ),
-        )
+        ApiChatOptions.imageFailure(profile, request)?.let { return it }
+        val messages = contents(request)
+        val body = linkedMapOf<String, JsonValue>("contents" to JsonArray(messages))
         request.system?.takeIf { it.isNotBlank() }?.let {
             body["systemInstruction"] = JsonObject.of("parts" to JsonArray(listOf(JsonObject.of("text" to jstr(it)))))
         }
         generationConfig(model, request)?.let { body["generationConfig"] = it }
-        (request.checkContext(JsonObject(body)) as? Outcome.Failure)?.let { return it }
+        (checkContext(request, body, messages) as? Outcome.Failure)?.let { return it }
         val call = HttpCall(
             "POST", url("/models/$model:streamGenerateContent?alt=sse"), headers + ("accept" to "text/event-stream"),
             CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret(),
@@ -108,15 +101,16 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
         val model = request.model.removePrefix("models/")
         if (!MODEL.matches(model)) return Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "недопустимое имя модели Gemini")
         ApiChatOptions.effortFailure(profile, model, request.effort, request.maxOutputTokens)?.let { return it }
+        ApiChatOptions.imageFailure(profile, request)?.let { return it }
         val generation = generationConfig(model, request)
-        val messages = request.messages.map { JsonObject.of("role" to jstr(if (it.role == ChatRole.USER) "user" else "model"), "parts" to JsonArray(listOf(JsonObject.of("text" to jstr(it.text))))) }.toMutableList<JsonValue>()
+        val messages = contents(request).toMutableList()
         var serial = 0
         val providerIds = hashMapOf<String, String>()
         return ToolLoop.run(messages, tools, cancel, onText, turn = turn@{ history ->
             val body = linkedMapOf<String, JsonValue>("contents" to JsonArray(history), "tools" to JsonArray(listOf(JsonObject.of("functionDeclarations" to JsonArray(tools.map(ToolLoop::schema))))))
             request.system?.let { body["systemInstruction"] = JsonObject.of("parts" to JsonArray(listOf(JsonObject.of("text" to jstr(it))))) }
             generation?.let { body["generationConfig"] = it }
-            (request.checkContext(JsonObject(body)) as? Outcome.Failure)?.let { return@turn it }
+            (checkContext(request, body, history) as? Outcome.Failure)?.let { return@turn it }
             val reply = when (val r = json(HttpCall("POST", url("/models/$model:generateContent"), headers, CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret()), cancel)) {
                 is Outcome.Failure -> return@turn r
                 is Outcome.Success -> r.value
@@ -150,6 +144,30 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
             providerIds[call.id]?.let { fields["id"] = jstr(it) }
             JsonObject.of("functionResponse" to JsonObject(fields))
         })) }, execute = run, onUsage = request.onToolRoundUsage)
+    }
+
+    private fun contents(request: ChatRequest): List<JsonValue> = request.messages.mapIndexed { index, message ->
+        val image = request.image?.takeIf { index == request.messages.lastIndex }
+        content(message, image, image?.base64.orEmpty())
+    }
+
+    private fun content(message: ChatMessage, image: ChatImage?, data: String): JsonObject = JsonObject.of(
+        "role" to jstr(if (message.role == ChatRole.USER) "user" else "model"),
+        "parts" to JsonArray(buildList {
+            if (image == null || message.text.isNotBlank()) add(JsonObject.of("text" to jstr(message.text)))
+            image?.let {
+                add(JsonObject.of("inlineData" to JsonObject.of("mimeType" to jstr(it.mediaType), "data" to jstr(data))))
+            }
+        }),
+    )
+
+    private fun checkContext(request: ChatRequest, body: Map<String, JsonValue>, messages: List<JsonValue>): Outcome<Unit> {
+        val image = request.image
+        if (image == null || request.inputBudget == null) return request.checkContext(JsonObject(body))
+        val normalized = messages.toMutableList()
+        normalized[request.messages.lastIndex] = content(request.messages.last(), image, "")
+        val visualTokens = ApiChatOptions.estimatedImageTokens(profile, request.model, image)
+        return request.checkContext(JsonObject(body + ("contents" to JsonArray(normalized))), visualTokens)
     }
 
     private fun generationConfig(model: String, request: ChatRequest): JsonObject? {

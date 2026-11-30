@@ -673,7 +673,8 @@ object ModelsStore {
                             if (pending?.workspace?.let(session::matches) == false) {
                                 return@use Outcome.failure(DiagCode.STATE_CONFLICT, "проект или профиль контекста изменились")
                             }
-                            val prepared = when (val r = session.prepare(withUser, text, cancel, image?.estimatedTokens ?: 0L)) {
+                            val visualTokens = ApiChatOptions.estimatedImageTokens(attempt.profile, choice.model, image)
+                            val prepared = when (val r = session.prepare(withUser, text, cancel, visualTokens)) {
                                 is Outcome.Failure -> return@use r
                                 is Outcome.Success -> r.value
                             }

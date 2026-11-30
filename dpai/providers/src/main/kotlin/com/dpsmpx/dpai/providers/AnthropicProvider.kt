@@ -206,7 +206,8 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
             normalized[request.messages.lastIndex] = message(ChatRole.USER, imageContent(request.messages.last().text, request.image, ""))
             JsonObject(body + ("messages" to JsonArray(normalized)))
         } else JsonObject(body)
-        (request.checkContext(contextBody) as? Outcome.Failure)?.let { return it }
+        val visualTokens = ApiChatOptions.estimatedImageTokens(profile, request.model, request.image)
+        (request.checkContext(contextBody, visualTokens) as? Outcome.Failure)?.let { return it }
         val call = HttpCall("POST", url("/messages"), headers(true), CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret())
         val blocks = sortedMapOf<Long, Block>()
         val text = StringBuilder()

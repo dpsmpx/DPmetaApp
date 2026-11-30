@@ -5,6 +5,7 @@ import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.Secret
 import com.dpsmpx.dpai.core.measure.Measure
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.serialization.JsonParser
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -46,6 +47,47 @@ class GeminiProviderTest {
                 """"generationConfig":{"maxOutputTokens":256},"systemInstruction":{"parts":[{"text":"Коротко"}]}}""",
             t.bodyOf(),
         )
+    }
+
+    @Test
+    fun imageInStreamingChatIsBoundToTheLastUserMessage() {
+        val image = sampleChatImage(bytes = 5000)
+        val t = FakeTransport { FakeReply(200, stream) }
+        val p = provider(t)
+        val visual = request.copy(model = "models/gemini-4-hydrogen", image = image,
+            inputBudget = ContextInputBudget(2000, 2000))
+        assertIs<Outcome.Success<ChatReply>>(p.chat(visual, Cancel()) {})
+        val contents = JsonParser().parse(t.bodyOf()).valueOrNull().obj()?.get("contents").arr()
+        assertEquals(3, contents.size)
+        assertEquals(listOf("Привет", "Здравствуйте"), contents.take(2).map {
+            it.obj()?.get("parts").arr().single().obj()?.get("text").str()
+        })
+        val parts = contents.last().obj()?.get("parts").arr()
+        assertEquals("Ещё", parts[0].obj()?.get("text").str())
+        val media = parts[1].obj()?.get("inlineData").obj()
+        assertEquals(image.mediaType, media?.get("mimeType").str())
+        assertEquals(image.base64, media?.get("data").str())
+        assertTrue(image.name !in t.bodyOf())
+
+        assertIs<Outcome.Success<ChatReply>>(p.chat(visual.copy(image = null), Cancel()) {})
+        assertFalse("inlineData" in t.bodyOf())
+    }
+
+    @Test
+    fun imageBudgetAndModelCompatibilityAreCheckedBeforeSending() {
+        val image = sampleChatImage(width = 960, height = 540)
+        val account = profile(ProviderKind.GEMINI)
+        assertEquals(6 * 258L, ApiChatOptions.estimatedImageTokens(account, "models/gemini-2.5-flash-lite", image))
+        assertEquals(258L, ApiChatOptions.estimatedImageTokens(account, "gemini-2.5-flash-lite", sampleChatImage()))
+        assertEquals(1120L, ApiChatOptions.estimatedImageTokens(account, "gemini-4-neon", image))
+        val t = FakeTransport { error("Запрос со вложением должен быть отклонён до транспорта") }
+        val p = provider(t)
+        val unsupported = p.chat(request.copy(model = "gemini-3.8-live", image = image), Cancel()) {}
+        assertEquals(DiagCode.UNSUPPORTED, unsupported.errors.single().code)
+        val overBudget = p.chat(request.copy(model = "gemini-4-neon", image = image,
+            inputBudget = ContextInputBudget(2000, 1120)), Cancel()) {}
+        assertEquals(DiagCode.CONTEXT_BUDGET_EXCEEDED, overBudget.errors.single().code)
+        assertTrue(t.calls.isEmpty())
     }
 
     @Test

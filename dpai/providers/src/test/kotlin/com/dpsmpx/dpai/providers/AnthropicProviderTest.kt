@@ -90,8 +90,8 @@ class AnthropicProviderTest {
         val t = FakeTransport { error("Изображение не должно попасть в транспорт") }
         val unsupported = provider(t).chat(request.copy(model = "claude-sonnet-test", image = image), Cancel()) {}
         assertEquals(DiagCode.UNSUPPORTED, assertIs<Outcome.Failure>(unsupported).errors.single().code)
-        val gemini = Providers.of(profile(ProviderKind.GEMINI, model = "gemini-4-carbon"), key, t)
-        assertIs<Outcome.Failure>(gemini.chat(request.copy(model = "gemini-4-carbon", image = image), Cancel()) {})
+        val compatible = Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.openai.com/v1", "gpt-5.5"), key, t)
+        assertIs<Outcome.Failure>(compatible.chat(request.copy(model = "gpt-5.5", image = image), Cancel()) {})
         val next = request.copy(messages = request.messages.dropLast(1), image = image)
         assertIs<Outcome.Failure>(provider(t).chat(next, Cancel()) {})
         assertTrue(t.calls.isEmpty())
@@ -226,7 +226,7 @@ class AnthropicProviderTest {
     }
 }
 
-internal fun sampleChatImage(bytes: Int = 9): ChatImage {
+internal fun sampleChatImage(bytes: Int = 9, width: Int = 140, height: Int = 112): ChatImage {
     val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a).copyOf(bytes)
-    return ChatImage.fromBytes("screen.png", "image/png", 140, 112, png).valueOrNull()!!
+    return ChatImage.fromBytes("screen.png", "image/png", width, height, png).valueOrNull()!!
 }

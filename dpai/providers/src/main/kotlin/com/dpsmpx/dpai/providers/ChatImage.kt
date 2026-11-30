@@ -13,7 +13,7 @@ class ChatImage private constructor(
     val base64: String,
 ) {
     /** Верхняя оценка до уменьшения изображения провайдером (визуальные блоки 28×28). */
-    val estimatedTokens: Long get() = ((width + 27) / 28L) * ((height + 27) / 28L)
+    internal val anthropicTokens: Long get() = ((width + 27) / 28L) * ((height + 27) / 28L)
 
     companion object {
         const val MAX_BYTES = 1024 * 1024
