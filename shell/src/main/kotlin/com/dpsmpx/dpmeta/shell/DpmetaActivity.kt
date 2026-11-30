@@ -48,6 +48,9 @@ class DpmetaActivity : PultActivity() {
     override val settingsDocument: @androidx.compose.runtime.Composable (query: String, projects: @androidx.compose.runtime.Composable () -> Unit) -> Unit =
         { query, projects -> com.dpsmpx.dpai.android.SettingsDocument(projects, query) { sub -> startActivity(MainActivity.settings(this, sub)) } }
 
+    override val askProfileDialog: com.dpsmpx.dpmeta.app.ui.AskProfileDialog =
+        { created, dismissed -> com.dpsmpx.dpai.android.NewAskProfileDialog(created, dismissed) }
+
     // Пункт «IDE» левой панели (D-112): окно «AI» на «Файлах» — дерево, редактор, терминал проекта.
     override fun ideIntent(): Intent = MainActivity.ide(this)
 

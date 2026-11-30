@@ -70,4 +70,5 @@
     <string name="chat_voice_network_error">Ошибка сети в службе распознавания. Проверьте подключение и повторите.</string>
     <string name="chat_voice_busy">Служба распознавания занята. Попробуйте чуть позже.</string>
     <string name="chat_voice_failed">Служба Android не завершила операцию. Попробуйте ещё раз.</string>
+    <string name="chat_add_api_profile">Подключить новую модель по API</string>
 </resources>

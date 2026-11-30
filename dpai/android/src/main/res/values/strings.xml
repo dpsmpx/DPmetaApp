@@ -313,7 +313,6 @@
     <string name="routing_cancel">Отмена</string>
     <string name="routing_clear_selection">Сбросить выбор</string>
     <string name="chat_attachment_loading">Читаю вложение…</string>
-    <string name="chat_add_api_profile">Подключить новую модель по API</string>
     <string name="chat_save_use_profile">Сохранить и выбрать</string>
     <string name="chat_pick_verified_model">Выберите модель из списка, который вернул провайдер</string>
     <string name="chat_model_effort">Модель и усилие</string>

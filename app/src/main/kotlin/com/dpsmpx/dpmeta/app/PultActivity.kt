@@ -187,6 +187,9 @@ open class PultActivity : ComponentActivity() {
     /** Документ настроек приложения (D-112) — от оболочки; `null` — настройки пульта своим экраном. */
     protected open val settingsDocument: (@androidx.compose.runtime.Composable (query: String, projects: @androidx.compose.runtime.Composable () -> Unit) -> Unit)? = null
 
+    /** Защищённая форма API-профиля приходит из AI через оболочку. */
+    protected open val askProfileDialog: com.dpsmpx.dpmeta.app.ui.AskProfileDialog? = null
+
     /** Пункт «IDE» левой панели (D-112): окно «AI» на «Файлах»; нет подсистемы — пункта нет. */
     protected open fun ideIntent(): Intent? = null
 
@@ -605,7 +608,7 @@ open class PultActivity : ComponentActivity() {
                 PultApp(
                     view.value, loader, onSync = ::sync, onSaveToken = ::saveToken, onForgetToken = ::forgetToken,
                     onAi = ai, onIde = ideIntent()?.let { i -> { startActivity(i) } }, onExport = ::export,
-                    goTo = goTo.value, onGoTo = { goTo.value = null }, settingsDocument = settingsDocument,
+                    goTo = goTo.value, onGoTo = { goTo.value = null }, settingsDocument = settingsDocument, askProfileDialog = askProfileDialog,
                     openPull = openPull.value, onPullOpened = { openPull.value = null },
                     openAsk = openAsk.value, onAskOpened = { openAsk.value = false },
                     openCommands = openCommands.value, onCommandsOpened = { openCommands.value = false },

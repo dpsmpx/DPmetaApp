@@ -87,6 +87,7 @@ class LiveSystemTest {
         // Профиля проверки нет: ход завершён, но завершение не проверено (D-23).
         assertEquals(TaskState.COMPLETION_UNVERIFIED, state, s.problems.toString())
         assertTrue(s.session(session.id).timeline.isNotEmpty())
+        assertEquals(null, s.session(session.id).project)
         // Уведомление о завершении без проверки — оболочке один раз (ТЗ, §36; D-23).
         assertTrue(s.drainNotifications().any { it.title.startsWith("Задача без проверки") && it.request != null })
         assertEquals(emptyList(), s.drainNotifications())

@@ -251,15 +251,24 @@ private fun providerName(p: ApiProfile): String = when (p.kind) {
     ProviderKind.OPENAI_COMPATIBLE -> ApiPresets.OPENAI_COMPATIBLE.firstOrNull { it.baseUrl == p.baseUrl }?.name ?: p.host
 }
 
-/**
- * Профиль: провайдер, адрес, ключ, модель. Окно с ключом закрыто от
- * снимков и превью «недавних» (D-86): у диалога своё окно — флаг ему.
- */
+/** Пульт выбирает профиль Anthropic из того же хранилища, что и API-чат. */
+@Composable
+fun NewAskProfileDialog(onCreated: (profile: String, model: String) -> Unit, onDismiss: () -> Unit) {
+    ProfileDialog(null, fixedKind = ProviderKind.ANTHROPIC,
+        onCreatedForChat = { onCreated(it.id.value, it.model) }, onDone = onDismiss)
+}
+
+/** Окно профиля с ключом защищено от снимков и превью «недавних» (D-86). */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun ProfileDialog(existing: ApiProfile?, onCreatedForChat: ((ApiProfile) -> Unit)? = null, onDone: () -> Unit) {
+internal fun ProfileDialog(
+    existing: ApiProfile?,
+    fixedKind: ProviderKind? = null,
+    onCreatedForChat: ((ApiProfile) -> Unit)? = null,
+    onDone: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
-    var kind by remember { mutableStateOf(existing?.kind ?: ProviderKind.ANTHROPIC) }
+    var kind by remember { mutableStateOf(fixedKind ?: existing?.kind ?: ProviderKind.ANTHROPIC) }
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var baseUrl by remember { mutableStateOf(existing?.baseUrl ?: ApiPresets.OPENAI_COMPATIBLE.first().baseUrl) }
     var custom by remember { mutableStateOf(existing?.customHostAllowed ?: false) }
@@ -306,7 +315,8 @@ private fun ProfileDialog(existing: ApiProfile?, onCreatedForChat: ((ApiProfile)
         title = { Text(if (existing == null) "Новый профиль" else "Профиль") },
         text = {
             Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (k in ProviderKind.entries) {
+                if (fixedKind != null) Text(kindName(fixedKind), style = MaterialTheme.typography.titleSmall)
+                else for (k in ProviderKind.entries) {
                     Row(Modifier.fillMaxWidth().clickable { kind = k; models = emptyList() }, verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(selected = kind == k, onClick = null)
                         Text(kindName(k), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.bodyMedium)
@@ -618,7 +628,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("API-профиль продолжит эту переписку. При передаче терминальному исполнителю будет создана задача с ограниченным контекстом. Секреты, полномочия и «Полный доступ» не передаются.", style = MaterialTheme.typography.bodySmall)
                 TextButton(enabled = live == null && !transferring, onClick = { addingProfile = true }) {
-                    Text(androidx.compose.ui.res.stringResource(R.string.chat_add_api_profile))
+                    Text(stringResource(com.dpsmpx.dpai.chatui.R.string.chat_add_api_profile))
                 }
                 for (profile in profiles) {
                     TextButton(enabled = live == null && !transferring, onClick = {

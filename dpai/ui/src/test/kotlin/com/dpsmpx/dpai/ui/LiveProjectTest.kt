@@ -123,6 +123,7 @@ class LiveProjectTest {
         assertTrue(workspace.allow(project, workspace.location(task)!!, true).isSuccess, "после завершения ход отпустил дерево")
         assertTrue(tree.path.startsWith(worktrees), "дерево задачи — в каталоге деревьев проекта")
         val session = s.orchestrator.sessions.sessions.values.single().id
+        assertEquals(project.project, s.session(session).project)
         val revision = workspace.location(task)!!.contextRevision(project, target, com.dpsmpx.dpai.contexts.ContextProfile().revision)
         assertEquals(revision, s.orchestrator.chatArtifactRevision(task, session).valueOrNull())
         assertEquals(null, s.orchestrator.chatArtifactRevision(ids.next(IdKinds.TASK), session).valueOrNull())
@@ -136,6 +137,7 @@ class LiveProjectTest {
         s.close()
         LiveSystem(clock, NioVfs(dir.resolve("ctl")), listOf(target), { _, _ -> targetHost }, "/known_hosts",
             RandomSource.seeded(93), project = project).use { reopened ->
+            assertEquals(project.project, reopened.session(session).project)
             assertEquals(revision, reopened.orchestrator.chatArtifactRevision(task, session).valueOrNull())
         }
     }

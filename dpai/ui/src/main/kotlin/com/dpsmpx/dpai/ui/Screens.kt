@@ -103,6 +103,8 @@ data class SessionScreen(
     val queued: List<QueuedMessage> = emptyList(),
     val chatTokens: com.dpsmpx.dpai.core.measure.ChatTokens = com.dpsmpx.dpai.core.measure.ChatTokens(),
     val openPoll: com.dpsmpx.dpai.core.ids.OperationId? = null,
+    /** Рабочий проект этой переписки, независимо от выбранного проекта студии. */
+    val project: com.dpsmpx.dpai.core.ids.ProjectId? = null,
 )
 
 /** Состояние сессии одним знаком в заголовке окна (D-61): идёт, готово, ошибка или ждёт. */

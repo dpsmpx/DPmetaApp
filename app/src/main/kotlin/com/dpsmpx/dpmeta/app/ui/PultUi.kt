@@ -531,6 +531,8 @@ private val StacksSaver = listSaver<SnapshotStateMap<Section, List<Nav>>, String
     },
 )
 
+typealias AskProfileDialog = @Composable (onCreated: (profile: String, model: String) -> Unit, onDismiss: () -> Unit) -> Unit
+
 /**
  * [onAi] — пункт «AI» левой панели (D-53, D-112): открывает окно подсистемы
  * (`true` — на «Запросах», D-76); [onIde] — пункт «IDE» (окно «AI» на «Файлах»);
@@ -550,6 +552,7 @@ fun PultApp(
      * `null` — настройки пульта своим экраном (сборка без оболочки).
      */
     settingsDocument: (@Composable (query: String, projects: @Composable () -> Unit) -> Unit)? = null,
+    askProfileDialog: AskProfileDialog? = null,
     /** Раздел с левой панели окна «AI» (D-112): перейти и сбросить [onGoTo]. */
     goTo: com.dpsmpx.dpai.ui.AppSection? = null,
     /** «Открыть PR» из уведомления (D-152): проект и номер — карточка PR; [onPullOpened] — сбросить. */
@@ -734,7 +737,7 @@ fun PultApp(
                 top is Nav.Journal -> JournalScreen(loader, back)
                 top is Nav.Edit -> EditScreen(top.project, top.path, loader, back)
                 top is Nav.Brief -> BriefScreen(top, loader, back)
-                top is Nav.Ask -> AskScreen(top, s != null, loader, back)
+                top is Nav.Ask -> AskScreen(top, s != null, loader, askProfileDialog, back)
                 top is Nav.Commands -> CommandsScreen(loader, back)
                 top is Nav.Branch -> {
                     val pulls = remember(s, top) { s?.let { Screens.card(it, top.project) }?.pulls?.filter { it.head == top.name }?.map { it.number }.orEmpty() }
@@ -2395,7 +2398,7 @@ private fun DangerDialog(title: String, losses: List<String>, name: String, type
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack: () -> Unit) {
+private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, askProfileDialog: AskProfileDialog?, onBack: () -> Unit) {
     LaunchedEffect(Unit) { loader.askOpen() }
     var profiles by remember { mutableStateOf<List<AskActions.Profile>?>(null) }
     LaunchedEffect(Unit) { loader.askProfiles { profiles = it } }
@@ -2403,7 +2406,9 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
     val running = AskSession.running
     val pending = saved?.queued
     val saving = AskSession.saving
-    val canChoose = running == null && pending == null && !saving
+    var addingProfile by remember(nav) { mutableStateOf(false) }
+    var refreshingProfiles by remember(nav) { mutableStateOf(false) }
+    val canChoose = running == null && pending == null && !saving && !refreshingProfiles
     val ready = profiles.orEmpty().filter { it.hasKey }
     val profile = ready.firstOrNull { it.id == saved?.profile } ?: ready.firstOrNull()
     var models by remember(profile?.id) { mutableStateOf<Outcome<List<AskActions.Model>>?>(null) }
@@ -2434,6 +2439,16 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     val entries = saved?.entries.orEmpty()
     LaunchedEffect(entries.size, running != null) { if (entries.isNotEmpty() || running != null) list.animateScrollToItem(entries.size + 1) }
+    if (addingProfile && askProfileDialog != null) {
+        askProfileDialog({ id, selectedModel ->
+            refreshingProfiles = true
+            AskSession.choose(id, selectedModel, null)
+            loader.askProfiles {
+                profiles = it
+                refreshingProfiles = false
+            }
+        }, { addingProfile = false })
+    }
     if (clearing) {
         AlertDialog(
             onDismissRequest = { clearing = false },
@@ -2453,7 +2468,7 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
                 when {
                     saved == null && AskSession.problem != null -> Unit
                     profiles == null || saved == null -> Text("Читаю профили и историю…", style = MaterialTheme.typography.bodySmall)
-                    ready.isEmpty() -> Text("Нет API-профиля Anthropic с ключом. Добавить: AI → Модели → Добавить профиль.", style = MaterialTheme.typography.bodySmall)
+                    ready.isEmpty() -> Text("Нет API-профиля Anthropic с ключом.", style = MaterialTheme.typography.bodySmall)
                     else -> com.dpsmpx.dpai.chatui.ChatTools {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (ready.size > 1) {
@@ -2484,6 +2499,11 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
                                 for (e in AskActions.EFFORTS) FilterChip(selected = effort == e, enabled = canChoose, onClick = { AskSession.choose(profile?.id, model, e) }, label = { Text(e) })
                             }
                         }
+                    }
+                }
+                if (askProfileDialog != null && profiles != null && saved != null) {
+                    TextButton(enabled = canChoose, onClick = { addingProfile = true }) {
+                        Text(androidx.compose.ui.res.stringResource(com.dpsmpx.dpai.chatui.R.string.chat_add_api_profile))
                     }
                 }
                 if (!hasSnapshot) Text("Среза состояния ещё нет: сначала «Обновить» в «Ещё».", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -2572,7 +2592,7 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, loader: Loader, onBack
         com.dpsmpx.dpai.chatui.ChatComposer(
             voiceKey = draftKey,
             value = pending?.question ?: asking, onValueChange = { if (canCompose) asking = it }, canEdit = canCompose,
-            canSend = canCompose && profile != null && saved != null && fileReady, queued = running != null,
+            canSend = canCompose && !refreshingProfiles && profile != null && saved != null && fileReady, queued = running != null,
             onStop = if (running != null) ({ AskSession.stop() }) else null,
             onSend = {
                 val p = profile ?: return@ChatComposer

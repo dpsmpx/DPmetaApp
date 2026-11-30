@@ -338,7 +338,7 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
     // Окно сессии: чат или временная шкала (D-59) — переключатель в заголовке, а не в окне (D-61).
     var sessionEvents by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
-    var switchingSessionExecutor by remember { mutableStateOf(false) }
+    var switchingSessionExecutor by remember(selectedId) { mutableStateOf(false) }
     // Лист задачи — кнопкой из чата (D-62): вывод модели — в чате, настройки и действия задачи — в листе.
     var taskSheet by remember { mutableStateOf<com.dpsmpx.dpai.core.ids.TaskId?>(null) }
     val sessionScreen = if (selectedId != null) snapshot?.session else null
@@ -356,12 +356,14 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
             renaming = false
         }
     }
-    if (switchingSessionExecutor && sessionScreen != null) CliExecutorPicker(sessionScreen, model, controller,
-        onApiChat = { chat ->
-            switchingSessionExecutor = false
-            ApiQuickStartRequests.chat.value = chat
-            openTab(AiTab.MODELS)
-        }, onDismiss = { switchingSessionExecutor = false })
+    if (switchingSessionExecutor && sessionScreen != null) androidx.compose.runtime.key(sessionScreen.session, sessionScreen.project) {
+        CliExecutorPicker(sessionScreen, model, controller,
+            onApiChat = { chat ->
+                switchingSessionExecutor = false
+                ApiQuickStartRequests.chat.value = chat
+                openTab(AiTab.MODELS)
+            }, onDismiss = { switchingSessionExecutor = false })
+    }
     var creating by rememberSaveable { mutableStateOf(false) }
     if (creating) NewTaskDialog(model) { creating = false }
     // Обратимое — сразу и со снэкбаром «Отменить» (AI:A-4): хост — у оболочки, действия — во вкладках.

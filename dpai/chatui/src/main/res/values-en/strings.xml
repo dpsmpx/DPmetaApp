@@ -70,4 +70,5 @@
     <string name="chat_voice_network_error">The speech service hit a network error. Check your connection and try again.</string>
     <string name="chat_voice_busy">The speech service is busy. Try again shortly.</string>
     <string name="chat_voice_failed">The Android service could not complete the operation. Try again.</string>
+    <string name="chat_add_api_profile">Connect a new API model</string>
 </resources>

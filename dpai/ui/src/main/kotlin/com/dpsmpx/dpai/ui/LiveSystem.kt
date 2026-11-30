@@ -643,6 +643,7 @@ class LiveSystem(
             queued = orchestrator.queuedFor(id),
             chatTokens = orchestrator.chatTokens(task),
             openPoll = orchestrator.openPoll(id),
+            project = project?.project,
         )
     }
 

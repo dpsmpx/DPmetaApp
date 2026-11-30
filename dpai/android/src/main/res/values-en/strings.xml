@@ -326,7 +326,6 @@
     <string name="routing_cancel">Cancel</string>
     <string name="routing_clear_selection">Clear selection</string>
     <string name="chat_attachment_loading">Reading attachment…</string>
-    <string name="chat_add_api_profile">Connect a new API model</string>
     <string name="chat_save_use_profile">Save and select</string>
     <string name="chat_pick_verified_model">Choose a model from the provider catalog</string>
     <string name="chat_model_effort">Model and effort</string>
