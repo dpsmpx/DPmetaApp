@@ -1,0 +1,10 @@
+{
+  "tools": 1,
+  "commands": 1,
+  "elapsedMs": 50,
+  "sumMs": 70,
+  "calls": [
+    {"name":"Read","purpose":"Чтение файла","command":false,"state":"FINISHED","durationMs":30,"resultBytes":58},
+    {"name":"Bash","purpose":"Выполнение команды","command":true,"state":"FAILED","durationMs":40,"exitCode":1}
+  ]
+}

@@ -64,7 +64,7 @@ data class TaskPoll(val id: OperationId, val question: PollQuestion, val executo
 }
 
 /**
- * Лента чата задачи — документ `dpai.task-chat` v3 (D-59): все её сессии в
+ * Лента чата задачи — документ `dpai.task-chat` v4 (D-59): все её сессии в
  * одном пространстве по порядку — запросы человека, рассуждения и тексты
  * модели, события контура. Вызовов инструментов и команд в ленте нет.
  * Текст — через редактор секретов (D-14), с пределом длины по роли;
@@ -72,7 +72,7 @@ data class TaskPoll(val id: OperationId, val question: PollQuestion, val executo
  */
 object TaskChat {
     const val FORMAT = "dpai.task-chat"
-    const val VERSION = 3
+    const val VERSION = 4
     private const val ORIGIN_FORMAT = "dpai.chat-tokens"
 
     fun origin(tokens: ChatTokens): JsonObject =

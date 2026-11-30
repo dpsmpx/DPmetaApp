@@ -6,6 +6,10 @@ import com.dpsmpx.dpai.core.clock.Timestamp
 import com.dpsmpx.dpai.core.ids.Executor
 import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.measure.ChatToolCall
+import com.dpsmpx.dpai.core.measure.ChatTools
+import com.dpsmpx.dpai.core.measure.ChatTokens
+import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.CanonicalJson
 import com.dpsmpx.dpai.core.serialization.JsonObject
@@ -22,6 +26,7 @@ class TaskChatTest {
     @Test
     fun roundTripAndLimits() {
         val s = ids.next(IdKinds.SESSION)
+        val tools = ChatTools(0, 1, listOf(ChatToolCall("Bash", null, true, exitCode = 1)))
         val list = TaskChat.append(
             emptyList(),
             listOf(
@@ -29,9 +34,10 @@ class TaskChatTest {
                 TaskChat.entry(Timestamp(2), ChatRole.THINKING, "x".repeat(10_000), s),
                 TaskChat.entry(Timestamp(3), ChatRole.ASSISTANT, "Готово.", s),
                 TaskChat.entry(Timestamp(4), ChatRole.EVENT, "  ", s),
+                TaskChat.entry(Timestamp(5), ChatRole.EVENT, "", s).copy(work = ChatWork(ChatTokens(20), 1000, tools)),
             ),
         )
-        assertEquals(3, list.size, "пустая запись не пишется")
+        assertEquals(4, list.size, "запись без текста сохраняется с измерениями")
         assertTrue(list[1].text.length <= TaskChat.limit(ChatRole.THINKING) + 2, "рассуждение — кратко")
         val back = TaskChat.fromJson(JsonParser().parse(CanonicalJson.write(TaskChat.toJson(list))).valueOrNull() as JsonObject)
         assertEquals(list, back.valueOrNull())

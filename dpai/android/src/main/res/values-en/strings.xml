@@ -165,9 +165,6 @@
     <string name="api_work_advanced">Advanced setup</string>
     <string name="api_work_later">Later</string>
     <string name="api_work_models_intro">API models can work on a project through quick start. Ordinary chats and advanced profile setup are also available.</string>
-    <string name="api_work_action_ok">✓ %1$s %2$s</string>
-    <string name="api_work_action_failed">Failed: %1$s %2$s</string>
-    <string name="api_work_actions">Tool actions:\n%1$s</string>
     <string name="api_work_open_project">Project and changes</string>
     <string name="api_work_file_deleted">The API model deleted this file. You can undo the last change in the project workspace.</string>
     <string name="api_work_lsp_refresh_failed">The API model changed a file that could not be reloaded. Restart the language service.</string>

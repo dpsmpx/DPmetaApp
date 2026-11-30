@@ -328,7 +328,7 @@ object AskActions {
     // --- Хранение (документ `dpmeta.ask`; файл шифруется хранилищем) ---
 
     const val FORMAT: String = "dpmeta.ask"
-    const val VERSION: Int = 4
+    const val VERSION: Int = 5
 
     fun toJson(s: Saved): JsonObject = JsonObject(
         linkedMapOf<String, JsonValue>(

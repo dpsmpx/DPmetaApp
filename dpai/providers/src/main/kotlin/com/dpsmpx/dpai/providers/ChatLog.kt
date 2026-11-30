@@ -121,13 +121,13 @@ private fun List<ChatEntry>.tokensSince(initial: ChatTokens): ChatTokens =
 data class ProjectChatContext(val messages: List<ChatMessage>, val omitted: Int)
 
 /**
- * Переписка чатов — документ `dpai.api-chats` v5, читает v1–v4 (`docs/DATA_MODEL.md`).
+ * Переписка чатов — документ `dpai.api-chats` v6, читает v1–v5 (`docs/DATA_MODEL.md`).
  * Пределы держат документ небольшим: старые разговоры и реплики
  * вытесняются новыми; текст длиннее [MAX_TEXT] обрезается при записи.
  */
 object ChatBook {
     const val FORMAT = "dpai.api-chats"
-    const val VERSION = 5
+    const val VERSION = 6
     const val MAX_CONVERSATIONS = 50
     const val MAX_ENTRIES = 400
     const val MAX_TEXT = 200_000

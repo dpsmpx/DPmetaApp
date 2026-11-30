@@ -28,4 +28,18 @@
     <string name="chat_poll_submit">Answer</string>
     <string name="chat_poll_answered">Answered — %1$s</string>
     <string name="chat_poll_closed">Poll closed</string>
+    <string name="chat_tools_summary">Tools %1$s · commands %2$s · %3$s</string>
+    <string name="chat_tools_expand">Expand call summary</string>
+    <string name="chat_tools_collapse">Collapse call summary</string>
+    <string name="chat_tools_sum">Sum of durations · %1$s</string>
+    <string name="chat_tools_finished">Finished</string>
+    <string name="chat_tools_failed">Error</string>
+    <string name="chat_tools_stopped">Stopped</string>
+    <string name="chat_tools_unknown">Status unknown</string>
+    <string name="chat_tools_command">Command · %1$s</string>
+    <string name="chat_tools_detail">%1$s · %2$s · result text %3$s B</string>
+    <string name="chat_tools_omitted">More calls included in totals · %1$d</string>
+    <string name="chat_tools_partial">Only part of the turn was observed</string>
+    <string name="chat_tools_exit">Exit code %1$d</string>
+    <string name="chat_tools_more">Show more</string>
 </resources>

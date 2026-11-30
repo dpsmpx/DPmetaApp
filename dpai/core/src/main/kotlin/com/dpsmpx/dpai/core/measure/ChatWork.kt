@@ -48,10 +48,11 @@ data class ChatTokens(val known: Long? = null, val incomplete: Boolean = false) 
     }
 }
 
-data class ChatWork(val tokens: ChatTokens, val durationMs: Long?) {
+data class ChatWork(val tokens: ChatTokens, val durationMs: Long?, val tools: ChatTools? = null) {
     fun toJson(): JsonObject = JsonObject(buildMap<String, JsonValue> {
         put("tokens", tokens.toJson())
         durationMs?.let { put("durationMs", JsonNumber.of(it)) }
+        tools?.let { put("tools", it.toJson()) }
     })
 
     companion object {
@@ -59,8 +60,9 @@ data class ChatWork(val tokens: ChatTokens, val durationMs: Long?) {
             val tokens = fields.obj("tokens")?.let(ChatTokens::read) ?: ChatTokens(incomplete = true)
             val duration = fields.optLong("durationMs")
             if (duration != null && duration < 0) fields.diagnostics.error(DiagCode.VALUE_INVALID, "длительность меньше нуля", fields.path)
+            val tools = fields.optObj("tools")?.let(ChatTools::read)
             fields.finish()
-            return ChatWork(tokens, duration?.takeIf { it >= 0 })
+            return ChatWork(tokens, duration?.takeIf { it >= 0 }, tools)
         }
     }
 }

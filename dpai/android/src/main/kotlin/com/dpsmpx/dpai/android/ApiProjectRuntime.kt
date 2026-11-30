@@ -59,6 +59,9 @@ import kotlin.time.Duration.Companion.seconds
 
 /** Связь API-чата с существующей файловой системой и защитой проекта, без второго планировщика (D-214). */
 internal object ApiProjectRuntime {
+    internal fun isCommand(call: ToolCall): Boolean =
+        call.name == "run_automation" && (call.input["id"] as? JsonString)?.value == "environment.command"
+
     val changed = kotlinx.coroutines.flow.MutableStateFlow(0)
     data class Choice(val key: String, val title: String, val root: String, val branch: String, val project: ProjectId? = null)
 
@@ -639,10 +642,16 @@ internal object ApiProjectRuntime {
                         changed.value = changed.value + 1
                         AutomationEvents.fileChanged(context, project.project, path, Hashing.sha256(result.value).hex)
                     }
-                    val status = (com.dpsmpx.dpai.core.serialization.JsonParser().parse(result.value).valueOrNull() as? JsonObject)?.get("status")
+                    val details = com.dpsmpx.dpai.core.serialization.JsonParser().parse(result.value).valueOrNull() as? JsonObject
+                    val status = details?.get("status")
                     val failed = (call.name in setOf("run_automation", "run_profile") && status == JsonString("FAILED")) ||
                         (call.name == "run_workflow" && status != JsonString("PASSED"))
-                    ToolResult(result.value, failed)
+                    val exitCode = if (isCommand(call)) {
+                        val proof = details?.get("evidence") as? JsonObject ?: details?.get("data") as? JsonObject
+                        val step = (proof?.get("steps") as? JsonArray)?.items?.singleOrNull() as? JsonObject
+                        (step?.get("exitCode") as? JsonNumber)?.toLongExact()
+                    } else null
+                    ToolResult(result.value, failed, exitCode)
                 }
             }
         }

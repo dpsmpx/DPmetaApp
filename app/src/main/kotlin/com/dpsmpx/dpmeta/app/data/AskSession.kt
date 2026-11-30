@@ -11,6 +11,8 @@ import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.ids.OperationId
+import com.dpsmpx.dpai.core.measure.ChatTools
+import com.dpsmpx.dpai.core.measure.ChatToolState
 import com.dpsmpx.dpai.core.measure.ChatTokens
 import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
@@ -247,6 +249,7 @@ object AskSession {
         Thread {
             val started = Clock.SYSTEM.monotonicNanos()
             var measured = ChatTokens()
+            val activity = ChatTools.Recorder(Clock.SYSTEM)
             val request = AskActions.Request(prompt.profile, prompt.model, prompt.effort, AskActions.system(snap, AskActions.attachedDocument(asked)),
                 AskActions.turns(current.entries), AskActions.TOOLS, prompt.binding.takeIf { source != Source.DIRECT },
                 onToolRoundUsage = { input, output -> measured += ChatTokens.of(input, output) })
@@ -261,7 +264,16 @@ object AskSession {
                     },
                     tool = { name, input ->
                         main.post { if (running?.id == id) running = running?.copy(step = "Читаю данные: " + stepTitle(name)) }
-                        AskActions.run(snap, name, input)
+                        val observed = activity.begin(name, AskActions.TOOLS.firstOrNull { it.name == name }?.description)
+                        val result = try {
+                            AskActions.run(snap, name, input)
+                        } catch (failure: RuntimeException) {
+                            activity.finish(observed, ChatToolState.FAILED)
+                            throw failure
+                        }
+                        val state = if (result.second) ChatToolState.FAILED else ChatToolState.FINISHED
+                        activity.finish(observed, state, result.first.toByteArray(Charsets.UTF_8).size.toLong())
+                        result
                     },
                 )
             } catch (e: RuntimeException) {
@@ -281,7 +293,7 @@ object AskSession {
                     r is Outcome.Failure -> measured.copy(incomplete = true)
                     else -> measured
                 }
-                e.copy(work = ChatWork(tokens, ((Clock.SYSTEM.monotonicNanos() - started) / 1_000_000).coerceAtLeast(0)))
+                e.copy(work = ChatWork(tokens, ((Clock.SYSTEM.monotonicNanos() - started) / 1_000_000).coerceAtLeast(0), activity.snapshot()))
             }
             main.post {
                 val finish = { finish(id, call, asked, entry, r, bridge, snapshot, prompt) }

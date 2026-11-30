@@ -237,7 +237,9 @@ class ClaudeCodeCliRunner(
         EventType.TARGET_PROCESS_EXITED -> {
             val code = (e.payload["exitCode"] as? JsonNumber)?.toLongExact()?.toInt()
             val reason = (e.payload["reason"] as? JsonString)?.value?.let { r -> ExitReason.entries.firstOrNull { it.name == r } }
-            val result = (l.assembler ?: ClaudeTurnAssembler(l.provider, l.executor)).finish(code, reason)
+            val result = (l.assembler ?: ClaudeTurnAssembler(l.provider, l.executor).also {
+                it.markIncompleteToolHistory()
+            }).finish(code, reason)
             val elapsed = l.startedAt?.let { e.occurredAt.epochMillis - it }?.takeIf { it >= 0 }
             val turn = if (elapsed != null && result.usage.durationMs is com.dpsmpx.dpai.core.measure.Measure.Unknown)
                 result.copy(usage = result.usage.copy(durationMs = com.dpsmpx.dpai.core.measure.Measure.observed(elapsed)))
@@ -301,12 +303,22 @@ class ClaudeCodeCliRunner(
         l.assembler = ClaudeTurnAssembler(l.provider, l.executor)
         var after = 0L
         while (after < upTo) {
-            val page = agent.events(l.session, after, REPLAY_PAGE).valueOrNull() ?: return
-            for (e in page.events.takeWhile { it.sequence <= upTo }) {
-                if (e.type == EventType.TARGET_PROCESS_STARTED || e.type == EventType.TARGET_PROCESS_OUTPUT) translate(l, e)
+            val page = agent.events(l.session, after, REPLAY_PAGE).valueOrNull()
+            if (page == null || page.events.isEmpty()) {
+                l.assembler?.markIncompleteToolHistory()
+                return
             }
-            if (!page.more || page.events.isEmpty()) return
-            after = page.events.last().sequence
+            val previous = after
+            for (e in page.events.takeWhile { it.sequence <= upTo }) {
+                if (e.sequence <= after) continue
+                if (e.sequence != after + 1L) l.assembler?.markIncompleteToolHistory()
+                if (e.type == EventType.TARGET_PROCESS_STARTED || e.type == EventType.TARGET_PROCESS_OUTPUT) translate(l, e)
+                after = e.sequence
+            }
+            if (after == previous || !page.more || page.events.last().sequence >= upTo) {
+                if (after < upTo) l.assembler?.markIncompleteToolHistory()
+                return
+            }
         }
     }
 

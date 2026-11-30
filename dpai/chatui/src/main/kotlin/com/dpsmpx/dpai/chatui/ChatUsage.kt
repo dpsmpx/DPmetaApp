@@ -23,15 +23,17 @@ fun ChatTotalUsage(tokens: ChatTokens) {
 
 @Composable
 internal fun CompletedChatWork(work: ChatWork, modifier: Modifier = Modifier, align: TextAlign = TextAlign.Start) {
-    val ms = work.durationMs
-    val duration = when {
-        ms == null -> "?"
-        ms < 1_000 -> stringResource(R.string.chat_time_ms, ms)
-        ms < 60_000 -> stringResource(R.string.chat_time_seconds, ms / 1_000)
-        ms < 3_600_000 -> stringResource(R.string.chat_time_minutes, ms / 60_000, ms % 60_000 / 1_000)
-        else -> stringResource(R.string.chat_time_hours, ms / 3_600_000, ms % 3_600_000 / 60_000)
-    }
-    UsageLine(stringResource(R.string.chat_turn_usage, ChatUsageText.tokens(work.tokens), duration), modifier, align)
+    UsageLine(stringResource(R.string.chat_turn_usage, ChatUsageText.tokens(work.tokens), chatDuration(work.durationMs)), modifier, align)
+    work.tools?.let { ChatToolSummary(it) }
+}
+
+@Composable
+internal fun chatDuration(ms: Long?): String = when {
+    ms == null -> "?"
+    ms < 1_000 -> stringResource(R.string.chat_time_ms, ms)
+    ms < 60_000 -> stringResource(R.string.chat_time_seconds, ms / 1_000)
+    ms < 3_600_000 -> stringResource(R.string.chat_time_minutes, ms / 60_000, ms % 60_000 / 1_000)
+    else -> stringResource(R.string.chat_time_hours, ms / 3_600_000, ms % 3_600_000 / 60_000)
 }
 
 @Composable

@@ -1,5 +1,9 @@
 package com.dpsmpx.dpmeta.app
 
+import com.dpsmpx.dpai.core.measure.ChatToolCall
+import com.dpsmpx.dpai.core.measure.ChatTools
+import com.dpsmpx.dpai.core.measure.ChatTokens
+import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.JsonParser
 import com.dpsmpx.dpai.storage.vfs.NioVfs
@@ -28,7 +32,9 @@ class AskStoreTest {
         val restored = reopen().load().valueOrNull()!!
         assertEquals(open, restored)
         val (answered, prompt) = restored.answerPoll(restored.openPoll()!!.id, 1, "")!!
-        val history = answered.plus(AskActions.Entry(true, prompt.question, 3))
+        val tools = ChatTools(1, 0, listOf(ChatToolCall("project_card", null, false)))
+        val reply = answered.entries.last().copy(work = ChatWork(ChatTokens(23), 1500, tools))
+        val history = answered.copy(entries = answered.entries.dropLast(1) + reply).plus(AskActions.Entry(true, prompt.question, 3))
         assertIs<Outcome.Success<Unit>>(reopen().save(history))
         val saved = reopen().load().valueOrNull()!!
         assertEquals("PR", saved.entries[1].poll?.answer)

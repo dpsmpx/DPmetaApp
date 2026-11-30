@@ -45,7 +45,8 @@ sealed interface ClaudeEvent {
     ) : ClaudeEvent
 
     /** Результат инструмента: [bytes] — UTF-8 текста, который получила модель; изображения не считаются. */
-    data class ToolResult(val id: String?, val bytes: Long, val isError: Boolean)
+    data class ToolResult(val id: String?, val bytes: Long, val isError: Boolean,
+                          val contentKnown: Boolean = true, val statusKnown: Boolean = true, val exitCode: Long? = null)
 
     /** Результаты инструментов (`user` с блоками `tool_result`); [subagent] — в контексте субагента. */
     data class ToolResults(val results: List<ToolResult>, val subagent: Boolean) : ClaudeEvent
@@ -161,12 +162,15 @@ class ClaudeStreamParser(private val expectedSession: ProviderSessionId?) {
     private fun toolResults(obj: JsonObject): ClaudeEvent.ToolResults? {
         val content = ((obj["message"] as? JsonObject)?.get("content") as? JsonArray)?.items.orEmpty().filterIsInstance<JsonObject>()
         val results = content.filter { it.str("type") == "tool_result" }.map { b ->
-            val bytes = when (val c = b["content"]) {
+            val c = b["content"]
+            val error = b["is_error"]
+            val bytes = when (c) {
                 is JsonString -> utf8(c.value)
                 is JsonArray -> c.items.filterIsInstance<JsonObject>().filter { it.str("type") == "text" }.sumOf { utf8(it.str("text").orEmpty()) }
                 else -> 0L
             }
-            ClaudeEvent.ToolResult(b.str("tool_use_id"), bytes, (b["is_error"] as? JsonBool)?.value == true)
+            ClaudeEvent.ToolResult(b.str("tool_use_id"), bytes, (error as? JsonBool)?.value == true,
+                contentKnown = c is JsonString || c is JsonArray, statusKnown = error == null || error is JsonBool, exitCode = (b["exit_code"] as? JsonNumber)?.toLongExact())
         }
         return results.takeIf { it.isNotEmpty() }?.let { ClaudeEvent.ToolResults(it, subagent = obj.str("parent_tool_use_id") != null) }
     }

@@ -28,4 +28,18 @@
     <string name="chat_poll_submit">Ответить</string>
     <string name="chat_poll_answered">Ответ — %1$s</string>
     <string name="chat_poll_closed">Опрос закрыт</string>
+    <string name="chat_tools_summary">Инструменты %1$s · команды %2$s · %3$s</string>
+    <string name="chat_tools_expand">Раскрыть сводку вызовов</string>
+    <string name="chat_tools_collapse">Свернуть сводку вызовов</string>
+    <string name="chat_tools_sum">Сумма длительностей · %1$s</string>
+    <string name="chat_tools_finished">Завершён</string>
+    <string name="chat_tools_failed">Ошибка</string>
+    <string name="chat_tools_stopped">Прерван</string>
+    <string name="chat_tools_unknown">Состояние неизвестно</string>
+    <string name="chat_tools_command">Команда · %1$s</string>
+    <string name="chat_tools_detail">%1$s · %2$s · текст результата %3$s Б</string>
+    <string name="chat_tools_omitted">Ещё вызовов в счётчиках · %1$d</string>
+    <string name="chat_tools_partial">Доступна часть событий хода</string>
+    <string name="chat_tools_exit">Код выхода %1$d</string>
+    <string name="chat_tools_more">Показать ещё</string>
 </resources>

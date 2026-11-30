@@ -6,6 +6,7 @@ import com.dpsmpx.dpai.core.ids.ProviderSessionId
 import com.dpsmpx.dpai.core.serialization.CanonicalJson
 import com.dpsmpx.dpai.core.serialization.JsonArray
 import com.dpsmpx.dpai.core.serialization.JsonBool
+import com.dpsmpx.dpai.core.serialization.JsonNull
 import com.dpsmpx.dpai.core.serialization.JsonNumber
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonParser
@@ -70,10 +71,12 @@ abstract class NormalizerBase(protected val session: ProviderSessionId) : Stream
         )
     }
 
-    protected fun toolResult(id: String, text: String, isError: Boolean): String = out(
+    protected fun toolResult(id: String, text: String?, isError: Boolean?, exitCode: Long? = null): String = out(
         "type" to JsonString("user"), "session_id" to JsonString(session.value),
         "message" to JsonObject.of(
-            "content" to JsonArray(listOf(JsonObject.of("type" to JsonString("tool_result"), "tool_use_id" to JsonString(id), "content" to JsonString(text), "is_error" to JsonBool(isError)))),
+            "content" to JsonArray(listOf(JsonObject.of("type" to JsonString("tool_result"), "tool_use_id" to JsonString(id), "content" to (text?.let(::JsonString) ?: JsonNull),
+                "is_error" to (isError?.let(::JsonBool) ?: JsonNull),
+                "exit_code" to (exitCode?.let(JsonNumber::of) ?: JsonNull)))),
         ),
     )
 
@@ -157,6 +160,12 @@ class CodexNormalizer(session: ProviderSessionId) : NormalizerBase(session) {
 
     override fun stderr(text: String) = remember(text)
 
+    private fun codexFailure(item: JsonObject): Boolean? = when (item.str("status")) {
+        "completed" -> false
+        "failed" -> true
+        else -> null
+    }
+
     private fun item(i: JsonObject?): List<String> {
         i ?: return emptyList()
         val id = i.str("id") ?: "item"
@@ -168,8 +177,9 @@ class CodexNormalizer(session: ProviderSessionId) : NormalizerBase(session) {
             "reasoning" -> i.str("text")?.takeIf { it.isNotBlank() }?.let { listOf(assistant(thinking = listOf(it))) }.orEmpty()
             "command_execution" -> {
                 val input = JsonObject.of("command" to JsonString(i.str("command").orEmpty()))
-                val failed = (i["exit_code"] as? JsonNumber)?.toLongExact()?.let { it != 0L } ?: (i.str("status") == "failed")
-                listOf(assistant(tools = listOf(Triple(id, "Bash", input))), toolResult(id, i.str("aggregated_output").orEmpty(), failed))
+                val exitCode = (i["exit_code"] as? JsonNumber)?.toLongExact()
+                val failed = exitCode?.let { it != 0L } ?: codexFailure(i)
+                listOf(assistant(tools = listOf(Triple(id, "Bash", input))), toolResult(id, i.str("aggregated_output"), failed, exitCode))
             }
             "file_change" -> {
                 val changes = (i["changes"] as? JsonArray)?.items.orEmpty().filterIsInstance<JsonObject>()
@@ -177,15 +187,15 @@ class CodexNormalizer(session: ProviderSessionId) : NormalizerBase(session) {
                     val name = if (c.str("kind") == "add") "Write" else "Edit"
                     Triple("$id-$n", name, JsonObject.of("file_path" to JsonString(c.str("path").orEmpty())))
                 }
-                if (tools.isEmpty()) emptyList() else listOf(assistant(tools = tools)) + tools.map { toolResult(it.first, "", i.str("status") == "failed") }
+                if (tools.isEmpty()) emptyList() else listOf(assistant(tools = tools)) + tools.map { toolResult(it.first, null, codexFailure(i)) }
             }
             "mcp_tool_call" -> {
                 val name = "mcp__${i.str("server") ?: "?"}__${i.str("tool") ?: "?"}"
-                listOf(assistant(tools = listOf(Triple(id, name, JsonObject.of()))), toolResult(id, "", i.str("status") == "failed"))
+                listOf(assistant(tools = listOf(Triple(id, name, JsonObject.of()))), toolResult(id, null, codexFailure(i)))
             }
             "web_search" -> listOf(
                 assistant(tools = listOf(Triple(id, "WebSearch", JsonObject.of("query" to JsonString(i.str("query").orEmpty()))))),
-                toolResult(id, "", false),
+                toolResult(id, null, null),
             )
             "error" -> {
                 i.str("message")?.let(::remember)
@@ -222,8 +232,13 @@ class GeminiNormalizer(session: ProviderSessionId) : NormalizerBase(session) {
                 flush() + assistant(tools = listOf(Triple(id, name, input)))
             }
             "tool_result" -> {
-                val text = o.str("output") ?: (o["error"] as? JsonObject)?.str("message") ?: ""
-                listOf(toolResult(o.str("tool_id") ?: "tool", text, o.str("status") == "error"))
+                val text = o.str("output") ?: (o["error"] as? JsonObject)?.str("message")
+                val failed = when (o.str("status")) {
+                    "error" -> true
+                    "success" -> false
+                    else -> null
+                }
+                listOf(toolResult(o.str("tool_id") ?: "tool", text, failed))
             }
             "error" -> {
                 o.str("message")?.let(::remember)

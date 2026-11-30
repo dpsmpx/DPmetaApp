@@ -776,7 +776,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
             }
             live?.let { r -> item {
                 r.handover?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
-                if (r.actions.isNotEmpty()) Text(r.actions.takeLast(4).joinToString("\n"), style = MaterialTheme.typography.labelSmall)
+                r.tools?.let { com.dpsmpx.dpai.chatui.ChatToolSummary(it) }
                 EntryView(ChatEntry(ChatRole.ASSISTANT, r.text.ifEmpty { "…" }, r.model), streaming = true)
             } }
         }

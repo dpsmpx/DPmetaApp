@@ -152,9 +152,6 @@
     <string name="api_work_advanced">Расширенная настройка</string>
     <string name="api_work_later">Позже</string>
     <string name="api_work_models_intro">API-модели могут работать над проектом через быстрый старт. Обычные чаты и расширенная настройка профилей тоже доступны.</string>
-    <string name="api_work_action_ok">✓ %1$s %2$s</string>
-    <string name="api_work_action_failed">Не выполнено: %1$s %2$s</string>
-    <string name="api_work_actions">Действия инструментов:\n%1$s</string>
     <string name="api_work_open_project">Проект и изменения</string>
     <string name="api_work_file_deleted">Файл удалён API-моделью. Последнюю правку можно отменить на рабочем экране проекта.</string>
     <string name="api_work_lsp_refresh_failed">Файл изменён API-моделью, но не перечитан: языковую службу нужно включить заново.</string>

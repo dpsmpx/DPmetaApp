@@ -31,6 +31,7 @@ data class ClaudeTurn(
     val tools: TurnTools = TurnTools.EMPTY,
     /** Файлы, которые ход читал и правил (D-41); в журнал не пишутся. */
     val files: TurnFiles = TurnFiles.EMPTY,
+    val chatTools: com.dpsmpx.dpai.core.measure.ChatTools? = null,
 ) {
     val costUsd: Measure<BigDecimal> get() = usage.costUsd
     val inputTokens: Measure<Long> get() = usage.inputTokens
@@ -54,6 +55,9 @@ class ClaudeTurnAssembler(private val session: ProviderSessionId, executor: Exec
     private var eventsAfterResult = 0
     private var compacted = false
     private val tools = ToolTracker()
+    private var incompleteTools = false
+
+    fun markIncompleteToolHistory() { incompleteTools = true }
 
     /** Строка вывода; возвращает последнее событие, если строка его несёт. */
     fun feed(line: String, truncated: Boolean = false): ClaudeEvent? = feedAll(line, truncated).lastOrNull()
@@ -62,8 +66,13 @@ class ClaudeTurnAssembler(private val session: ProviderSessionId, executor: Exec
      * Строка вывода исполнителя — все события нормальной формы, которые она
      * несёт: у Codex один элемент хода — это вызов инструмента и его итог.
      */
-    fun feedAll(line: String, truncated: Boolean = false): List<ClaudeEvent> =
-        if (truncated) listOfNotNull(feedNormal(line, true)) else normalizer.lines(line).mapNotNull { feedNormal(it, false) }
+    fun feedAll(line: String, truncated: Boolean = false): List<ClaudeEvent> {
+        if (truncated) {
+            markIncompleteToolHistory()
+            return listOfNotNull(feedNormal(line, true))
+        }
+        return normalizer.lines(line).mapNotNull { feedNormal(it, false) }
+    }
 
     /** Строка stderr исполнителя: отказ входа Gemini виден только там (`docs/research/GEMINI_CLI.md`, §4). */
     fun stderr(text: String) = normalizer.stderr(text)
@@ -131,6 +140,7 @@ class ClaudeTurnAssembler(private val session: ProviderSessionId, executor: Exec
             diagnostics = diags,
             tools = tools.result(),
             files = tools.files(),
+            chatTools = tools.chatTools(incompleteTools || diags.any { it.code == DiagCode.CLAUDE_STREAM_MALFORMED }),
         )
     }
 

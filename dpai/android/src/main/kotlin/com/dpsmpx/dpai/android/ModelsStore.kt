@@ -23,6 +23,8 @@ import com.dpsmpx.dpai.ui.ProjectEntry
 import com.dpsmpx.dpai.ui.TargetBook
 import com.dpsmpx.dpai.ui.TargetEntry
 import com.dpsmpx.dpai.core.measure.Measure
+import com.dpsmpx.dpai.core.measure.ChatTools
+import com.dpsmpx.dpai.core.measure.ChatToolState
 import com.dpsmpx.dpai.core.measure.ChatTokens
 import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
@@ -75,7 +77,7 @@ object ModelsStore {
     private const val ROUTINES = "routines"
 
     /** Ответ, который идёт сейчас: текст до сих пор и отмена. */
-    data class Running(val text: String, val cancel: Cancel, val model: String, val actions: List<String> = emptyList(), val handover: String? = null)
+    data class Running(val text: String, val cancel: Cancel, val model: String, val tools: ChatTools? = null, val handover: String? = null)
 
     internal data class Submission(
         val question: String,
@@ -618,6 +620,7 @@ object ModelsStore {
         scope.launch {
             val started = Clock.SYSTEM.monotonicNanos()
             var measured = ChatTokens()
+            val activity = ChatTools.Recorder(Clock.SYSTEM)
             val recordUsage: (Long?, Long?) -> Unit = { input, output -> measured += ChatTokens.of(input, output) }
             val sb = StringBuilder()
             val onText: (String) -> Unit = { piece ->
@@ -674,10 +677,24 @@ object ModelsStore {
                                 beforeSend = { when (val allowed = authorize()) { is Outcome.Failure -> allowed; is Outcome.Success -> session.authorizeContext() } }),
                                 session.tools, cancel, onText) { call ->
                                 toolsStarted = true
-                                val result = session.run(call, cancel)
-                                val path = ((call.input["path"] as? com.dpsmpx.dpai.core.serialization.JsonString)?.value ?: "").take(200)
-                                val action = app.getString(if (result.isError) R.string.api_work_action_failed else R.string.api_work_action_ok, call.name, path)
-                                runningFlow.update { m -> m[conversationId]?.let { m + (conversationId to it.copy(actions = (it.actions + action).takeLast(64))) } ?: m }
+                                val command = ApiProjectRuntime.isCommand(call)
+                                val purpose = if (command) "Выполнение команды в окружении проекта"
+                                    else session.tools.firstOrNull { it.name == call.name }?.description
+                                val observed = activity.begin(call.name, purpose, command)
+                                val result = try {
+                                    session.run(call, cancel)
+                                } catch (failure: RuntimeException) {
+                                    activity.finish(observed, ChatToolState.FAILED)
+                                    throw failure
+                                }
+                                val state = when {
+                                    result.isError && cancel.cancelled -> ChatToolState.STOPPED
+                                    result.isError -> ChatToolState.FAILED
+                                    else -> ChatToolState.FINISHED
+                                }
+                                activity.finish(observed, state, result.text.toByteArray(Charsets.UTF_8).size.toLong(), result.exitCode)
+                                val summary = activity.snapshot(maxRows = 20)
+                                runningFlow.update { m -> m[conversationId]?.let { m + (conversationId to it.copy(tools = summary)) } ?: m }
                                 result
                             }
                             contextScope = session.evidenceScope
@@ -723,14 +740,12 @@ object ModelsStore {
                     r is Outcome.Failure -> measured.copy(incomplete = true)
                     else -> measured
                 }
-                e.copy(work = ChatWork(tokens, elapsed))
+                e.copy(work = ChatWork(tokens, elapsed, activity.snapshot()))
             }
             synchronized(this@ModelsStore) {
                 val latest = chatFlow.value.firstOrNull { it.id == conversationId }
-                val actions = runningFlow.value[conversationId]?.actions.orEmpty()
                 val noted = if (handover == null) entry else entry.copy(note = listOfNotNull(handover, entry.note).joinToString(" · "))
-                val recorded = if (actions.isEmpty()) noted else noted.copy(text = listOf(noted.text, app.getString(R.string.api_work_actions, actions.joinToString("\n"))).filter(String::isNotBlank).joinToString("\n\n"))
-                val saved = latest != null && upsert(latest.plus(recorded))
+                val saved = latest != null && upsert(latest.plus(noted))
                 runningFlow.update { it - conversationId }
                 advanceScheduled(conversationId, cancel, entry.status.takeIf { saved }, waitingForPoll = saved && entry.poll != null)
             }

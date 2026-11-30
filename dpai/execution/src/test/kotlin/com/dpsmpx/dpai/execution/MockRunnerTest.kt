@@ -115,6 +115,22 @@ class MockRunnerTest {
     }
 
     @Test
+    fun nativeCommandShowsObservedExitWithoutInventingADuration() {
+        val r = runner(MockScenario.SLOW_TOOLS)
+        val s = ids.next(IdKinds.SESSION)
+        assertTrue(r.start(s, ClaudeRequest("проверка", executor = Executor.CODEX)).isSuccess)
+        while (r.advance(s)) continue
+        val tools = finished(drain(r, s)).chatTools!!
+        assertEquals(1L, tools.commands)
+        val call = tools.calls.single()
+        assertEquals("Bash", call.name)
+        assertEquals(0L, call.exitCode)
+        assertEquals(null, call.durationMs)
+        assertEquals(null, tools.elapsedMs)
+        assertTrue("cat a.kt" !in tools.toJson().toString())
+    }
+
+    @Test
     fun missingEventIsReconciledNotSkipped() {
         val r = runner(MockScenario.MISSING_EVENTS)
         val s = ids.next(IdKinds.SESSION)

@@ -13,6 +13,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.dpsmpx.dpai.core.clock.ManualClock
 import com.dpsmpx.dpai.core.clock.Timestamp
+import com.dpsmpx.dpai.core.measure.ChatToolCall
+import com.dpsmpx.dpai.core.measure.ChatToolState
+import com.dpsmpx.dpai.core.measure.ChatTools
 import com.dpsmpx.dpai.core.measure.ChatTokens
 import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.measure.Measure
@@ -130,7 +133,11 @@ class ScreenshotsTest {
                 androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize()) {
                     com.dpsmpx.dpai.chatui.ChatHeader(name, subtitle = "Sample project", onBack = {})
                     com.dpsmpx.dpai.chatui.ChatMessageView(com.dpsmpx.dpai.ui.ChatLine("Проверь проект", "", mine = true))
-                    val usage = ChatWork(ChatTokens(8200), 38_000)
+                    val tools = ChatTools(1, 1, listOf(
+                        ChatToolCall("read_file", "Чтение файла", false, ChatToolState.FINISHED, 100, 450),
+                        ChatToolCall("run_automation", "Выполнение команды", true, ChatToolState.FINISHED, 3200, 280, 0),
+                    ), 3300, 3300)
+                    val usage = ChatWork(ChatTokens(8200), 38_000, tools)
                     com.dpsmpx.dpai.chatui.ChatMessageView(
                         com.dpsmpx.dpai.ui.ChatLine("## Проверка\n```kotlin\nval result = 42\n```\nГотово", "", work = usage.takeUnless { streaming }),
                         streaming = streaming,

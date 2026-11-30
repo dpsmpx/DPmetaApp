@@ -2,6 +2,8 @@ package com.dpsmpx.dpai.providers
 
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.measure.ChatToolCall
+import com.dpsmpx.dpai.core.measure.ChatTools
 import com.dpsmpx.dpai.core.measure.ChatTokens
 import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
@@ -117,12 +119,14 @@ class ChatLogTest {
     @Test fun totalsSurviveHistoryEvictionAndModelHandoff() {
         val imported = ChatHandoff.importMessages(listOf(ChatMessage(ChatRole.ASSISTANT, "прежний текст")))
         val old = conversation.copy(entries = imported, earlierTokens = ChatTokens(10_000))
-        val a = ChatEntry(ChatRole.ASSISTANT, "A", model = "first", work = ChatWork(ChatTokens(2_000), 1200))
+        val activity = ChatTools(1, 0, listOf(ChatToolCall("read_file", "Чтение файла", false)))
+        val a = ChatEntry(ChatRole.ASSISTANT, "A", model = "first", work = ChatWork(ChatTokens(2_000), 1200, activity))
         val b = ChatEntry(ChatRole.ASSISTANT, "B", model = "second", work = ChatWork(ChatTokens(3_000, incomplete = true), 2300))
         val current = old.plus(a).plus(b)
         val read = ChatBook.fromJson(ChatBook.toJson(listOf(current))).valueOrNull()!!.single()
         assertEquals(current, read)
         assertEquals(ChatTokens(15_000, incomplete = true), read.tokens)
+        assertTrue(read.context().none { "read_file" in it.text })
         val trimmed = (1..ChatBook.MAX_ENTRIES).fold(read) { c, _ -> c.plus(ChatEntry(ChatRole.USER, "ещё")) }
         assertEquals(read.tokens, trimmed.tokens)
         assertEquals(trimmed, ChatBook.fromJson(ChatBook.toJson(listOf(trimmed))).valueOrNull()!!.single())

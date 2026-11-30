@@ -1,5 +1,7 @@
 package com.dpsmpx.dpai.execution.claude
 
+import com.dpsmpx.dpai.core.measure.ChatTools
+import com.dpsmpx.dpai.core.measure.ChatToolState
 import com.dpsmpx.dpai.core.serialization.CanonicalJson
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonString
@@ -94,8 +96,9 @@ data class TurnFiles(val read: List<String> = emptyList(), val edited: List<Stri
  * сравниваются с вызовами хода.
  */
 class ToolTracker {
-    private data class Pending(val tool: String, val duplicate: Boolean, val subagent: Boolean)
+    private data class Pending(val tool: String, val duplicate: Boolean, val subagent: Boolean, val call: ChatTools.Recorder.Handle)
 
+    private val activity = ChatTools.Recorder()
     private val counts = LinkedHashMap<String, ToolCount>()
     private val pending = HashMap<String, Pending>()
     private val seen = HashSet<String>()
@@ -112,6 +115,7 @@ class ToolTracker {
     fun onUse(raw: ClaudeEvent.ToolUse, subagent: Boolean) {
         // Инструменты рабочего дерева на другом target (D-50) считаются как встроенные того же действия.
         val use = WorkspaceTools.asBuiltin(raw)
+        val observed = activity.begin(use.name, purpose(use.name), command = use.name == BASH)
         val input = use.input
         val file = input?.let(::fileOf)
         if (file != null) {
@@ -119,7 +123,7 @@ class ToolTracker {
         }
         if (subagent) {
             subCalls++
-            use.id?.let { pending[it] = Pending(use.name, duplicate = false, subagent = true) }
+            use.id?.let { pending[it] = Pending(use.name, duplicate = false, subagent = true, observed) }
             return
         }
         val duplicate = input != null && use.name !in NEVER_DUPLICATE && use.name !in WRITERS && !seen.add(key(use.name, input, file))
@@ -131,7 +135,7 @@ class ToolTracker {
             use.name !in READERS && use.name !in NO_EFFECT -> unknownEpoch++
         }
         counts[use.name] = (counts[use.name] ?: ToolCount.ZERO) + ToolCount(calls = 1, duplicates = if (duplicate) 1 else 0)
-        use.id?.let { pending[it] = Pending(use.name, duplicate, subagent = false) }
+        use.id?.let { pending[it] = Pending(use.name, duplicate, subagent = false, observed) }
     }
 
     fun onResult(r: ClaudeEvent.ToolResult) {
@@ -140,6 +144,12 @@ class ToolTracker {
             unmatched++
             return
         }
+        val state = when {
+            !r.statusKnown -> ChatToolState.UNKNOWN
+            r.isError -> ChatToolState.FAILED
+            else -> ChatToolState.FINISHED
+        }
+        activity.finish(p.call, state, r.bytes.takeIf { r.contentKnown }, r.exitCode)
         if (p.subagent) {
             subBytes += r.bytes
             return
@@ -151,6 +161,18 @@ class ToolTracker {
     }
 
     fun result(): TurnTools = TurnTools(counts.toMap(), subCalls, subBytes, read.size.toLong(), edited.size.toLong(), largest, unmatched)
+
+    fun chatTools(partial: Boolean): ChatTools? = activity.snapshot(partial || unmatched > 0)
+
+    private fun purpose(name: String): String? = when (name) {
+        BASH -> "Выполнение команды"
+        in WRITERS -> "Изменение файла"
+        "Read", "NotebookRead" -> "Чтение файла"
+        "Grep", "Glob", "LS" -> "Поиск по рабочему дереву"
+        "WebFetch", "WebSearch" -> "Обращение к сети"
+        "Agent", "Task" -> "Вызов субагента"
+        else -> null
+    }
 
     fun files(): TurnFiles = TurnFiles(read.toList(), edited.toList())
 
