@@ -35,12 +35,20 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
             "gpt-5.4" to 2500, "gpt-5.4-mini" to 2500, "gpt-5.4-nano" to 2500,
             "gpt-5.2" to 6144,
         )
+        // Модели с входом text, image и их алиасы: https://docs.x.ai/developers/models
+        private val grokImageModels = setOf(
+            "grok-4.7", "grok-4.7-latest", "grok-4.6", "grok-4.6-latest",
+            "grok-4.5", "grok-4.5-latest", "grok-build-latest", "grok-4.3", "grok-4.3-latest",
+        )
 
         fun supportsImage(profile: ApiProfile, model: String): Boolean = when (profile.kind) {
             ProviderKind.ANTHROPIC -> profile.baseUrl == ProviderKind.ANTHROPIC.fixedBaseUrl && model in anthropicImageModels
             ProviderKind.GEMINI -> profile.baseUrl == ProviderKind.GEMINI.fixedBaseUrl && model.removePrefix("models/") in geminiImageModels
-            ProviderKind.OPENAI_COMPATIBLE -> profile.baseUrl == ApiPresets.OPENAI_BASE_URL &&
-                model.replace(datedSnapshot, "") in openAiImagePatchLimits
+            ProviderKind.OPENAI_COMPATIBLE -> when (profile.baseUrl) {
+                ApiPresets.OPENAI_BASE_URL -> model.replace(datedSnapshot, "") in openAiImagePatchLimits
+                ApiPresets.XAI_BASE_URL -> model in grokImageModels
+                else -> false
+            }
         }
 
         /** Резерв для контекста хода. Фактический расход сообщает API. */
@@ -49,13 +57,18 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
             return when (profile.kind) {
                 ProviderKind.ANTHROPIC -> image.anthropicTokens
                 ProviderKind.GEMINI -> if (model.removePrefix("models/") == geminiTiledImageModel) geminiTiledTokens(image) else 1120
-                ProviderKind.OPENAI_COMPATIBLE -> {
-                    val limit = openAiImagePatchLimits.getValue(model.replace(datedSnapshot, ""))
-                    val patches = ((image.width + 31) / 32) * ((image.height + 31) / 32)
-                    // Размеры после уменьшения могут дать меньше. Множитель этих моделей — 1.2.
-                    (minOf(patches, limit) * 6L + 4) / 5
-                }
+                // Резерв приложения до первого ответа xAI. Реальный расход есть в image_tokens.
+                ProviderKind.OPENAI_COMPATIBLE -> if (profile.baseUrl == ApiPresets.XAI_BASE_URL) {
+                    ((image.width + 15) / 16L) * ((image.height + 15) / 16L)
+                } else openAiImageTokens(model, image)
             }
+        }
+
+        private fun openAiImageTokens(model: String, image: ChatImage): Long {
+            val limit = openAiImagePatchLimits.getValue(model.replace(datedSnapshot, ""))
+            val patches = ((image.width + 31) / 32) * ((image.height + 31) / 32)
+            // Размеры после уменьшения могут дать меньше. Множитель этих моделей — 1.2.
+            return (minOf(patches, limit) * 6L + 4) / 5
         }
 
         private fun geminiTiledTokens(image: ChatImage): Long {
@@ -67,14 +80,21 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
             return 258L * columns * rows
         }
 
-        internal fun imageFailure(profile: ApiProfile, request: ChatRequest): Outcome.Failure? = when {
-            request.image == null -> null
-            !supportsImage(profile, request.model) ->
+        fun imageFailure(profile: ApiProfile, model: String, image: ChatImage?): Outcome.Failure? = when {
+            image == null -> null
+            !supportsImage(profile, model) ->
                 Outcome.failure(DiagCode.UNSUPPORTED, "выбранная модель не поддерживает отправку изображений")
-            request.messages.lastOrNull()?.role != ChatRole.USER ->
-                Outcome.failure(DiagCode.VALUE_INVALID, "изображение должно относиться к последнему сообщению человека")
+            profile.baseUrl == ApiPresets.XAI_BASE_URL && (minOf(image.width, image.height) < 8 || image.width * image.height < 512) ->
+                Outcome.failure(DiagCode.VALUE_INVALID, "для Grok изображение должно иметь не менее 8 пикселей по каждой стороне и не менее 512 пикселей всего")
             else -> null
         }
+
+        internal fun imageFailure(profile: ApiProfile, request: ChatRequest): Outcome.Failure? =
+            imageFailure(profile, request.model, request.image) ?: if (
+                request.image != null && request.messages.lastOrNull()?.role != ChatRole.USER
+            ) {
+                Outcome.failure(DiagCode.VALUE_INVALID, "изображение должно относиться к последнему сообщению человека")
+            } else null
 
         fun efforts(profile: ApiProfile, model: String, outputLimit: Int? = profile.maxOutputTokens): List<String> = when (profile.kind) {
             ProviderKind.ANTHROPIC -> EFFORT_LEVELS

@@ -62,10 +62,11 @@ object ApiPresets {
 
     const val OPENAI_BASE_URL = "https://api.openai.com/v1"
     const val XAI_HOST = "api.x.ai"
+    const val XAI_BASE_URL = "https://$XAI_HOST/v1"
 
     val OPENAI_COMPATIBLE: List<Preset> = listOf(
         Preset("OpenAI", OPENAI_BASE_URL),
-        Preset("xAI (Grok)", "https://$XAI_HOST/v1"),
+        Preset("xAI (Grok)", XAI_BASE_URL),
         Preset("OpenRouter", "https://openrouter.ai/api/v1"),
         Preset("DeepSeek", "https://api.deepseek.com/v1"),
         Preset("Mistral", "https://api.mistral.ai/v1"),

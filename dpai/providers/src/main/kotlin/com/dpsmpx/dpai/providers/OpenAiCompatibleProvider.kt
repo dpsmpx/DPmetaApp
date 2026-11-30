@@ -102,6 +102,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
         ApiChatOptions.imageFailure(profile, request)?.let { return it }
         if (profile.host == OPENAI_HOST) return responses(request, tools, cancel, onText, run)
         val messages = messages(request, MessageFormat.CHAT).toMutableList()
+        var visualTokens = ApiChatOptions.estimatedImageTokens(profile, request.model, request.image)
         // OpenAI требует отдельное сообщение tool на каждый вызов, поэтому они разворачиваются перед HTTP.
         return ToolLoop.run(messages, tools, cancel, onText, turn = turn@{ history ->
             val flattened = history.flatMap { if (it is JsonArray) it.items else listOf(it) }
@@ -109,7 +110,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
                 "tools" to JsonArray(tools.map { JsonObject.of("type" to jstr("function"), "function" to ToolLoop.schema(it)) }))
             request.maxOutputTokens?.let { body[if (profile.host == OPENAI_HOST) "max_completion_tokens" else "max_tokens"] = JsonNumber.of(it) }
             request.effort?.let { body["reasoning_effort"] = jstr(it) }
-            (request.checkContext(JsonObject(body)) as? Outcome.Failure)?.let { return@turn it }
+            (checkContext(request, body, flattened, MessageFormat.CHAT, visualTokens) as? Outcome.Failure)?.let { return@turn it }
             val reply = when (val r = json(HttpCall("POST", url("/chat/completions"), headers, CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret()), cancel)) {
                 is Outcome.Failure -> return@turn r
                 is Outcome.Success -> r.value
@@ -130,6 +131,9 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
                 calls += ToolCall(id, name, args)
             }
             val usage = reply["usage"].obj()
+            if (request.image != null) {
+                usage?.get("prompt_tokens_details").obj()?.get("image_tokens").long()?.let { visualTokens = maxOf(visualTokens, it) }
+            }
             Outcome.success(ToolLoop.Round(message["content"].str().orEmpty(), stopKind(reason), reason, usage?.get("prompt_tokens").long(), usage?.let(::outputTokens), message, calls, reason == "tool_calls"))
         }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("role" to jstr("tool"), "tool_call_id" to jstr(call.id), "content" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) }, execute = run, onUsage = request.onToolRoundUsage)
     }
@@ -160,13 +164,13 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
         return JsonObject.of("role" to jstr(if (message.role == ChatRole.USER) "user" else "assistant"), "content" to content)
     }
 
-    private fun checkContext(request: ChatRequest, body: Map<String, JsonValue>, messages: List<JsonValue>, format: MessageFormat): Outcome<Unit> {
+    private fun checkContext(request: ChatRequest, body: Map<String, JsonValue>, messages: List<JsonValue>, format: MessageFormat,
+                             visualTokens: Long = ApiChatOptions.estimatedImageTokens(profile, request.model, request.image)): Outcome<Unit> {
         val image = request.image
         if (image == null || request.inputBudget == null) return request.checkContext(JsonObject(body))
         val normalized = messages.toMutableList()
         val offset = if (systemMessage(request, format) == null) 0 else 1
         normalized[request.messages.lastIndex + offset] = message(request.messages.last(), format, image, "")
-        val visualTokens = ApiChatOptions.estimatedImageTokens(profile, request.model, image)
         return request.checkContext(JsonObject(body + (format.field to JsonArray(normalized))), visualTokens)
     }
 

@@ -15,7 +15,7 @@ internal fun ChatRequest.checkContext(body: JsonObject, visualTokens: Long = 0):
     beforeSend?.invoke()?.let { if (it is Outcome.Failure) return it }
     val budget = inputBudget ?: return Outcome.success(Unit)
     val text = CanonicalJson.write(body)
-    return if (text.length > budget.maxChars || TokenEstimate.of(text) + visualTokens > budget.maxTokens)
+    return if (text.length > budget.maxChars || visualTokens > budget.maxTokens || TokenEstimate.of(text) > budget.maxTokens - visualTokens)
         Outcome.failure(DiagCode.CONTEXT_BUDGET_EXCEEDED, "тело запроса с инструментами превышает бюджет контекста; завершите ход и подготовьте меньшую выборку")
     else Outcome.success(Unit)
 }

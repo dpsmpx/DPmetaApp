@@ -98,6 +98,33 @@ class ProjectToolsProviderTest {
         assertTrue(t.bodyOf().contains("\"store\":false"))
     }
 
+    @Test fun grokKeepsTheImageAndAppliesObservedImageTokensBetweenToolRounds() {
+        val image = sampleChatImage(bytes = 5000)
+        val visual = request.copy(model = "grok-4.7", system = "Правила проекта", image = image,
+            inputBudget = ContextInputBudget(1800, 2000))
+        val account = profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.x.ai/v1")
+        for (imageTokens in listOf(800L, 2200L)) {
+            var round = 0
+            val first = openAi("""{"role":"assistant","tool_calls":[${call("a", "read_file")}]}""", "tool_calls",
+                """, "usage":{"prompt_tokens":${imageTokens + 30},"prompt_tokens_details":{"image_tokens":$imageTokens},"completion_tokens":5}""")
+            val last = openAi("""{"role":"assistant","content":"Готово"}""", "stop")
+            val t = FakeTransport { FakeReply(200, if (round++ == 0) first else last) }
+            val p = Providers.of(account, Secret(sampleKey("api")), t) as ToolChat
+            val reply = p.chatWithTools(visual, tools, Cancel(), {}) { ToolResult("прочитан файл") }
+            if (imageTokens < visual.inputBudget!!.maxTokens) {
+                assertEquals("Готово", reply.valueOrNull()?.text)
+                assertEquals(2, t.calls.size)
+                val histories = t.calls.map { JsonParser().parse(t.bodyOf(it)).valueOrNull().obj()?.get("messages").arr() }
+                assertEquals(histories[0][1], histories[1][1])
+                assertTrue(image.base64 in t.bodyOf(t.calls[1]))
+                assertTrue("прочитан файл" in t.bodyOf(t.calls[1]))
+            } else {
+                assertEquals(com.dpsmpx.dpai.core.diagnostics.DiagCode.CONTEXT_BUDGET_EXCEEDED, reply.errors.single().code)
+                assertEquals(1, t.calls.size)
+            }
+        }
+    }
+
     @Test fun openAiReadsThenWritesAndEchoesOpaqueAssistantFields() {
         val responses = ArrayDeque(listOf(
             openAi("""{"role":"assistant","reasoning_content":"trace","tool_calls":[${call("a", "read_file") }]}""", "tool_calls", """, "usage":{"prompt_tokens":4,"completion_tokens":2}"""),

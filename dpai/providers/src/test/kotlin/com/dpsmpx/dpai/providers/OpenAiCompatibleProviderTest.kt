@@ -136,6 +136,48 @@ class OpenAiCompatibleProviderTest {
     }
 
     @Test
+    fun grokSendsAnImageWithTheUserMessageAndCountsInputOnce() {
+        val image = sampleChatImage(bytes = 5000)
+        val account = profile(ProviderKind.OPENAI_COMPATIBLE, ApiPresets.XAI_BASE_URL, "grok-4.7-latest")
+        val withImageUsage = stream.replace(
+            """"prompt_tokens":12,"completion_tokens":3,"total_tokens":15""",
+            """"prompt_tokens":312,"prompt_tokens_details":{"image_tokens":300},"completion_tokens":3,"total_tokens":315""",
+        )
+        val t = FakeTransport { FakeReply(200, withImageUsage) }
+        val provider = Providers.of(account, Secret(keyText), t)
+        val visual = request.copy(model = account.model, effort = "xhigh", image = image,
+            inputBudget = ContextInputBudget(1800, 2000))
+        val reply = provider.chat(visual, Cancel()) {}.valueOrNull()!!
+        assertEquals(Measure.observed(312L), reply.usage.input)
+        assertEquals(Measure.observed(3L), reply.usage.output)
+        assertEquals("${ApiPresets.XAI_BASE_URL}/chat/completions", t.last.url.toString())
+        val parts = JsonParser().parse(t.bodyOf()).valueOrNull().obj()?.get("messages").arr().last().obj()?.get("content").arr()
+        val media = parts.last().obj()?.get("image_url").obj()
+        assertEquals("data:${image.mediaType};base64,${image.base64}", media?.get("url").str())
+        assertEquals("high", media?.get("detail").str())
+        assertTrue("\"reasoning_effort\":\"xhigh\"" in t.bodyOf())
+    }
+
+    @Test
+    fun grokValidatesTheMinimumSizeAndTheOfficialEndpoint() {
+        val model = "grok-4.7"
+        val account = profile(ProviderKind.OPENAI_COMPATIBLE, ApiPresets.XAI_BASE_URL, model)
+        val t = FakeTransport { error("Некорректный запрос не должен попасть в транспорт") }
+        val provider = Providers.of(account, Secret(keyText), t)
+        for (image in listOf(sampleChatImage(width = 7, height = 100), sampleChatImage(width = 8, height = 8))) {
+            val failed = provider.chat(request.copy(model = model, image = image), Cancel()) {}
+            assertEquals(DiagCode.VALUE_INVALID, failed.errors.single().code)
+        }
+        val image = sampleChatImage(width = 16, height = 32)
+        assertNull(ApiChatOptions.imageFailure(account, model, image))
+        assertNull(ApiChatOptions.imageFailure(account, "grok-build-latest", image))
+        val proxy = profile(ProviderKind.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1", model)
+        val refused = Providers.of(proxy, Secret(keyText), t).chat(request.copy(model = model, image = image), Cancel()) {}
+        assertEquals(DiagCode.UNSUPPORTED, refused.errors.single().code)
+        assertTrue(t.calls.isEmpty())
+    }
+
+    @Test
     fun otherProvidersGetMaxTokens() {
         val t = FakeTransport { FakeReply(200, stream) }
         Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1"), Secret(keyText), t).chat(request.copy(maxOutputTokens = 500), Cancel()) {}
