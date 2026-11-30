@@ -1,10 +1,12 @@
 package com.dpsmpx.dpai.providers
 
+import com.dpsmpx.dpai.accounts.ApiPresets
 import com.dpsmpx.dpai.accounts.ProviderKind
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.Secret
 import com.dpsmpx.dpai.core.measure.Measure
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.serialization.JsonParser
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -45,6 +47,50 @@ class OpenAiCompatibleProviderTest {
             t.bodyOf(),
         )
         assertFalse(keyText in t.bodyOf() || keyText in t.last.url.toString())
+    }
+
+    @Test
+    fun openAiChatCompletionsBindsTheImageToTheLatestUserMessage() {
+        val image = sampleChatImage(bytes = 5000)
+        val t = FakeTransport { FakeReply(200, stream) }
+        val p = Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, ApiPresets.OPENAI_BASE_URL), Secret(keyText), t)
+        val messages = request.messages + listOf(ChatMessage(ChatRole.ASSISTANT, "Здравствуйте"), ChatMessage(ChatRole.USER, "Посмотри"))
+        val visual = request.copy(model = "gpt-5.4-2026-03-05", messages = messages, image = image,
+            inputBudget = ContextInputBudget(2000, 2000))
+        assertIs<Outcome.Success<ChatReply>>(p.chat(visual, Cancel()) {})
+        val content = JsonParser().parse(t.bodyOf()).valueOrNull().obj()?.get("messages").arr()
+        assertEquals(listOf("Коротко", "Привет", "Здравствуйте"), content.dropLast(1).map { it.obj()?.get("content").str() })
+        val parts = content.last().obj()?.get("content").arr()
+        assertEquals("Посмотри", parts[0].obj()?.get("text").str())
+        assertEquals("text", parts[0].obj()?.get("type").str())
+        assertEquals("image_url", parts[1].obj()?.get("type").str())
+        val media = parts[1].obj()?.get("image_url").obj()
+        assertEquals("high", media?.get("detail").str())
+        assertEquals("data:${image.mediaType};base64,${image.base64}", media?.get("url").str())
+        assertFalse(image.name in t.bodyOf())
+
+        assertIs<Outcome.Success<ChatReply>>(p.chat(visual.copy(image = null), Cancel()) {})
+        assertFalse("image_url" in t.bodyOf())
+    }
+
+    @Test
+    fun openAiImageBudgetAndEndpointAreCheckedBeforeTheNetwork() {
+        val account = profile(ProviderKind.OPENAI_COMPATIBLE, ApiPresets.OPENAI_BASE_URL)
+        val image = sampleChatImage(width = 1024, height = 1024)
+        assertEquals(1229L, ApiChatOptions.estimatedImageTokens(account, "gpt-6-astra", image))
+        val large = sampleChatImage(width = 2048, height = 2048)
+        assertEquals(3000L, ApiChatOptions.estimatedImageTokens(account, "gpt-5.5", large))
+        assertEquals(4916L, ApiChatOptions.estimatedImageTokens(account, "gpt-5.2", large))
+        val t = FakeTransport { error("Запрос должен быть отклонён до транспорта") }
+        val p = Providers.of(account, Secret(keyText), t)
+        val visual = request.copy(model = "gpt-5.5", image = image)
+        val overBudget = p.chat(visual.copy(inputBudget = ContextInputBudget(2000, 1229)), Cancel()) {}
+        assertEquals(DiagCode.CONTEXT_BUDGET_EXCEEDED, overBudget.errors.single().code)
+        val unsupported = p.chat(visual.copy(model = "gpt-5.5-pro"), Cancel()) {}
+        assertEquals(DiagCode.UNSUPPORTED, unsupported.errors.single().code)
+        val compatible = Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.x.ai/v1"), Secret(keyText), t)
+        assertEquals(DiagCode.UNSUPPORTED, compatible.chat(visual, Cancel()) {}.errors.single().code)
+        assertTrue(t.calls.isEmpty())
     }
 
     @Test

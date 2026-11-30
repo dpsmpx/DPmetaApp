@@ -26,6 +26,11 @@ import com.dpsmpx.dpai.core.serialization.JsonParser
 class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Transport) : HttpProvider(profile, key, transport), ToolChat {
     private val headers = mapOf("content-type" to "application/json")
 
+    private enum class MessageFormat(val field: String, val textBlock: String) {
+        CHAT("messages", "text"),
+        RESPONSES("input", "input_text"),
+    }
+
     private fun secret() = key?.takeIf { !it.isEmpty }?.let { SecretHeader("Authorization", "Bearer ", it) }
 
     override fun models(cancel: Cancel): Outcome<List<ModelInfo>> {
@@ -47,17 +52,15 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
 
     override fun chat(request: ChatRequest, cancel: Cancel, onText: (String) -> Unit): Outcome<ChatReply> {
         ApiChatOptions.effortFailure(profile, request.model, request.effort)?.let { return it }
-        val messages = buildList<JsonValue> {
-            request.system?.takeIf { it.isNotBlank() }?.let { add(JsonObject.of("role" to jstr("system"), "content" to jstr(it))) }
-            request.messages.forEach { m -> add(JsonObject.of("role" to jstr(if (m.role == ChatRole.USER) "user" else "assistant"), "content" to jstr(m.text))) }
-        }
+        ApiChatOptions.imageFailure(profile, request)?.let { return it }
+        val messages = messages(request, MessageFormat.CHAT)
         val body = linkedMapOf<String, JsonValue>("model" to jstr(request.model), "stream" to JsonBool(true), "messages" to JsonArray(messages))
         if (profile.host == OPENAI_HOST || profile.host == ApiPresets.XAI_HOST) {
             body["stream_options"] = JsonObject.of("include_usage" to JsonBool(true))
         }
         request.maxOutputTokens?.let { body[if (profile.host == OPENAI_HOST) "max_completion_tokens" else "max_tokens"] = JsonNumber.of(it) }
         request.effort?.let { body["reasoning_effort"] = jstr(it) }
-        (request.checkContext(JsonObject(body)) as? Outcome.Failure)?.let { return it }
+        (checkContext(request, body, messages, MessageFormat.CHAT) as? Outcome.Failure)?.let { return it }
         val call = HttpCall(
             "POST", url("/chat/completions"), headers + ("accept" to "text/event-stream"),
             CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret(),
@@ -96,11 +99,9 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
     override fun chatWithTools(request: ChatRequest, tools: List<ToolSpec>, cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply> {
         if (tools.isEmpty()) return chat(request, cancel, onText)
         ApiChatOptions.effortFailure(profile, request.model, request.effort)?.let { return it }
+        ApiChatOptions.imageFailure(profile, request)?.let { return it }
         if (profile.host == OPENAI_HOST) return responses(request, tools, cancel, onText, run)
-        val messages = buildList<JsonValue> {
-            request.system?.takeIf { it.isNotBlank() }?.let { add(JsonObject.of("role" to jstr("system"), "content" to jstr(it))) }
-            request.messages.forEach { add(JsonObject.of("role" to jstr(if (it.role == ChatRole.USER) "user" else "assistant"), "content" to jstr(it.text))) }
-        }.toMutableList()
+        val messages = messages(request, MessageFormat.CHAT).toMutableList()
         // OpenAI требует отдельное сообщение tool на каждый вызов, поэтому они разворачиваются перед HTTP.
         return ToolLoop.run(messages, tools, cancel, onText, turn = turn@{ history ->
             val flattened = history.flatMap { if (it is JsonArray) it.items else listOf(it) }
@@ -133,6 +134,42 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
         }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("role" to jstr("tool"), "tool_call_id" to jstr(call.id), "content" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) }, execute = run, onUsage = request.onToolRoundUsage)
     }
 
+    private fun messages(request: ChatRequest, format: MessageFormat): List<JsonValue> = buildList {
+        systemMessage(request, format)?.let(::add)
+        request.messages.forEachIndexed { index, entry ->
+            val image = request.image?.takeIf { index == request.messages.lastIndex }
+            add(message(entry, format, image, image?.base64.orEmpty()))
+        }
+    }
+
+    private fun systemMessage(request: ChatRequest, format: MessageFormat): JsonObject? =
+        request.system?.takeIf { format == MessageFormat.CHAT && it.isNotBlank() }
+            ?.let { JsonObject.of("role" to jstr("system"), "content" to jstr(it)) }
+
+    private fun message(message: ChatMessage, format: MessageFormat, image: ChatImage?, data: String): JsonObject {
+        val content = if (image == null) jstr(message.text) else JsonArray(buildList {
+            if (message.text.isNotBlank()) add(JsonObject.of("type" to jstr(format.textBlock), "text" to jstr(message.text)))
+            val url = jstr("data:${image.mediaType};base64,$data")
+            val detail = jstr("high")
+            add(when (format) {
+                MessageFormat.CHAT -> JsonObject.of("type" to jstr("image_url"),
+                    "image_url" to JsonObject.of("url" to url, "detail" to detail))
+                MessageFormat.RESPONSES -> JsonObject.of("type" to jstr("input_image"), "image_url" to url, "detail" to detail)
+            })
+        })
+        return JsonObject.of("role" to jstr(if (message.role == ChatRole.USER) "user" else "assistant"), "content" to content)
+    }
+
+    private fun checkContext(request: ChatRequest, body: Map<String, JsonValue>, messages: List<JsonValue>, format: MessageFormat): Outcome<Unit> {
+        val image = request.image
+        if (image == null || request.inputBudget == null) return request.checkContext(JsonObject(body))
+        val normalized = messages.toMutableList()
+        val offset = if (systemMessage(request, format) == null) 0 else 1
+        normalized[request.messages.lastIndex + offset] = message(request.messages.last(), format, image, "")
+        val visualTokens = ApiChatOptions.estimatedImageTokens(profile, request.model, image)
+        return request.checkContext(JsonObject(body + (format.field to JsonArray(normalized))), visualTokens)
+    }
+
     private fun outputTokens(usage: JsonObject): Long? {
         val completion = usage["completion_tokens"].long()
         if (profile.host != ApiPresets.XAI_HOST) return completion
@@ -146,17 +183,18 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
 
     /** Официальные кодовые модели OpenAI: stateless Responses, без хранения ответа на сервере (D-214). */
     private fun responses(request: ChatRequest, tools: List<ToolSpec>, cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply> {
-        val messages = request.messages.map { JsonObject.of("role" to jstr(if (it.role == ChatRole.USER) "user" else "assistant"), "content" to jstr(it.text)) }.toMutableList<JsonValue>()
+        val messages = messages(request, MessageFormat.RESPONSES).toMutableList()
         return ToolLoop.run(messages, tools, cancel, onText, turn = turn@{ history ->
+            val input = history.flatMap { if (it is JsonArray) it.items else listOf(it) }
             val body = linkedMapOf<String, JsonValue>("model" to jstr(request.model), "store" to JsonBool(false), "stream" to JsonBool(false),
                 "include" to JsonArray(listOf(jstr("reasoning.encrypted_content"))),
-                "input" to JsonArray(history.flatMap { if (it is JsonArray) it.items else listOf(it) }),
+                "input" to JsonArray(input),
                 // В схемах есть необязательные поля: Responses не должен включать strict по умолчанию.
                 "tools" to JsonArray(tools.map { t -> JsonObject(ToolLoop.schema(t).fields + mapOf("type" to jstr("function"), "strict" to JsonBool(false))) }))
             request.system?.let { body["instructions"] = jstr(it) }
             request.maxOutputTokens?.let { body["max_output_tokens"] = JsonNumber.of(it) }
             request.effort?.let { body["reasoning"] = JsonObject.of("effort" to jstr(it)) }
-            (request.checkContext(JsonObject(body)) as? Outcome.Failure)?.let { return@turn it }
+            (checkContext(request, body, input, MessageFormat.RESPONSES) as? Outcome.Failure)?.let { return@turn it }
             val reply = when (val r = json(HttpCall("POST", url("/responses"), headers, CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret()), cancel)) {
                 is Outcome.Failure -> return@turn r
                 is Outcome.Success -> r.value

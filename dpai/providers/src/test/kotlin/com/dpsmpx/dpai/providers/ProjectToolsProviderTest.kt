@@ -76,6 +76,28 @@ class ProjectToolsProviderTest {
         assertEquals(StopKind.LENGTH, answer.stop)
     }
 
+    @Test fun openAiResponsesKeepsTheImageInTheUserMessageDuringToolRounds() {
+        var round = 0
+        val first = """{"status":"completed","output":[{"type":"function_call","call_id":"c1","name":"read_file","arguments":"{}"}]}"""
+        val last = """{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Готово"}]}]}"""
+        val t = FakeTransport { FakeReply(200, if (round++ == 0) first else last) }
+        val provider = Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.openai.com/v1"), Secret(sampleKey("api")), t) as ToolChat
+        val image = sampleChatImage(5000)
+        val input = request.copy(model = "gpt-5.5", system = "Инструкции проекта", image = image, inputBudget = ContextInputBudget(2000, 2000))
+        assertEquals("Готово", provider.chatWithTools(input, tools, Cancel(), {}) { ToolResult("прочитан файл") }.valueOrNull()?.text)
+        assertEquals(2, t.calls.size)
+        val bodies = t.calls.map { JsonParser().parse(t.bodyOf(it)).valueOrNull().obj()!! }
+        val user = bodies[0]["input"].arr().single()
+        assertEquals(user, bodies[1]["input"].arr().first())
+        val parts = user.obj()?.get("content").arr()
+        assertEquals("input_text", parts[0].obj()?.get("type").str())
+        assertEquals("input_image", parts[1].obj()?.get("type").str())
+        assertEquals("data:${image.mediaType};base64,${image.base64}", parts[1].obj()?.get("image_url").str())
+        assertEquals("Инструкции проекта", bodies[1]["instructions"].str())
+        assertTrue(t.bodyOf().contains("function_call_output"))
+        assertTrue(t.bodyOf().contains("\"store\":false"))
+    }
+
     @Test fun openAiReadsThenWritesAndEchoesOpaqueAssistantFields() {
         val responses = ArrayDeque(listOf(
             openAi("""{"role":"assistant","reasoning_content":"trace","tool_calls":[${call("a", "read_file") }]}""", "tool_calls", """, "usage":{"prompt_tokens":4,"completion_tokens":2}"""),

@@ -27,14 +27,20 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
             "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
             "gemini-3.1-pro-preview", "gemini-3-flash-preview", geminiTiledImageModel,
         )
+        // Бюджеты detail=high для OpenAI: https://developers.openai.com/api/docs/guides/images-vision#model-sizing-behavior
+        private val openAiImagePatchLimits = mapOf(
+            "gpt-6-astra" to 2500,
+            "gpt-5.6-sol" to 2500, "gpt-5.6-terra" to 2500, "gpt-5.6-luna" to 2500,
+            "gpt-5.5" to 2500,
+            "gpt-5.4" to 2500, "gpt-5.4-mini" to 2500, "gpt-5.4-nano" to 2500,
+            "gpt-5.2" to 6144,
+        )
 
-        fun supportsImage(profile: ApiProfile, model: String): Boolean {
-            if (profile.baseUrl != profile.kind.fixedBaseUrl) return false
-            return when (profile.kind) {
-                ProviderKind.ANTHROPIC -> model in anthropicImageModels
-                ProviderKind.GEMINI -> model.removePrefix("models/") in geminiImageModels
-                ProviderKind.OPENAI_COMPATIBLE -> false
-            }
+        fun supportsImage(profile: ApiProfile, model: String): Boolean = when (profile.kind) {
+            ProviderKind.ANTHROPIC -> profile.baseUrl == ProviderKind.ANTHROPIC.fixedBaseUrl && model in anthropicImageModels
+            ProviderKind.GEMINI -> profile.baseUrl == ProviderKind.GEMINI.fixedBaseUrl && model.removePrefix("models/") in geminiImageModels
+            ProviderKind.OPENAI_COMPATIBLE -> profile.baseUrl == ApiPresets.OPENAI_BASE_URL &&
+                model.replace(datedSnapshot, "") in openAiImagePatchLimits
         }
 
         /** Резерв для контекста хода. Фактический расход сообщает API. */
@@ -43,7 +49,12 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
             return when (profile.kind) {
                 ProviderKind.ANTHROPIC -> image.anthropicTokens
                 ProviderKind.GEMINI -> if (model.removePrefix("models/") == geminiTiledImageModel) geminiTiledTokens(image) else 1120
-                ProviderKind.OPENAI_COMPATIBLE -> 0
+                ProviderKind.OPENAI_COMPATIBLE -> {
+                    val limit = openAiImagePatchLimits.getValue(model.replace(datedSnapshot, ""))
+                    val patches = ((image.width + 31) / 32) * ((image.height + 31) / 32)
+                    // Размеры после уменьшения могут дать меньше. Множитель этих моделей — 1.2.
+                    (minOf(patches, limit) * 6L + 4) / 5
+                }
             }
         }
 

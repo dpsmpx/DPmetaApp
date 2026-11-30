@@ -90,7 +90,7 @@ class AnthropicProviderTest {
         val t = FakeTransport { error("Изображение не должно попасть в транспорт") }
         val unsupported = provider(t).chat(request.copy(model = "claude-sonnet-test", image = image), Cancel()) {}
         assertEquals(DiagCode.UNSUPPORTED, assertIs<Outcome.Failure>(unsupported).errors.single().code)
-        val compatible = Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.openai.com/v1", "gpt-5.5"), key, t)
+        val compatible = Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1", "gpt-5.5"), key, t)
         assertIs<Outcome.Failure>(compatible.chat(request.copy(model = "gpt-5.5", image = image), Cancel()) {})
         val next = request.copy(messages = request.messages.dropLast(1), image = image)
         assertIs<Outcome.Failure>(provider(t).chat(next, Cancel()) {})

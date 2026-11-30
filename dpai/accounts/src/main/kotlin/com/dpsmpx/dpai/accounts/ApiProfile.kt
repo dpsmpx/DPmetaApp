@@ -60,10 +60,11 @@ data class ApiProfile(
 object ApiPresets {
     data class Preset(val name: String, val baseUrl: String)
 
+    const val OPENAI_BASE_URL = "https://api.openai.com/v1"
     const val XAI_HOST = "api.x.ai"
 
     val OPENAI_COMPATIBLE: List<Preset> = listOf(
-        Preset("OpenAI", "https://api.openai.com/v1"),
+        Preset("OpenAI", OPENAI_BASE_URL),
         Preset("xAI (Grok)", "https://$XAI_HOST/v1"),
         Preset("OpenRouter", "https://openrouter.ai/api/v1"),
         Preset("DeepSeek", "https://api.deepseek.com/v1"),

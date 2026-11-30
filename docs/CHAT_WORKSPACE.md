@@ -1,6 +1,6 @@
 # Единый экран ИИ-чатов
 
-Состояние: 30 ноября 2026, dev.75; `DPmetaApp:D-199`, `DPmetaApp:D-200`,
+Состояние: 30 ноября 2026, dev.76; `DPmetaApp:D-199`, `DPmetaApp:D-200`,
 `DP_AI_Orcestrator:D-226`.
 
 Верхняя вкладка «Чаты» (прежний идентификатор `AiTab.MODELS` ради сохранения
@@ -173,6 +173,10 @@ JPEG» для Claude Fable 5.2, Opus 5.5, Sonnet 5.5 и Haiku 5.5 на прям�
 API Anthropic, а также для Gemini 4 Carbon, Neon, Hydrogen и Argon,
 Gemini 3.8 Flash, 3.6 Flash, 3.5 и 3.1 Flash-Lite, 3.1 Pro Preview,
 3 Flash Preview и 2.5 Flash-Lite на прямом API Gemini.
+На официальном API OpenAI доступны GPT-6 Astra, GPT-5.6 Sol, Terra и
+Luna, GPT-5.5, GPT-5.4, GPT-5.4 mini и nano, GPT-5.2. OpenAI
+получает изображение с детализацией `high`. Резерв контекста
+вычисляется по размерам изображения и пределу модели.
 Можно приложить одно изображение с устройства до 1 МиБ и 2560
 пикселей по каждой стороне, отдельно или с текстовыми файлами.
 Бюджет проектного контекста учитывает текст и визуальные токены
