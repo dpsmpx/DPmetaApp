@@ -1,6 +1,7 @@
 package com.dpsmpx.dpai.providers
 
 import com.dpsmpx.dpai.accounts.ApiProfile
+import com.dpsmpx.dpai.accounts.ApiPresets
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.Secret
 import com.dpsmpx.dpai.core.result.Outcome
@@ -14,7 +15,7 @@ import com.dpsmpx.dpai.core.serialization.JsonParser
 
 /**
  * OpenAI-совместимый провайдер (D-98; `DPmetaApp:D-52`): OpenAI,
- * OpenRouter, DeepSeek, Mistral, свой сервер. Адрес API — с версией пути
+ * xAI, OpenRouter, DeepSeek, Mistral, свой сервер. Адрес API — с версией пути
  * (`…/v1`); запросы — `models` и `chat/completions` со `stream`. Ключ —
  * `Authorization: Bearer`; у своего сервера ключа может не быть.
  *
@@ -51,7 +52,9 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             request.messages.forEach { m -> add(JsonObject.of("role" to jstr(if (m.role == ChatRole.USER) "user" else "assistant"), "content" to jstr(m.text))) }
         }
         val body = linkedMapOf<String, JsonValue>("model" to jstr(request.model), "stream" to JsonBool(true), "messages" to JsonArray(messages))
-        if (profile.host == OPENAI_HOST) body["stream_options"] = JsonObject.of("include_usage" to JsonBool(true))
+        if (profile.host == OPENAI_HOST || profile.host == ApiPresets.XAI_HOST) {
+            body["stream_options"] = JsonObject.of("include_usage" to JsonBool(true))
+        }
         request.maxOutputTokens?.let { body[if (profile.host == OPENAI_HOST) "max_completion_tokens" else "max_tokens"] = JsonNumber.of(it) }
         request.effort?.let { body["reasoning_effort"] = jstr(it) }
         (request.checkContext(JsonObject(body)) as? Outcome.Failure)?.let { return it }
@@ -79,7 +82,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             choice?.get("finish_reason").str()?.let { stop = it }
             o["usage"].obj()?.let { u ->
                 u["prompt_tokens"].long()?.let { input = it }
-                u["completion_tokens"].long()?.let { output = it }
+                outputTokens(u)?.let { output = it }
             }
             true
         }
@@ -104,6 +107,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             val body = linkedMapOf<String, JsonValue>("model" to jstr(request.model), "stream" to JsonBool(false), "messages" to JsonArray(flattened),
                 "tools" to JsonArray(tools.map { JsonObject.of("type" to jstr("function"), "function" to ToolLoop.schema(it)) }))
             request.maxOutputTokens?.let { body[if (profile.host == OPENAI_HOST) "max_completion_tokens" else "max_tokens"] = JsonNumber.of(it) }
+            request.effort?.let { body["reasoning_effort"] = jstr(it) }
             (request.checkContext(JsonObject(body)) as? Outcome.Failure)?.let { return@turn it }
             val reply = when (val r = json(HttpCall("POST", url("/chat/completions"), headers, CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret()), cancel)) {
                 is Outcome.Failure -> return@turn r
@@ -125,8 +129,19 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
                 calls += ToolCall(id, name, args)
             }
             val usage = reply["usage"].obj()
-            Outcome.success(ToolLoop.Round(message["content"].str().orEmpty(), stopKind(reason), reason, usage?.get("prompt_tokens").long(), usage?.get("completion_tokens").long(), message, calls, reason == "tool_calls"))
+            Outcome.success(ToolLoop.Round(message["content"].str().orEmpty(), stopKind(reason), reason, usage?.get("prompt_tokens").long(), usage?.let(::outputTokens), message, calls, reason == "tool_calls"))
         }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("role" to jstr("tool"), "tool_call_id" to jstr(call.id), "content" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) }, execute = run, onUsage = request.onToolRoundUsage)
+    }
+
+    private fun outputTokens(usage: JsonObject): Long? {
+        val completion = usage["completion_tokens"].long()
+        if (profile.host != ApiPresets.XAI_HOST) return completion
+        // xAI может указывать токены рассуждения отдельно от completion_tokens.
+        val total = usage["total_tokens"].long()
+        val input = usage["prompt_tokens"].long()
+        if (total != null && input != null && input in 0L..total) return total - input
+        val thinking = usage["completion_tokens_details"].obj()?.get("reasoning_tokens").long() ?: 0L
+        return completion?.takeIf { it >= 0 && thinking in 0L..(Long.MAX_VALUE - it) }?.plus(thinking)
     }
 
     /** Официальные кодовые модели OpenAI: stateless Responses, без хранения ответа на сервере (D-214). */

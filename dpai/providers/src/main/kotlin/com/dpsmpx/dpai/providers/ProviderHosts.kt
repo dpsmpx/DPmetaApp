@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.providers
 
+import com.dpsmpx.dpai.accounts.ApiPresets
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
 
@@ -18,6 +19,7 @@ object ProviderHosts {
     val BUILT_IN: Set<String> = setOf(
         "api.anthropic.com",
         "api.openai.com",
+        ApiPresets.XAI_HOST,
         "openrouter.ai",
         "api.deepseek.com",
         "api.mistral.ai",

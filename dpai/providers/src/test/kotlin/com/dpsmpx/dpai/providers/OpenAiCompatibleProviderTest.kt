@@ -66,6 +66,30 @@ class OpenAiCompatibleProviderTest {
     }
 
     @Test
+    fun grokUsesItsOwnEffortLevelsAndReportsStreamUsage() {
+        val preset = com.dpsmpx.dpai.accounts.ApiPresets.OPENAI_COMPATIBLE.single { it.name == "xAI (Grok)" }
+        val account = profile(ProviderKind.OPENAI_COMPATIBLE, preset.baseUrl, model = "grok-4.7-latest")
+        val withThinking = stream.replace(
+            """"prompt_tokens":12,"completion_tokens":3,"total_tokens":15""",
+            """"prompt_tokens":32,"completion_tokens":9,"total_tokens":135,"completion_tokens_details":{"reasoning_tokens":94}""",
+        )
+        val t = FakeTransport { FakeReply(200, withThinking) }
+        val provider = Providers.of(account, Secret(keyText), t)
+        val options = ApiChatOptions.select(account, null, "xhigh").valueOrNull()!!
+        assertEquals(listOf("low", "medium", "high", "xhigh"), ApiChatOptions.efforts(account, options.model))
+        assertEquals(listOf("none", "low", "medium"), ApiChatOptions.efforts(account, "grok-4.3"))
+        assertIs<Outcome.Failure>(ApiChatOptions.select(account, "grok-4.5", "xhigh"))
+        assertIs<Outcome.Failure>(ApiChatOptions.select(account, "grok-4.20-multi-agent", "high"))
+        assertIs<Outcome.Failure>(provider.chat(request.copy(model = options.model, effort = "none"), Cancel()) {})
+        val reply = provider.chat(request.copy(model = options.model, effort = options.effort), Cancel()) {}.valueOrNull()!!
+        assertEquals(Measure.observed(103L), reply.usage.output)
+        assertEquals("https://api.x.ai/v1/chat/completions", t.last.url.toString())
+        assertTrue("\"stream_options\":{\"include_usage\":true}" in t.bodyOf())
+        assertTrue("\"reasoning_effort\":\"xhigh\"" in t.bodyOf())
+        assertEquals(1, t.calls.size)
+    }
+
+    @Test
     fun otherProvidersGetMaxTokens() {
         val t = FakeTransport { FakeReply(200, stream) }
         Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1"), Secret(keyText), t).chat(request.copy(maxOutputTokens = 500), Cancel()) {}

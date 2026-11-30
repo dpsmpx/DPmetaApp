@@ -1,6 +1,6 @@
 # Единый экран ИИ-чатов
 
-Состояние: 30 ноября 2026, dev.70; `DPmetaApp:D-199`, `DPmetaApp:D-200`,
+Состояние: 30 ноября 2026, dev.71; `DPmetaApp:D-199`, `DPmetaApp:D-200`,
 `DP_AI_Orcestrator:D-226`.
 
 Верхняя вкладка «Чаты» (прежний идентификатор `AiTab.MODELS` ради сохранения
@@ -121,15 +121,21 @@ Android запрашивает разрешение на микрофон при
 и при допуске провайдера. Перед отправкой альтернативной модели полный
 доступ отзывается, поэтому снова действуют штатные одобрения.
 
-Уровни усилия доступны для Anthropic и известных текстовых моделей Gemini
-3/4 и официального OpenAI. Они применяются к обычным ответам и раундам
-проектных инструментов. OpenAI получает `reasoning_effort` в Chat
-Completions и `reasoning.effort` в Responses. Gemini получает
-`generationConfig.thinkingConfig.thinkingLevel` в GenerateContent.
-У неизвестных моделей и других OpenAI-совместимых серверов используется
-умолчание модели. [Документация OpenAI](https://developers.openai.com/api/docs/guides/reasoning#reasoning-effort) ·
-[Уровни Gemini](https://ai.google.dev/gemini-api/docs/thinking#thinking-levels) ·
-[Gemini GenerateContent](https://ai.google.dev/api/generate-content)
+Усилие доступно для Anthropic и поддерживаемых моделей OpenAI, Grok и
+Gemini в обычных ответах и раундах проектных инструментов. OpenAI
+получает `reasoning_effort` в Chat Completions и `reasoning.effort` в
+Responses. В форме профиля можно выбрать «xAI (Grok)» с официальным
+адресом `https://api.x.ai/v1`. Grok получает `reasoning_effort`. В его расход
+входят и токены рассуждения. Другие совместимые серверы используют своё
+умолчание. [Документация OpenAI](https://developers.openai.com/api/docs/guides/reasoning#reasoning-effort) ·
+[Уровни Grok](https://docs.x.ai/developers/model-capabilities/text/reasoning)
+
+Gemini 3/4 получает `thinkingLevel`. Для Gemini 2.5 уровни `low`,
+`medium` и `high` задают `thinkingBudget` в 1024, 4096 и 16 384 токена.
+У Flash и Flash-Lite уровень `none` задаёт бюджет 0. В меню остаются
+уровни с бюджетом ниже указанного в профиле лимита ответа. При выборе
+«По умолчанию» бюджет определяет модель. [Gemini GenerateContent](https://ai.google.dev/api/generate-content) ·
+[Бюджеты Gemini 2.5](https://cloud.google.com/vertex-ai/generative-ai/docs/thinking)
 
 «Подключить новую модель по API» открывает общую защищённую форму из
 выбора исполнителя в API- и CLI-чатах, а также прямо из «Спросить Claude».

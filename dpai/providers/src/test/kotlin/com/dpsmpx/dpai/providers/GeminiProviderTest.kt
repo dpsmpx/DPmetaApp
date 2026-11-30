@@ -63,6 +63,25 @@ class GeminiProviderTest {
     }
 
     @Test
+    fun gemini25UsesThinkingBudgetAndKeepsSpaceForTheReply() {
+        val t = FakeTransport { FakeReply(200, stream) }
+        val pro = profile(ProviderKind.GEMINI, model = "gemini-2.5-pro", max = 4096)
+        val flash = profile(ProviderKind.GEMINI, model = "gemini-2.5-flash-lite", max = 2048)
+        assertEquals(listOf("low"), ApiChatOptions.efforts(pro, pro.model))
+        assertEquals(listOf("none", "low"), ApiChatOptions.efforts(flash, flash.model))
+        assertIs<Outcome.Failure>(ApiChatOptions.select(pro, null, "none"))
+        assertIs<Outcome.Failure>(ApiChatOptions.select(pro, null, "medium"))
+
+        provider(t).chat(request.copy(model = "models/gemini-2.5-pro", maxOutputTokens = 32_768, effort = "high"), Cancel()) {}.valueOrNull()!!
+        assertTrue("\"generationConfig\":{\"maxOutputTokens\":32768,\"thinkingConfig\":{\"thinkingBudget\":16384}}" in t.bodyOf())
+        provider(t).chat(request.copy(model = flash.model, effort = "none"), Cancel()) {}.valueOrNull()!!
+        assertTrue("\"thinkingConfig\":{\"thinkingBudget\":0}" in t.bodyOf())
+        assertFalse("thinkingLevel" in t.bodyOf())
+        provider(t).chat(request.copy(model = flash.model), Cancel()) {}.valueOrNull()!!
+        assertFalse("thinkingConfig" in t.bodyOf())
+    }
+
+    @Test
     fun safetyAndBlockedPrompt() {
         val safety = stream.replace("\"STOP\"", "\"SAFETY\"")
         assertEquals(StopKind.REFUSAL, provider(FakeTransport { FakeReply(200, safety) }).chat(request, Cancel()) {}.valueOrNull()!!.stop)

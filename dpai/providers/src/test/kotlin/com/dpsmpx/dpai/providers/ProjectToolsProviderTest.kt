@@ -146,21 +146,42 @@ class ProjectToolsProviderTest {
     }
 
     @Test fun geminiPreservesThoughtSignatureAndRealIdIncludingLocalLookingPrefix() {
-        var n = 0
         val first = """{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"gemini-native","name":"read_file","args":{}},"thoughtSignature":"opaque"}]},"finishReason":"STOP"}]}"""
         val last = """{"candidates":[{"content":{"role":"model","parts":[{"text":"Готово"}]},"finishReason":"STOP"}]}"""
-        val t = FakeTransport { FakeReply(200, if (n++ == 0) first else last) }
-        val p = Providers.of(profile(ProviderKind.GEMINI), Secret(sampleKey("api")), t) as ToolChat
-        val answer = p.chatWithTools(request.copy(model = "gemini-3-flash-preview", effort = "low"), tools, Cancel(), {}) {
+        for ((model, setting) in mapOf("gemini-3-flash-preview" to "\"thinkingLevel\":\"LOW\"", "gemini-2.5-flash" to "\"thinkingBudget\":1024")) {
+            var n = 0
+            val t = FakeTransport { FakeReply(200, if (n++ == 0) first else last) }
+            val p = Providers.of(profile(ProviderKind.GEMINI), Secret(sampleKey("api")), t) as ToolChat
+            val answer = p.chatWithTools(request.copy(model = model, effort = "low"), tools, Cancel(), {}) {
+                ToolResult("текст")
+            }.valueOrNull()!!
+            assertEquals("Готово", answer.text)
+            assertTrue(t.bodyOf().contains("thoughtSignature"))
+            assertTrue(t.bodyOf().contains("functionResponse"))
+            assertTrue(t.bodyOf().contains("gemini-native"))
+            assertEquals("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent", t.last.url.toString())
+            assertEquals(2, t.calls.size)
+            for (call in t.calls) assertTrue("\"thinkingConfig\":{$setting}" in t.bodyOf(call))
+        }
+    }
+
+    @Test fun grokKeepsTheSelectedEffortDuringToolCalls() {
+        val toolCall = call("read1", "read_file")
+        val firstUsage = ""","usage":{"prompt_tokens":17,"completion_tokens":3,"total_tokens":27,"completion_tokens_details":{"reasoning_tokens":7}}"""
+        val first = openAi("""{"role":"assistant","tool_calls":[$toolCall]}""", "tool_calls", firstUsage)
+        val lastUsage = ""","usage":{"prompt_tokens":20,"completion_tokens":5,"completion_tokens_details":{"reasoning_tokens":10}}"""
+        val last = openAi("""{"role":"assistant","content":"Готово"}""", "stop", lastUsage)
+        var round = 0
+        val t = FakeTransport { FakeReply(200, if (round++ == 0) first else last) }
+        val p = Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.x.ai/v1"), Secret(sampleKey("api")), t) as ToolChat
+        val answer = p.chatWithTools(request.copy(model = "grok-4.7", effort = "xhigh"), tools, Cancel(), {}) {
+            assertEquals("read_file", it.name)
             ToolResult("текст")
         }.valueOrNull()!!
         assertEquals("Готово", answer.text)
-        assertTrue(t.bodyOf().contains("thoughtSignature"))
-        assertTrue(t.bodyOf().contains("functionResponse"))
-        assertTrue(t.bodyOf().contains("gemini-native"))
-        assertEquals("https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent", t.last.url.toString())
+        assertEquals(Measure.observed(25L), answer.usage.output)
         assertEquals(2, t.calls.size)
-        for (call in t.calls) assertTrue("\"thinkingConfig\":{\"thinkingLevel\":\"LOW\"}" in t.bodyOf(call))
+        for (call in t.calls) assertTrue("\"reasoning_effort\":\"xhigh\"" in t.bodyOf(call))
     }
 
     @Test fun cancellationAfterReadPreventsTheNextTool() {

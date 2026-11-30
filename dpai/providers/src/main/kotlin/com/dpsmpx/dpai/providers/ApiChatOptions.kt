@@ -2,6 +2,7 @@ package com.dpsmpx.dpai.providers
 
 import com.dpsmpx.dpai.accounts.ApiProfile
 import com.dpsmpx.dpai.accounts.ApiProfiles
+import com.dpsmpx.dpai.accounts.ApiPresets
 import com.dpsmpx.dpai.accounts.ProviderKind
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
@@ -14,14 +15,18 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
         private val throughMax = throughXHigh + "max"
         private val fromNone = listOf("none") + throughXHigh
         private val fromMinimal = listOf("minimal") + lowToHigh
+        private val gemini25ProBudgets = mapOf("low" to 1024, "medium" to 4096, "high" to 16_384)
+        private val gemini25FlashBudgets = mapOf("none" to 0) + gemini25ProBudgets
         private val datedSnapshot = Regex("-20[0-9]{2}-[0-9]{2}-[0-9]{2}$")
 
-        fun efforts(profile: ApiProfile, model: String): List<String> = when (profile.kind) {
+        fun efforts(profile: ApiProfile, model: String, outputLimit: Int? = profile.maxOutputTokens): List<String> = when (profile.kind) {
             ProviderKind.ANTHROPIC -> EFFORT_LEVELS
-            ProviderKind.GEMINI -> geminiEfforts(model.removePrefix("models/"))
-            ProviderKind.OPENAI_COMPATIBLE -> if (profile.host == OpenAiCompatibleProvider.OPENAI_HOST) {
-                openAiEfforts(model.replace(datedSnapshot, ""))
-            } else emptyList()
+            ProviderKind.GEMINI -> geminiEfforts(model.removePrefix("models/"), outputLimit)
+            ProviderKind.OPENAI_COMPATIBLE -> when (profile.host) {
+                OpenAiCompatibleProvider.OPENAI_HOST -> openAiEfforts(model.replace(datedSnapshot, ""))
+                ApiPresets.XAI_HOST -> grokEfforts(model)
+                else -> emptyList()
+            }
         }
 
         // Идентификаторы из таблиц провайдеров. Суффиксы preview, pro, chat и image
@@ -35,16 +40,33 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
             else -> emptyList()
         }
 
-        private fun geminiEfforts(model: String): List<String> = when (model) {
+        private fun grokEfforts(model: String): List<String> = when (model) {
+            "grok-4.7", "grok-4.7-latest", "grok-4.6", "grok-4.6-latest" -> throughXHigh
+            "grok-4.5", "grok-4.5-latest", "grok-build-latest" -> lowToHigh
+            "grok-4.3", "grok-4.3-latest" -> listOf("none", "low", "medium")
+            else -> emptyList()
+        }
+
+        private fun geminiEfforts(model: String, outputLimit: Int?): List<String> = when (model) {
             "gemini-3-pro-preview" -> listOf("low", "high")
             "gemini-3.1-pro-preview", "gemini-3.8-flash", "gemini-4-carbon", "gemini-4-argon" -> lowToHigh
             "gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash" -> fromMinimal
             "gemini-4-neon", "gemini-4-hydrogen" -> throughXHigh
-            else -> emptyList()
+            // Ограничение ответа Gemini 2.5 включает токены рассуждения.
+            else -> geminiThinkingBudgets(model).filterValues { outputLimit == null || it < outputLimit }.keys.toList()
         }
 
-        internal fun effortFailure(profile: ApiProfile, model: String, effort: String?): Outcome.Failure? =
-            if (effort != null && effort !in efforts(profile, model)) {
+        private fun geminiThinkingBudgets(model: String): Map<String, Int> = when (model) {
+            "gemini-2.5-pro" -> gemini25ProBudgets
+            "gemini-2.5-flash", "gemini-2.5-flash-lite" -> gemini25FlashBudgets
+            else -> emptyMap()
+        }
+
+        internal fun geminiThinkingBudget(model: String, effort: String): Int? =
+            geminiThinkingBudgets(model)[effort]
+
+        internal fun effortFailure(profile: ApiProfile, model: String, effort: String?, outputLimit: Int? = profile.maxOutputTokens): Outcome.Failure? =
+            if (effort != null && effort !in efforts(profile, model, outputLimit)) {
                 Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "модель не поддерживает выбранное усилие")
             } else {
                 null

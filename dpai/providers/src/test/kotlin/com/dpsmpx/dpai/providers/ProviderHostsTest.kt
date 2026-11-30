@@ -26,6 +26,8 @@ class ProviderHostsTest {
         refused(check("http://api.anthropic.com/v1/models"))
         refused(check("https://evil.example/v1/models"))
         refused(check("https://api.anthropic.com.evil.example/v1"))
+        refused(check("http://api.x.ai/v1/models"))
+        refused(check("https://api.x.ai.evil.example/v1"))
         refused(check("https://user:pw@api.openai.com/v1/models"))
     }
 

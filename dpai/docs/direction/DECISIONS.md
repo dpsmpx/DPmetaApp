@@ -2754,7 +2754,7 @@ Claude, ключ — у API-профиля, а не у слота.
 - **API-профиль** — отдельный вид аккаунта (`ApiProfile`, модуль
   `accounts`; идентификатор — `acc-…`): имя, провайдер, адрес API,
   модель, предел длины ответа. Провайдеры: Anthropic (ключ Console),
-  OpenAI-совместимый (OpenAI, OpenRouter, DeepSeek, Mistral, свой сервер —
+  OpenAI-совместимый (OpenAI, xAI, OpenRouter, DeepSeek, Mistral, свой сервер —
   адрес и модель задаёт человек), Google Gemini. Документ —
   `dpai.api-profiles` v1 (`docs/DATA_MODEL.md`); ключа в нём нет.
 - **Ключ** — `Secret`. На телефоне он зашифрован ключом AES-GCM из
@@ -2766,7 +2766,7 @@ Claude, ключ — у API-профиля, а не у слота.
   а переменные ключей Anthropic `SlotEnvironment` и так удаляет (D-29).
 - **Сеть** — модуль `providers`. Запрос уходит только по списку
   `ProviderHosts`: встроенные адреса (`api.anthropic.com`,
-  `api.openai.com`, `openrouter.ai`, `api.deepseek.com`, `api.mistral.ai`,
+  `api.openai.com`, `api.x.ai`, `openrouter.ai`, `api.deepseek.com`, `api.mistral.ai`,
   `generativelanguage.googleapis.com`) и адрес своего сервера в профиле,
   который человек разрешил отдельной отметкой; остальное —
   `HOST_NOT_ALLOWED`. Только HTTPS; HTTP — к адресам частной сети и этого
