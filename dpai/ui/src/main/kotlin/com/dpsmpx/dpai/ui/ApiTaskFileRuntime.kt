@@ -52,15 +52,25 @@ class ApiTaskFileRuntime(
     private val changes: WorkspaceChanges,
     private val cancelled: () -> Boolean = { false },
 ) {
-    fun run(name: String, input: JsonObject): Outcome<String> {
-        if (name !in TOOLS) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "инструмент не разрешён для дерева API-задачи")
+    /** Сверка перед каждым сетевым раундом, без открытия дерева. */
+    fun authorize(): Outcome<Unit> = guarded { Outcome.success(Unit) }
+
+    fun matches(expected: ApiTaskBinding): Boolean = binding == expected
+
+    private fun <T> guarded(action: () -> Outcome<T>): Outcome<T> {
         if (!lock.tryLock()) return Outcome.failure(DiagCode.WORKTREE_OWNED, "контур занят")
         return try {
             if (cancelled()) return Outcome.failure(DiagCode.CANCELLED_BY_USER, "ход API-задачи отменён")
             val view = current() ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "контур недоступен")
             val p = when (val fresh = profile()) { is Outcome.Failure -> return fresh; is Outcome.Success -> fresh.value }
-            when (val allowed = binding.check(view, p, scope())) { is Outcome.Failure -> return allowed; is Outcome.Success -> Unit }
-            val raw = when (val opened = open(binding.location)) { is Outcome.Failure -> return opened; is Outcome.Success -> opened.value }
+            when (val allowed = binding.check(view, p, scope())) { is Outcome.Failure -> return allowed; is Outcome.Success -> action() }
+        } finally { lock.unlock() }
+    }
+
+    fun run(name: String, input: JsonObject): Outcome<String> {
+        if (name !in TOOLS) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "инструмент не разрешён для дерева API-задачи")
+        return guarded {
+            val raw = when (val opened = open(binding.location)) { is Outcome.Failure -> return@guarded opened; is Outcome.Success -> opened.value }
             try {
                 val tree = ContextTree(raw, binding.profile)
                 fun permitted(path: String): Boolean = !cancelled() && path in binding.scope && binding.profile.allowed(path)
@@ -70,7 +80,7 @@ class ApiTaskFileRuntime(
                     { path, sha -> if (permitted(path)) changes.delete(binding.project.project.value, binding.location.key, tree, path, sha) else denied() })
                     .run(name, input)
             } finally { (raw as? AutoCloseable)?.close() }
-        } finally { lock.unlock() }
+        }
     }
 
     companion object {
