@@ -74,7 +74,7 @@ class ApiTaskFileRuntime(
     }
 
     companion object {
-        private val TOOLS = setOf("list_files", "read_file", "find_text", "write_file", "replace_text", "delete_file")
+        private val TOOLS = setOf("list_files", "read_file", "write_file", "replace_text", "delete_file")
         fun tools() = ApiProjectFiles.tools().filter { it.first in TOOLS }
     }
 }
