@@ -32,6 +32,7 @@ object NewTaskForm {
         /** Исполнитель задачи и ревью (D-100); ревьюер `null` — тот же, что у задачи. */
         executor: com.dpsmpx.dpai.core.ids.Executor = com.dpsmpx.dpai.core.ids.Executor.CLAUDE,
         reviewExecutor: com.dpsmpx.dpai.core.ids.Executor? = null,
+        minimumDifficulty: com.dpsmpx.dpai.tasks.TaskDifficulty = com.dpsmpx.dpai.tasks.TaskDifficulty.TRIVIAL,
     ): Outcome<Command.AddTask> {
         if (title.isBlank()) return Outcome.failure(DiagCode.VALUE_INVALID, "нужно название", "title")
         if (objective.isBlank()) return Outcome.failure(DiagCode.VALUE_INVALID, "нужно «Что сделать»", "objective")
@@ -47,7 +48,7 @@ object NewTaskForm {
         val policy = try {
             TaskPolicy(
                 taskClass = taskClass, model = model.trim().ifEmpty { null }, effort = effort.trim().ifEmpty { null }, maxBudgetUsdCents = cents, reviews = reviews,
-                executor = executor, reviewExecutor = reviewExecutor?.takeIf { it != executor },
+                executor = executor, reviewExecutor = reviewExecutor?.takeIf { it != executor }, minimumDifficulty = minimumDifficulty,
             )
         } catch (e: IllegalArgumentException) {
             return Outcome.failure(DiagCode.VALUE_INVALID, e.message ?: "политика недопустима", "policy")
