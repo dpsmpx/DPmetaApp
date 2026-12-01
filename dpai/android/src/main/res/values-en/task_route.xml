@@ -34,4 +34,6 @@
     <string name="task_route_reason_code">code capability unconfirmed</string>
     <string name="task_route_reason_reasoning">reasoning capability unconfirmed</string>
     <string name="task_route_reason_verification">last applicable verification failed</string>
+    <string name="task_route_save_facts">Save estimates with task</string>
+    <string name="task_route_facts_saved">Estimates will be saved when the task is added. Preview confirmation is not saved.</string>
 </resources>
