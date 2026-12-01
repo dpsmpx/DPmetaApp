@@ -1254,6 +1254,7 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
     var more by remember { mutableStateOf(false) }
     var priority by remember { mutableStateOf(com.dpsmpx.dpai.tasks.Priority.NORMAL) }
     var taskClass by remember { mutableStateOf(com.dpsmpx.dpai.tasks.TaskClass.NORMAL_ENGINEERING) }
+    var minimumDifficulty by remember { mutableStateOf(com.dpsmpx.dpai.tasks.TaskDifficulty.TRIVIAL) }
     var modelName by remember { mutableStateOf("") }
     var effort by remember { mutableStateOf("") }
     var budget by remember { mutableStateOf("") }
@@ -1278,7 +1279,7 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
                 // Скрытое не уходит в политику: класс — только у Claude, усилие — не у Gemini (AI:A-10).
                 if (com.dpsmpx.dpai.ui.ExecutorOptions.hasClass(executor)) taskClass else com.dpsmpx.dpai.tasks.TaskClass.NORMAL_ENGINEERING,
                 modelName, effort.takeIf { com.dpsmpx.dpai.ui.ExecutorOptions.efforts(executor).isNotEmpty() }.orEmpty(),
-                budget, paths, deps, reviews, executor, reviewer,
+                budget, paths, deps, reviews, executor, reviewer, minimumDifficulty,
             )
             val r = when (form) {
                 is Outcome.Failure -> form
@@ -1356,6 +1357,8 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
                         }
                     }
                     OutlinedTextField(paths, { paths = it }, label = { Text("Область: пути в репозитории, через запятую или с новой строки") }, minLines = 2)
+                    TaskDifficultyPreview(model, paths, minimumDifficulty, { minimumDifficulty = it },
+                        if (com.dpsmpx.dpai.ui.ExecutorOptions.hasClass(executor)) taskClass else com.dpsmpx.dpai.tasks.TaskClass.NORMAL_ENGINEERING, !busy)
                     if (choices.isNotEmpty()) {
                         Text("Зависит от (начнётся после них)", style = MaterialTheme.typography.labelSmall)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
