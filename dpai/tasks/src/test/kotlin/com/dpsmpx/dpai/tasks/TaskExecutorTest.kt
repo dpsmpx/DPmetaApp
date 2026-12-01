@@ -51,6 +51,21 @@ class TaskExecutorTest {
     }
 
     @Test
+    fun routingEstimatesSurviveSnapshotAndAreReassessedAgainstFreshFacts() {
+        val draft = TaskFactsDraft(changedLines = 12, dependencies = 0, securitySensitive = false)
+        val p = TaskPolicy(minimumDifficulty = TaskDifficulty.COMPLEX, routingFacts = draft)
+        val s = state(p)
+        val restored = TaskCodec.decodeState(TaskCodec.encodeState(s)).valueOrNull()!!.tasks.values.single().policy
+        assertEquals(p, restored)
+        val fresh = TaskFacts(securitySensitive = com.dpsmpx.dpai.core.measure.Measure.observed(true))
+        assertEquals(TaskDifficulty.CRITICAL, restored.routingAssessment(fresh).difficulty)
+        assertTrue(restored.routingAssessment(fresh).confirmation)
+        assertEquals(TaskDifficulty.COMPLEX, restored.routingAssessment().difficulty)
+        val invalid = TaskCodec.encodeState(s).toString().replace("\"changedLines\":12", "\"changedLines\":-1")
+        assertIs<Outcome.Failure>(TaskCodec.decodeState(JsonParser().parse(invalid).valueOrNull() as JsonObject))
+    }
+
+    @Test
     fun unknownExecutorRefused() {
         val json = TaskCodec.encodeState(state(TaskPolicy(executor = Executor.GEMINI))).toString().replace("\"gemini\"", "\"copilot\"")
         val r = TaskCodec.decodeState(JsonParser().parse(json).valueOrNull() as JsonObject)
