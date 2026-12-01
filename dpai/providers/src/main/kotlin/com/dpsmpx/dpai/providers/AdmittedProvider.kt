@@ -12,7 +12,7 @@ internal class AdmittedProvider(
     private val profile: ApiProfile,
     private val delegate: AIProvider,
     private val admission: AiAdmission,
-) : AIProvider, ToolChat {
+) : AIProvider, ToolChat, PreparedToolChat {
     override fun models(cancel: Cancel): Outcome<List<ModelInfo>> = delegate.models(cancel)
 
     override fun chat(request: ChatRequest, cancel: Cancel, onText: (String) -> Unit): Outcome<ChatReply> = admitted(request) {
@@ -24,13 +24,21 @@ internal class AdmittedProvider(
         toolChat.chatWithTools(request, tools, cancel, onText, run)
     }
 
-    private fun admitted(request: ChatRequest, run: () -> Outcome<ChatReply>): Outcome<ChatReply> {
+    override fun chatWithPreparedTools(preparation: AiAdmission.ApiPreparation, request: ChatRequest, tools: List<ToolSpec>,
+        cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply> =
+        admitted(request, preparation) {
+            val toolChat = delegate as? ToolChat ?: return@admitted Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "провайдер не поддерживает инструменты")
+            toolChat.chatWithTools(request, tools, cancel, onText, run)
+        }
+
+    private fun admitted(request: ChatRequest, preparation: AiAdmission.ApiPreparation? = null, run: () -> Outcome<ChatReply>): Outcome<ChatReply> {
         if (request.model.isBlank()) return Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "модель ответа не выбрана")
         ApiChatOptions.attachmentFailure(profile, request)?.let { return it }
         val ref = try { AiModelRef.api(profile, request.model) } catch (_: IllegalArgumentException) {
             return Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "неверное имя модели ответа")
         }
-        val permit = when (val r = admission.acquire("api:${sequence.incrementAndGet()}", ref)) {
+        val permit = when (val r = if (preparation == null) admission.acquire("api:${sequence.incrementAndGet()}", ref)
+            else admission.acceptApi(preparation, ref)) {
             is Outcome.Failure -> return r
             is Outcome.Success -> r.value
         }
