@@ -221,6 +221,10 @@ open class PultActivity : ComponentActivity() {
     /** Выбрать рабочий проект [id] и открыть в редакторе файл [path] (D-177); `null` — не вышло. Не на главном потоке. */
     protected open fun openFileIntent(id: String, path: String): Intent? = null
 
+    /** Принять поручение в последнем чате проекта и вернуть переход к нему. Не на главном потоке. */
+    protected open fun repairSyncIntent(id: String, prompt: String): Outcome<Intent> =
+        Outcome.failure(DiagCode.UNSUPPORTED, "IDE здесь нет")
+
     /** Как проект [project] открывает документы в IDE (D-177). Не на главном потоке. */
     private fun ideAccess(project: String): com.dpsmpx.dpmeta.app.screens.IdeOpen.Access {
         val slug = repo.userProject(project)?.repo
@@ -791,6 +795,26 @@ open class PultActivity : ComponentActivity() {
         override fun openInIde(project: String, path: String, adopt: Boolean, done: (Outcome<Unit>) -> Unit) =
             background({ runCatching { ideOpen(project, path, adopt) }.getOrElse { Outcome.failure(DiagCode.INTERNAL_ERROR, "IDE: ${it.javaClass.simpleName}", project) } }, done)
 
+        override fun repairSync(project: String, problems: List<com.dpsmpx.dpmeta.metrics.SourceError>, done: (Outcome<Unit>) -> Unit) =
+            background({
+                runCatching {
+                    val slug = repo.userProject(project)?.repo
+                        ?: return@background Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "проекта нет в списке пульта")
+                    val root = com.dpsmpx.dpmeta.app.screens.IdeOpen.guestRoot(slug)
+                    val id = workingProjectAt(root)
+                        ?: return@background Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "У проекта нет рабочей папки IDE. Откройте проект в IDE и начните чат.")
+                    repairSyncIntent(id, com.dpsmpx.dpmeta.app.screens.SyncRepairPrompt.build(slug.toString(), problems))
+                }.getOrElse { Outcome.failure(DiagCode.INTERNAL_ERROR, "не удалось передать исправление в чат (${it.javaClass.simpleName})") }
+            }) { result ->
+                when (result) {
+                    is Outcome.Failure -> done(result)
+                    is Outcome.Success -> {
+                        if (!isDestroyed && !isFinishing) startActivity(result.value)
+                        done(Outcome.success(Unit))
+                    }
+                }
+            }
+
         override fun declineIde(project: String) {
             val slug = repo.userProject(project)?.repo ?: return
             val prefs = getSharedPreferences(CLONES_PREFS, MODE_PRIVATE)
@@ -1116,7 +1140,7 @@ open class PultActivity : ComponentActivity() {
             if (!projectsAsked()) askProjects(token, first = true) else continueEntry(token)
         } else {
             // Нет токена или входа — «Обновить» не началось: сказать снэкбаром, а не молча (проверка PR #172).
-            view.value = view.value.copy(syncEnded = view.value.syncEnded + 1, syncEnd = SyncEnd.REFUSED)
+            view.value = view.value.copy(syncEnded = view.value.syncEnded + 1, syncEnd = SyncEnd.REFUSED, syncFailure = view.value.status)
         }
     }
 
@@ -1164,6 +1188,8 @@ open class PultActivity : ComponentActivity() {
                         busy = false,
                         status = "Готово: ${r.value.line}.".also { debugLog("пульт", "синхронизация: ${r.value.line}") } + (note?.let { " $it" } ?: ""),
                         statusDetails = "",
+                        syncSummary = r.value.line,
+                        syncFailure = null,
                         syncEnded = view.value.syncEnded + 1,
                         syncEnd = SyncEnd.DONE,
                         progress = null,
@@ -1175,7 +1201,7 @@ open class PultActivity : ComponentActivity() {
                     is Outcome.Failure -> Screens.failure(r.diagnostics.first()).let { f ->
                         pendingIdeOpen = null
                         debugLog("пульт", "синхронизация не вышла: ${r.diagnostics.first().code}")
-                        view.value.copy(busy = false, status = "Не вышло: ${f.text}." + (note?.let { " $it" } ?: ""), statusDetails = f.details, syncEnded = view.value.syncEnded + 1, syncEnd = SyncEnd.FAILED, progress = null, cancelling = false)
+                        view.value.copy(busy = false, status = "Не вышло: ${f.text}." + (note?.let { " $it" } ?: ""), statusDetails = f.details, syncFailure = "${f.text}\n${f.details}", syncEnded = view.value.syncEnded + 1, syncEnd = SyncEnd.FAILED, progress = null, cancelling = false)
                     }
                 }
                 // Клон для «Клонировать и открыть в IDE» готов — рабочий проект и файл (D-177).

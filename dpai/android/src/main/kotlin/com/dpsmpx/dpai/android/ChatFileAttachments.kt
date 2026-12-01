@@ -1,6 +1,8 @@
 package com.dpsmpx.dpai.android
 
+import android.content.Context
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -132,6 +135,8 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val maxFiles = pluralStringResource(R.plurals.chat_attachment_max_files, ChatAttachments.MAX_FILES, ChatAttachments.MAX_FILES)
+    val oneImage = stringResource(R.string.chat_image_one)
+    val imageNotSupported = stringResource(R.string.chat_image_model_required)
     var chooseSource by remember(key) { mutableStateOf(false) }
     var chooseProject by remember(key) { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -140,14 +145,30 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
             try {
                 val errors = mutableListOf<String>()
                 state.error = null
-                val room = (ChatAttachments.MAX_FILES - state.files.size).coerceAtLeast(0)
-                for (uri in uris.take(room)) {
-                    state.add(withContext(Dispatchers.IO) {
-                        readChatTextDocument(context, uri).map { ChatFileAttachments.Entry(it.name, it.text) }
-                    })
-                    state.error?.let(errors::add)
+                var pickedImage = false
+                val limit = ChatAttachments.MAX_FILES + 1
+                for (uri in uris.take(limit)) {
+                    val type = withContext(Dispatchers.IO) { runCatching { context.contentResolver.getType(uri) }.getOrNull() }
+                    if (type == "image/png" || type == "image/jpeg") {
+                        when {
+                            !allowImage -> errors += imageNotSupported
+                            pickedImage -> errors += oneImage
+                            else -> {
+                                pickedImage = true
+                                state.addImage(withContext(Dispatchers.IO) { readChatImage(context, uri) })
+                                state.error?.let(errors::add)
+                            }
+                        }
+                    } else if (state.files.size >= ChatAttachments.MAX_FILES) {
+                        errors += maxFiles
+                    } else {
+                        state.add(withContext(Dispatchers.IO) {
+                            readChatTextDocument(context, uri).map { ChatFileAttachments.Entry(it.name, it.text) }
+                        })
+                        state.error?.let(errors::add)
+                    }
                 }
-                if (uris.size > room) errors += maxFiles
+                if (uris.size > limit) errors += maxFiles
                 state.error = errors.distinct().joinToString("\n").ifEmpty { null }
             } finally { state.reading = false }
         }
@@ -157,13 +178,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
         if (uri != null && !state.reading) scope.launch {
             state.reading = true
             try {
-                state.addImage(withContext(Dispatchers.IO) {
-                    readChatDocument(context, uri, ChatImage.MAX_BYTES.toLong()).then { file ->
-                        val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeByteArray(file.bytes, 0, file.bytes.size, dimensions)
-                        ChatImage.fromBytes(file.name, dimensions.outMimeType, dimensions.outWidth, dimensions.outHeight, file.bytes)
-                    }
-                })
+                state.addImage(withContext(Dispatchers.IO) { readChatImage(context, uri) })
             } finally { state.reading = false }
         }
     } else null
@@ -189,6 +204,13 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
     return state
 }
 
+private fun readChatImage(context: Context, uri: Uri): Outcome<ChatImage> =
+    readChatDocument(context, uri, ChatImage.MAX_BYTES.toLong()).then { file ->
+        val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(file.bytes, 0, file.bytes.size, dimensions)
+        ChatImage.fromBytes(file.name, dimensions.outMimeType, dimensions.outWidth, dimensions.outHeight, file.bytes)
+    }
+
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun ChatAttachmentChips(state: ChatFileAttachments, enabled: Boolean = true,
@@ -197,8 +219,11 @@ internal fun ChatAttachmentChips(state: ChatFileAttachments, enabled: Boolean = 
     if (state.reading) Text(stringResource(R.string.chat_attachment_loading), style = MaterialTheme.typography.labelSmall)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         image?.let {
-            FilterChip(selected = true, enabled = enabled, onClick = state::removeImage,
-                label = { Text(it.name + if (enabled) " ✕" else "", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                ChatPicture(it)
+                FilterChip(selected = true, enabled = enabled, onClick = state::removeImage,
+                    label = { Text(it.name + if (enabled) " ✕" else "", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+            }
         }
         pdf?.let {
             FilterChip(selected = true, enabled = enabled, onClick = state::removePdf,

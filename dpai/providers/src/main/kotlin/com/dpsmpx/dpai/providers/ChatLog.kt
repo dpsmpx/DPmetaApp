@@ -26,6 +26,9 @@ import com.dpsmpx.dpai.core.serialization.JsonValue
  */
 enum class EntryStatus { OK, LENGTH, REFUSED, CANCELLED, FAILED }
 
+/** Ссылка на локальную зашифрованную копию. Содержимое не участвует в контексте. */
+data class ChatImageReceipt(val id: OperationId, val name: String)
+
 /** Реплика чата; у ответа — модель, расход (если провайдер сообщил) и как он кончился. */
 data class ChatEntry(
     val role: ChatRole,
@@ -41,6 +44,7 @@ data class ChatEntry(
     val work: ChatWork? = null,
     val imported: Boolean = false,
     val poll: ChatPoll? = null,
+    val image: ChatImageReceipt? = null,
 ) {
     val contextText: String get() = poll?.question?.forContext(text) ?: text
 
@@ -53,7 +57,8 @@ data class ChatEntry(
  * ключей; в журнал событий и в контекст задач не попадает.
  */
 data class Conversation(val id: CorrelationId, val profile: AccountId, val title: String, val entries: List<ChatEntry>,
-                        val project: com.dpsmpx.dpai.core.ids.ProjectId? = null, val earlierTokens: ChatTokens = ChatTokens()) {
+                        val project: com.dpsmpx.dpai.core.ids.ProjectId? = null, val earlierTokens: ChatTokens = ChatTokens(),
+                        val updatedAt: Long = IdKinds.CORRELATION.createdAt(id).epochMillis) {
     /**
      * Переписка для следующего запроса: ответы, прерванные и неудачные, не
      * уходят — модель продолжала бы оборванный или отвергнутый текст;
@@ -121,13 +126,13 @@ private fun List<ChatEntry>.tokensSince(initial: ChatTokens): ChatTokens =
 data class ProjectChatContext(val messages: List<ChatMessage>, val omitted: Int)
 
 /**
- * Переписка чатов — документ `dpai.api-chats` v6, читает v1–v5 (`docs/DATA_MODEL.md`).
+ * Переписка чатов — документ `dpai.api-chats` v7, читает v1–v6 (`docs/DATA_MODEL.md`).
  * Пределы держат документ небольшим: старые разговоры и реплики
  * вытесняются новыми; текст длиннее [MAX_TEXT] обрезается при записи.
  */
 object ChatBook {
     const val FORMAT = "dpai.api-chats"
-    const val VERSION = 6
+    const val VERSION = 7
     const val MAX_CONVERSATIONS = 50
     const val MAX_ENTRIES = 400
     const val MAX_TEXT = 200_000
@@ -141,6 +146,7 @@ object ChatBook {
                         "id" to JsonString(c.id.value),
                         "profile" to JsonString(c.profile.value),
                         "title" to JsonString(c.title),
+                        "updatedAt" to JsonNumber.of(c.updatedAt),
                         "entries" to JsonArray(c.entries.takeLast(MAX_ENTRIES).map(::entry)),
                     ).also { fields ->
                         c.project?.let { fields["project"] = JsonString(it.value) }
@@ -164,6 +170,7 @@ object ChatBook {
             e.outputTokens?.let { m["outputTokens"] = JsonNumber.of(it) }
             e.work?.let { m["work"] = it.toJson() }
             e.poll?.let { m["poll"] = it.toJson() }
+            e.image?.let { m["image"] = JsonObject.of("id" to JsonString(it.id.value), "name" to JsonString(it.name)) }
             if (e.imported) m["imported"] = JsonBool(true)
             e.contextScope?.let { m["contextScope"] = JsonString(it) }
             e.contextCommit?.let { m["contextCommit"] = JsonString(it) }
@@ -189,6 +196,7 @@ object ChatBook {
             if (version == 1 && projectText != null) d.error(DiagCode.VALUE_INVALID, "привязка проекта требует версии 2", "$at.project")
             val project = projectText?.let { IdKinds.PROJECT.parse(it).valueOrNull() }
             if (projectText != null && project == null) d.error(DiagCode.VALUE_INVALID, "неверный id проекта разговора", "$at.project")
+            val updated = if (version >= 7) c.optLong("updatedAt") else null
             val earlier = if (version >= 4) c.optObj("earlierTokens")?.let(ChatTokens::read) ?: ChatTokens() else ChatTokens()
             val entries = c.array("entries")?.items.orEmpty().mapIndexedNotNull { j, e -> entry(e, "$at.entries[$j]", version, d) }
             c.finish()
@@ -196,7 +204,8 @@ object ChatBook {
                 d.error(DiagCode.VALUE_INVALID, "разговор неполон или id чужого вида", at)
                 null
             } else {
-                Conversation(id, profile, title, entries.takeLast(MAX_ENTRIES), project, entries.dropLast(MAX_ENTRIES).tokensSince(earlier))
+                Conversation(id, profile, title, entries.takeLast(MAX_ENTRIES), project, entries.dropLast(MAX_ENTRIES).tokensSince(earlier),
+                    updated ?: IdKinds.CORRELATION.createdAt(id).epochMillis)
             }
         }
         return if (d.hasErrors) Outcome.Failure(d.all) else Outcome.success(out)
@@ -217,6 +226,15 @@ object ChatBook {
         val poll = if (version >= 5) e.optObj("poll")?.let(ChatPoll::read) else null
         if (poll != null && (role != ChatRole.ASSISTANT || status != EntryStatus.OK || imported || model.isNullOrBlank()))
             d.error(DiagCode.VALUE_INVALID, "вопросу нужен завершённый ответ модели", "$at.poll")
+        val image = if (version >= 7) e.optObj("image")?.let { fields ->
+            val id = fields.string("id")?.let { IdKinds.OPERATION.parse(it).valueOrNull() }
+            val name = fields.string("name")
+            fields.finish()
+            if (role != ChatRole.USER || id == null || name.isNullOrBlank() || name.length > 255 || name.any(Char::isISOControl)) {
+                d.error(DiagCode.VALUE_INVALID, "неверная ссылка на изображение чата", "$at.image")
+                null
+            } else ChatImageReceipt(id, name)
+        } else null
         val contextScope = e.optString("contextScope")
         val contextCommit = e.optString("contextCommit")
         if (contextCommit != null && (contextScope == null || !contextCommit.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}"))))
@@ -239,6 +257,6 @@ object ChatBook {
             d.error(DiagCode.VALUE_INVALID, "реплика неполна или значение не из перечня", at)
             return null
         }
-        return ChatEntry(role, text, model, status, note, input, output, contextScope, contextSources, contextCommit, work, imported, poll)
+        return ChatEntry(role, text, model, status, note, input, output, contextScope, contextSources, contextCommit, work, imported, poll, image)
     }
 }

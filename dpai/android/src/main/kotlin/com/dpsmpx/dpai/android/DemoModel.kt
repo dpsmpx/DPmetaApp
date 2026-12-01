@@ -261,6 +261,34 @@ class DemoModel(
         } finally { lock.unlock() }
     }
 
+    internal fun repairChats(project: com.dpsmpx.dpai.core.ids.ProjectId): Outcome<List<ExecutorChat>> {
+        if (!lock.tryLock()) return Outcome.failure(DiagCode.WORKTREE_OWNED, "контроллер занят; повторите открытие отчёта")
+        return try {
+            if (controller.projects().projects.none { it.project == project }) {
+                return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "рабочий проект удалён")
+            }
+            if (current() !is LiveSystem) return Outcome.success(emptyList())
+            Outcome.success(executorChats().filter { it.project == project })
+        } finally { lock.unlock() }
+    }
+
+    /** Команда записывается только в контур проекта, которому принадлежит выбранная сессия. */
+    internal fun submitSyncRepair(chat: ExecutorChat, command: Command.SendToSession): Outcome<Unit> {
+        if (!lock.tryLock()) return Outcome.failure(DiagCode.WORKTREE_OWNED, "контроллер занят; повторите отправку из отчёта")
+        val submitted = try {
+            if (current() !is LiveSystem) return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "контур проекта недоступен")
+            val o = contours[chat.project]?.orchestrator
+                ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "контур проекта недоступен")
+            if (o.sessions.sessions[chat.session]?.task != chat.task) {
+                return Outcome.failure(DiagCode.STATE_CONFLICT, "рабочий чат изменился; выберите исправление снова")
+            }
+            o.submit(command).also { o.runCommands() }
+        } finally { lock.unlock() }
+        val result = await(submitted, WAIT_MS, null) { it.outcome }
+        return if (result.isSuccess || result.diagnostics.any { it.code == DiagCode.COMMAND_QUEUED }) Outcome.success(Unit)
+            else Outcome.Failure(result.diagnostics)
+    }
+
     /**
      * Работа студии по каждому рабочему проекту — для пульта (DPmetaApp:D-176). Такт держит замок —
      * отдаётся прежний расчёт, а пульт не ждёт (A-23); его ещё не было — числа ИИ неизвестны.
@@ -620,7 +648,9 @@ class DemoModel(
     fun apiWorkspace(p: ProjectEntry): Outcome<com.dpsmpx.dpai.ui.ProjectWorkspaceView> {
         if (!lock.tryLock()) return Outcome.failure(DiagCode.WORKTREE_OWNED, "контроллер занят; повторите запрос")
         return try {
-            if (controller.project() != p) return Outcome.failure(DiagCode.STATE_CONFLICT, "выбран другой проект; откройте проект этого разговора")
+            val current = controller.project()
+            if (current?.project != p.project) return Outcome.failure(DiagCode.STATE_CONFLICT, "рабочий проект переключён после отправки; повторите запрос в этом разговоре")
+            if (current != p) return Outcome.failure(DiagCode.STATE_CONFLICT, "настройки рабочего проекта изменились; повторите запрос")
             current()
             val view = workspaceLocked(p)
             if (!view.ready) Outcome.failure(DiagCode.STATE_CONFLICT, "место проекта не готово; запустите мастер подготовки") else Outcome.success(view)

@@ -105,6 +105,9 @@ class DpmetaActivity : PultActivity() {
         return MainActivity.openFile(this, id, path)
     }
 
+    override fun repairSyncIntent(id: String, prompt: String): Outcome<Intent> =
+        com.dpsmpx.dpai.android.ProjectSyncRepair.send(applicationContext, id, prompt)
+
     override fun aiVersion(): String = com.dpsmpx.dpai.android.BuildConfig.DPAI_VERSION
 
     /** Строки пульта — в журнал приложения подсистемы «AI» (D-39: один журнал отладки на приложение; там же Redactor). */

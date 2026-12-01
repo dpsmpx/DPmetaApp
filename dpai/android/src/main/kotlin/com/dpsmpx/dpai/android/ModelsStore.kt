@@ -452,14 +452,16 @@ object ModelsStore {
     @Synchronized
     fun deleteChat(id: CorrelationId) {
         revokeChatFullAccess(id)
+        val images = chatFlow.value.firstOrNull { it.id == id }?.entries.orEmpty().mapNotNull(ChatEntry::image)
         if (writeChats(chatFlow.value.filter { it.id != id }, sealedScheduled - id)) {
             scheduledFlow.update { it - id }
+            images.forEach { ChatImageCopies.discard(app, it) }
         }
     }
 
     @Synchronized
     private fun upsert(c: Conversation, queued: Map<CorrelationId, String> = sealedScheduled): Boolean =
-        writeChats(chatFlow.value.filter { it.id != c.id } + c, queued, c.id)
+        writeChats(chatFlow.value.filter { it.id != c.id } + c.copy(updatedAt = Clock.SYSTEM.now().epochMillis), queued, c.id)
 
     @Synchronized
     private fun writeChats(next: List<Conversation>, queued: Map<CorrelationId, String> = sealedScheduled, required: CorrelationId? = null): Boolean {
@@ -522,6 +524,7 @@ object ModelsStore {
         gate.failure()?.let { return "режим ИИ недоступен: $it" }
         val policy = gate.snapshot()
         if (policy.policy?.allowed?.contains(AiModelRef.api(profile, options.model)) == false) return "выбранная модель не разрешена текущим режимом ИИ"
+        selectChatProject(conv.project)?.let { return it }
         val pending = Scheduled(message, after, workspace, policy.revision, chatFullAccess(conversationId))
         val records = chatRecords ?: return "хранилище переписки и очереди недоступно"
         val encrypted = when (val saved = records.seal(conversationId, message)) {
@@ -531,6 +534,20 @@ object ModelsStore {
         if (!writeChats(chatFlow.value, sealedScheduled + (conversationId to encrypted))) return "очередь не сохранена"
         scheduledFlow.update { it + (conversationId to pending) }
         return null
+    }
+
+    @Synchronized
+    internal fun sendSyncRepair(conv: Conversation, text: String): Outcome<Unit> {
+        val project = conv.project ?: return Outcome.failure(DiagCode.VALUE_INVALID, "чат не привязан к проекту")
+        val profile = profileFlow.value.firstOrNull { it.id == conv.profile }
+            ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "профиль последнего чата удалён")
+        val after = runningFlow.value[conv.id]?.cancel
+        val workspace = if (after == null) null else when (val found = ChatProjectFiles.api(app, project)) {
+            is Outcome.Failure -> return found
+            is Outcome.Success -> found.value
+        }
+        val error = send(conv.id, Submission(text, text, emptyList(), profile, project, null, null, null), after, workspace)
+        return if (error == null) Outcome.success(Unit) else Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, error)
     }
 
     private fun pollBinding(conv: Conversation, profile: ApiProfile): String = Hashing.sha256(
@@ -600,6 +617,20 @@ object ModelsStore {
         if (problem != null) scheduledFlow.update { it + (conversationId to pending.copy(problem = problem)) }
     }
 
+    /** Выбор при явной отправке. Запрос из живой очереди сначала сверяет прежнюю привязку. */
+    private fun selectChatProject(project: ProjectId?): String? {
+        if (project == null) return null
+        val controller = Controller.get(app.filesDir)
+        if (controller.project()?.project == project) return null
+        if (chatFlow.value.any { it.id in runningFlow.value && it.project != null && it.project != project }) {
+            return "в другом проекте идёт ответ. Дождитесь его или остановите перед переключением"
+        }
+        return when (val selected = controller.selectProject(project)) {
+            is Outcome.Failure -> "не удалось открыть проект разговора: ${selected.errors.first().message}"
+            is Outcome.Success -> null
+        }
+    }
+
     private fun start(conv: Conversation, message: Submission, options: ApiChatOptions, pending: Scheduled? = null,
                       pollReply: Boolean = false): String? {
         val conversationId = conv.id
@@ -614,6 +645,7 @@ object ModelsStore {
         if (admission is Outcome.Failure) return admission.errors.first().message
         // Сервер телефона не запущен — на его порту может слушать кто угодно (T18): не спрашивать.
         if (LocalModel.isOwn(app, profile) && !LocalModel.usable(profile)) return "сервер llama.cpp на телефоне не запущен: вкладка Linux → «Запустить»"
+        selectChatProject(conv.project)?.let { return it }
         // Временная модель не получает грант, выданный для прежнего исполнителя.
         if ((profile.id != conv.profile || options.model != profile.model) && chatFullAccess(conversationId)) {
             revokeChatFullAccess(conversationId)
@@ -624,10 +656,21 @@ object ModelsStore {
             image?.let { app.getString(R.string.chat_image_sent, it.name) },
             pdf?.let { app.getString(R.string.chat_pdf_sent, it.name) },
         ).joinToString("\n").ifEmpty { null }
-        val withUser = conv.plus(ChatEntry(ChatRole.USER, text, note = attachmentNote))
+        val receipt = image?.let {
+            val ref = com.dpsmpx.dpai.providers.ChatImageReceipt(ids.next(IdKinds.OPERATION), it.name)
+            when (val kept = ChatImageCopies.keep(app, ref, it)) {
+                is Outcome.Failure -> return kept.errors.first().message
+                is Outcome.Success -> ref
+            }
+        }
+        val withUser = conv.plus(ChatEntry(ChatRole.USER, text, note = attachmentNote, image = receipt))
             .let { if (it.title.isBlank()) it.copy(title = Conversation.title(text)) else it }
         val queued = if (pending == null) sealedScheduled else sealedScheduled - conversationId
-        if (!upsert(withUser, queued)) return "сообщение не сохранено"
+        if (!upsert(withUser, queued)) {
+            receipt?.let { ChatImageCopies.discard(app, it) }
+            return "сообщение не сохранено"
+        }
+        if (receipt != null) ChatImageCopies.prune(app)
         if (pending != null) scheduledFlow.update { it - conversationId }
         val cancel = Cancel()
         runningFlow.update { it + (conversationId to Running("", cancel, model = options.model)) }

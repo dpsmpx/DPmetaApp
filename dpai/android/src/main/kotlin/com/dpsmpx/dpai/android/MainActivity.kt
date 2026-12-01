@@ -17,7 +17,7 @@ import androidx.activity.enableEdgeToEdge
  * подтверждения на экране (D-44). Экран забирает и очищает.
  */
 /** Что пришло в окно «AI»: ссылка, подтверждение, остановка или вкладка ([tab] — имя `AiTab`, пункт панели приложения, D-112). */
-data class Incoming(val link: String? = null, val confirm: String? = null, val stop: Boolean = false, val tab: String? = null, val settings: Boolean = false, val settingsSub: String? = null, val newProject: Boolean = false, val workspace: Boolean = false, val fileProject: String? = null, val filePath: String? = null)
+data class Incoming(val link: String? = null, val confirm: String? = null, val stop: Boolean = false, val tab: String? = null, val settings: Boolean = false, val settingsSub: String? = null, val newProject: Boolean = false, val workspace: Boolean = false, val fileProject: String? = null, val filePath: String? = null, val apiChat: String? = null, val cliProject: String? = null)
 
 /** Единственная activity: экраны — Compose (D-34), данные — контроллер или демо (D-35). */
 class MainActivity : ComponentActivity() {
@@ -30,7 +30,12 @@ class MainActivity : ComponentActivity() {
     private fun take(intent: Intent?) {
         if (intent?.component?.className != INTERNAL_ENTRY) return
         when (intent.action) {
-            OPEN -> intent.getStringExtra(EXTRA_LINK)?.let { incoming.value = Incoming(link = it) }
+            OPEN -> intent.getStringExtra(EXTRA_LINK)?.let {
+                incoming.value = Incoming(link = it, cliProject = intent.getStringExtra(EXTRA_PROJECT))
+            }
+            OPEN_API_CHAT -> intent.getStringExtra(EXTRA_CHAT)?.let {
+                if (com.dpsmpx.dpai.core.ids.IdKinds.CORRELATION.parse(it).isSuccess) incoming.value = Incoming(apiChat = it)
+            }
             CONFIRM -> intent.getStringExtra(EXTRA_URI)?.let { incoming.value = Incoming(confirm = it) }
             STOP_CONFIRM -> incoming.value = Incoming(stop = true)
             OPEN_TAB -> intent.getStringExtra(EXTRA_TAB)?.let { incoming.value = Incoming(tab = it) }
@@ -142,6 +147,17 @@ class MainActivity : ComponentActivity() {
 
         /** Экран «Проверка» в «Настройках AI» (DPmetaApp:D-123): с полосы и строки «AI» пульта. */
         fun check(context: Context): Intent = settings(context, SETTINGS_CHECK)
+
+        private const val OPEN_API_CHAT = "com.dpsmpx.dpai.OPEN_API_CHAT"
+        private const val EXTRA_CHAT = "chat"
+
+        internal fun apiChat(context: Context, id: com.dpsmpx.dpai.core.ids.CorrelationId): Intent =
+            internal(context).setAction(OPEN_API_CHAT).putExtra(EXTRA_CHAT, id.value).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+
+        internal fun cliChat(context: Context, chat: ExecutorChat): Intent =
+            internal(context).setAction(OPEN).putExtra(EXTRA_PROJECT, chat.project?.value)
+                .putExtra(EXTRA_LINK, com.dpsmpx.dpai.notifications.DeepLink.of(com.dpsmpx.dpai.notifications.DeepLink.Kind.SESSION, chat.session).toUri())
+                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
 
         /** Намерение во внутренний вход экрана — для своих `PendingIntent`. */
         fun internal(context: Context): Intent = Intent().setClassName(context, INTERNAL_ENTRY)

@@ -23,6 +23,7 @@ class ChatLogTest {
         val current = conversation.copy(project = project)
         assertEquals(project, ChatBook.fromJson(ChatBook.toJson(listOf(current))).valueOrNull()!!.single().project)
         val text = com.dpsmpx.dpai.core.serialization.CanonicalJson.write(ChatBook.toJson(listOf(conversation))).replace("\"version\":${ChatBook.VERSION}", "\"version\":1")
+            .replace(Regex(",\"updatedAt\":[0-9]+"), "")
         assertEquals(null, ChatBook.fromJson(JsonParser().parse(text).valueOrNull()!!).valueOrNull()!!.single().project)
     }
     private val id = IdKinds.CORRELATION.parse("cor_01J9ZQ3K8M7N6P5R4S3T2V1W0X").valueOrNull()!!
@@ -41,6 +42,14 @@ class ChatLogTest {
             ChatEntry(ChatRole.ASSISTANT, "Длинный", "m", EntryStatus.LENGTH),
         ),
     )
+
+    @Test fun sentImageReferenceAndActivitySurviveRestartWithoutEnteringThePrompt() {
+        val picture = ChatImageReceipt(IdKinds.OPERATION.parse("op_01J9ZQ3K8M7N6P5R4S3T2V1W0X").valueOrNull()!!, "private.png")
+        val chat = conversation.copy(entries = listOf(ChatEntry(ChatRole.USER, "Посмотри", image = picture)), updatedAt = 456L)
+        val restored = ChatBook.fromJson(ChatBook.toJson(listOf(chat))).valueOrNull()!!.single()
+        assertEquals(chat, restored)
+        assertEquals(listOf(ChatMessage(ChatRole.USER, "Посмотри")), restored.context())
+    }
 
     @Test
     fun roundTrip() {

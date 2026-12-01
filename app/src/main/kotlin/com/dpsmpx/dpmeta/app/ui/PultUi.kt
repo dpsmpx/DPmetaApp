@@ -258,6 +258,8 @@ data class PultView(
     val syncEnded: Int = 0,
     /** Чем она кончилась — текст и переход снэкбара. */
     val syncEnd: SyncEnd = SyncEnd.DONE,
+    val syncSummary: String? = null,
+    val syncFailure: String? = null,
     /** Ход синхронизации (UX-10): «Клоны: 3 из 12», «Источники…»; `null` — не идёт или ход неизвестен. */
     val progress: String? = null,
     /** «Отменить» нажато — начатый клон доходит до конца (UX-10). */
@@ -321,6 +323,9 @@ interface Loader {
 
     /** Открыть файл [path] в редакторе IDE (D-177): [adopt] — сначала клон рабочим проектом (согласие дано). */
     fun openInIde(project: String, path: String, adopt: Boolean, done: (Outcome<Unit>) -> Unit) =
+        done(Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.UNSUPPORTED, "IDE здесь нет", project))
+
+    fun repairSync(project: String, problems: List<com.dpsmpx.dpmeta.metrics.SourceError>, done: (Outcome<Unit>) -> Unit) =
         done(Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.UNSUPPORTED, "IDE здесь нет", project))
 
     /** «Нет» в окне «Сделать рабочим проектом IDE?» — запомнить для проекта (D-177). */
@@ -460,6 +465,8 @@ private sealed interface Nav {
     /** Журнал действий (F-44) — из «Ещё». */
     data object Journal : Nav
 
+    data object SyncReport : Nav
+
     /** Ветка проекта с действиями (F-14) — из карточки. */
     data class Branch(val project: String, val name: String) : Nav
 
@@ -486,6 +493,7 @@ private sealed interface Nav {
             Feed -> listOf("feed")
             is Pull -> listOf("pull", n.project, n.number.toString())
             Journal -> listOf("journal")
+            SyncReport -> listOf("sync-report")
             is Branch -> listOf("branch", n.project, n.name)
             is Edit -> listOf("edit", n.project, n.path)
             is Brief -> listOf("brief", n.project, n.brief.orEmpty())
@@ -502,6 +510,7 @@ private sealed interface Nav {
                 "feed" -> Feed
                 "pull" -> p.getOrNull(2)?.toIntOrNull()?.let { Pull(p[1], it) }
                 "journal" -> Journal
+                "sync-report" -> SyncReport
                 "branch" -> if (p.size >= 3) Branch(p[1], p[2]) else null
                 "edit" -> if (p.size >= 3) Edit(p[1], p[2]) else null
                 "brief" -> if (p.size >= 3) Brief(p[1], p[2].ifEmpty { null }) else null
@@ -643,19 +652,19 @@ fun PultApp(
     // Номер итога живёт в окне, а не в сохранённом состоянии: новое окно (смерть процесса) начинает с 0 и
     // не показывает «Обновлено» без синхронизации (проверка PR #172).
     var shownSync by remember { mutableIntStateOf(view.syncEnded) }
+    val reportAction = androidx.compose.ui.res.stringResource(R.string.pult_sync_report_short)
     LaunchedEffect(view.syncEnded) {
         if (view.syncEnded <= shownSync) return@LaunchedEffect
         shownSync = view.syncEnded
         val errors = view.state?.projects?.sumOf { it.errors.size } ?: 0
         val text = when {
-            view.syncEnd == SyncEnd.FAILED -> "Не обновилось — причина в «Ещё»"
+            view.syncEnd == SyncEnd.FAILED -> "Синхронизация завершилась ошибкой"
             view.syncEnd == SyncEnd.REFUSED -> view.status.ifEmpty { "Не обновилось" }
             errors > 0 -> "Обновлено · ошибок источников $errors"
             else -> "Обновлено"
         }
-        val more = view.syncEnd != SyncEnd.DONE || errors > 0
-        val r = snack.showSnackbar(text, actionLabel = if (more) "Подробнее" else null, withDismissAction = true, duration = SnackbarDuration.Short)
-        if (r == SnackbarResult.ActionPerformed) tab = if (view.syncEnd != SyncEnd.DONE) Section.MORE else Section.DEV.also { devTab = DevTab.PROJECTS }
+        val r = snack.showSnackbar(text, actionLabel = reportAction, withDismissAction = true, duration = SnackbarDuration.Short)
+        if (r == SnackbarResult.ActionPerformed) open(Nav.SyncReport)
     }
     val drawer = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -697,7 +706,8 @@ fun PultApp(
             if (stack.lastOrNull() !is Nav.Ask) {
             // Вкладки раздела — в верхней панели вместо заголовка (D-113): места под список больше.
             val tabs: (@Composable () -> Unit)? = if (tab == Section.DEV) { { DevTabs(devTab) { devTab = it } } } else null
-            Header(tab.title, view, onSync, onCancelSync, onMenu = { scope.launch { drawer.open() } }, tabs = tabs)
+            Header(tab.title, view, onSync, onCancelSync, onMenu = { scope.launch { drawer.open() } }, tabs = tabs,
+                onReport = if (stack.lastOrNull() == Nav.SyncReport) null else { { open(Nav.SyncReport) } })
             }
         },
     ) { inner ->
@@ -735,6 +745,7 @@ fun PultApp(
                     PullScreen(top.project, top.number, checks, loader, back)
                 }
                 top is Nav.Journal -> JournalScreen(loader, back)
+                top is Nav.SyncReport -> SyncReportScreen(view, loader, back)
                 top is Nav.Edit -> EditScreen(top.project, top.path, loader, back)
                 top is Nav.Brief -> BriefScreen(top, loader, back)
                 top is Nav.Ask -> {
@@ -838,7 +849,7 @@ fun PultApp(
  * «обновляется»; во время синхронизации — тонкая полоса хода под ним.
  */
 @Composable
-private fun Header(title: String, view: PultView, onSync: () -> Unit, onCancel: () -> Unit, onMenu: () -> Unit, tabs: (@Composable () -> Unit)? = null) {
+private fun Header(title: String, view: PultView, onSync: () -> Unit, onCancel: () -> Unit, onMenu: () -> Unit, tabs: (@Composable () -> Unit)? = null, onReport: (() -> Unit)? = null) {
     Surface(tonalElevation = 3.dp) {
         // Сверху — строка состояния, сбоку — вырез в альбомной ориентации (UX-24).
         Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
@@ -857,6 +868,9 @@ private fun Header(title: String, view: PultView, onSync: () -> Unit, onCancel: 
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            if (onReport != null) TextButton(onClick = onReport) {
+                Text(androidx.compose.ui.res.stringResource(R.string.pult_sync_report_short))
             }
             // Клоны идут — «Отменить» между репозиториями (UX-10); иначе — «Обновить», одно, значком (UX-6).
             if (view.busy && (view.cancelling || view.progress?.startsWith("Клоны") == true)) {

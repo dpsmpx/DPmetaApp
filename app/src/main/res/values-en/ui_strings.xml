@@ -2,4 +2,12 @@
     <string name="ui_copy">Copy</string>
     <string name="ui_copied">Copied</string>
     <string name="ui_copy_failed">Could not copy</string>
+    <string name="pult_sync_report_short">Report</string>
+    <string name="pult_sync_report_title">GitHub synchronization</string>
+    <string name="pult_sync_report_time">Snapshot at %1$s</string>
+    <string name="pult_sync_report_empty">No synchronization has run yet.</string>
+    <string name="pult_sync_report_ok">Sources in snapshot: %1$d. No errors.</string>
+    <string name="pult_sync_report_repair">Fix with AI</string>
+    <string name="pult_sync_report_sent">Task sent to the chat.</string>
+    <string name="pult_sync_report_back">Back</string>
 </resources>

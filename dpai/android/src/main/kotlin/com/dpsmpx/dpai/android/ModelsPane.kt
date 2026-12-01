@@ -869,7 +869,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                             is Outcome.Success -> {
                                 val (text, place) = prepared.value
                                 val message = ModelsStore.Submission(draft, text, files, profile, project, chosen.first, chosen.second, chosen.third, image, pdf)
-                                ModelsStore.send(c.id, message, after, place)
+                                withContext(Dispatchers.IO) { ModelsStore.send(c.id, message, after, place) }
                             }
                         }
                         fullAccess = ModelsStore.chatFullAccess(c.id)
@@ -898,6 +898,7 @@ private fun EntryView(e: ChatEntry, streaming: Boolean = false, files: ChatArtif
                 if (poll.question.allowText) com.dpsmpx.dpai.core.chat.PollQuestion.MAX_ANSWER else 0,
                 poll.answer, pollBusy, onPollAnswer) }
         },
+        attachment = e.image?.let { picture -> { ChatPicture(picture) } },
         artifacts = { rendered -> if (files != null && (e.status == EntryStatus.OK || e.status == EntryStatus.LENGTH)) ChatArtifactCards(files, rendered) },
     )
 }

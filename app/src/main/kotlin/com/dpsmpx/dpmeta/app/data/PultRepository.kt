@@ -604,6 +604,7 @@ class PultRepository(
      */
     private fun cloneAll(reg: ProjectCatalog, clones: com.dpsmpx.dpmeta.git.Clones, reader: CloneReader, token: Secret, selected: Set<String>, sizeOf: (String) -> Long?, progress: (String) -> Unit): Cloned {
         val catchUps = java.util.concurrent.ConcurrentHashMap<String, com.dpsmpx.dpmeta.git.Clones.CatchUp>()
+        val catchUpFailures = java.util.concurrent.ConcurrentHashMap<String, Diagnostic>()
         val byKey = reg.projects.groupBy { reader.key(it) }
         val now = clock.now()
         // Только отмеченные автором (D-70) — из реестра и любые другие репозитории аккаунта.
@@ -620,7 +621,19 @@ class PultRepository(
                     .getOrElse { Outcome.failure(DiagCode.INTERNAL_ERROR, "клон: ${it.javaClass.simpleName}", key) }
                 // Чистое рабочее дерево без своих коммитов догоняет GitHub само (D-123); иначе — не трогается.
                 if (synced is Outcome.Success && synced.value.action == com.dpsmpx.dpmeta.git.Clones.Action.FETCHED) {
-                    runCatching { clones.catchUp(key) }.getOrNull()?.valueOrNull()?.let { catchUps[key] = it }
+                    val result = runCatching { clones.catchUp(key) }.getOrElse {
+                        Outcome.failure(DiagCode.INTERNAL_ERROR, "рабочее дерево: ${it.javaClass.simpleName}", key)
+                    }
+                    when (result) {
+                        is Outcome.Failure -> catchUpFailures[key] = result.errors.first()
+                        is Outcome.Success -> {
+                            val status = result.value
+                            catchUps[key] = status
+                            if (status is com.dpsmpx.dpmeta.git.Clones.CatchUp.Held) {
+                                catchUpFailures[key] = Diagnostic.error(DiagCode.STATE_CONFLICT, status.why, key)
+                            }
+                        }
+                    }
                 }
                 key to synced
             }
@@ -645,7 +658,8 @@ class PultRepository(
                 continue
             }
             // Отказ клона репозитория реестра — его отказ источника; не из реестра — только счёт в строке итога.
-            val owner = byKey[key]?.let { ps -> ps.first() }?.name
+            val owner = byKey[key]?.firstOrNull()?.name
+            if (owner != null) catchUpFailures[key]?.let { failures += SourceFailure(owner, "worktree", it, now) }
             when (r) {
                 is Outcome.Failure -> {
                     lost++
