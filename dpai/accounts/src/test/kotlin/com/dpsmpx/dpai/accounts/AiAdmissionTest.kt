@@ -88,6 +88,57 @@ class AiAdmissionTest {
         assertNull(g.snapshot().policy)
     }
 
+    @Test fun preparationBlocksApiAndModeChangeUntilPromotedOrAbandoned() {
+        val g = gate(AiMode.MULTI_SEQUENTIAL, listOf(api, cli))
+        val target = IdKinds.TARGET.trusted("tgt_01J9ZQ3K8M7N6P5R4S3T2V1W0X")
+        assertIs<Outcome.Success<*>>(g.prepareNative("session", cli, target))
+        assertEquals(1, g.active())
+        assertEquals(emptyList(), g.snapshot().pending)
+        assertIs<Outcome.Failure>(g.acquire("chat", api))
+        assertIs<Outcome.Failure>(g.configure(g.snapshot().revision, null, true))
+        assertIs<Outcome.Failure>(g.acquireNativeTurn("session", cli.copy(model = "other"), target, 1, "a".repeat(64)))
+        assertIs<Outcome.Failure>(g.acquireNativeTurn("session", cli, target, 2, "a".repeat(64)))
+        val permit = g.acquireNativeTurn("session", cli, target, 1, "a".repeat(64)).valueOrNull()!!
+        assertEquals(1, g.active())
+        assertEquals("session", g.snapshot().pending.single().owner)
+        g.abandonPreparation("session")
+        assertEquals(1, g.active(), "finally не освобождает долговечный резерв")
+        assertIs<Outcome.Failure>(g.acquire("chat", api))
+        permit.release()
+        assertEquals(0, g.active())
+        assertIs<Outcome.Success<*>>(g.prepareNative("another", cli, target))
+        g.abandonPreparation("another")
+        assertIs<Outcome.Success<*>>(g.acquire("chat", api))
+    }
+
+    @Test fun failedPromotionDoesNotLaunchAndCleanupReleasesOnlyPreparation() {
+        val initial = AiRoutingState(AiModePolicy(AiMode.MULTI_SEQUENTIAL, listOf(api, cli)))
+        val g = AiAdmission()
+        g.install(Outcome.success(initial)) { Outcome.failure(DiagCode.STORAGE_IO_FAILED, "disk") }
+        val target = IdKinds.TARGET.trusted("tgt_01J9ZQ3K8M7N6P5R4S3T2V1W0X")
+        assertIs<Outcome.Success<*>>(g.prepareNative("session", cli, target))
+        assertIs<Outcome.Failure>(g.acquireNativeTurn("session", cli, target, 1, "a".repeat(64)))
+        assertEquals(1, g.active())
+        assertEquals(initial, g.snapshot())
+        g.abandonPreparation("session")
+        assertEquals(0, g.active())
+        assertIs<Outcome.Success<*>>(g.acquire("chat", api))
+    }
+
+    @Test fun preparationAndApiCompeteUnderTheSameLock() {
+        val g = gate(AiMode.MULTI_SEQUENTIAL, listOf(api, cli))
+        val target = IdKinds.TARGET.trusted("tgt_01J9ZQ3K8M7N6P5R4S3T2V1W0X")
+        val start = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val a = pool.submit<Boolean> { check(start.await(5, TimeUnit.SECONDS)); g.prepareNative("session", cli, target).isSuccess }
+            val b = pool.submit<Boolean> { check(start.await(5, TimeUnit.SECONDS)); g.acquire("chat", api).isSuccess }
+            start.countDown()
+            assertEquals(1, listOf(a.get(10, TimeUnit.SECONDS), b.get(10, TimeUnit.SECONDS)).count { it })
+            assertEquals(1, g.active())
+        } finally { pool.shutdownNow() }
+    }
+
     @Test fun legacyCallsRemainVisibleForLaterActivation() {
         val g = AiAdmission()
         val permit = g.acquire("chat", api).valueOrNull()!!
