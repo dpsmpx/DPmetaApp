@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="model_caps_title">Model capabilities</string>
+    <string name="model_caps_intro">Manual values are estimates, not observations. Blank numbers mean unknown. Use the same relative cost scale for all models. Verified results are read-only.</string>
+    <string name="model_caps_roles">Executor roles</string>
+    <string name="model_caps_tools_known">Tools are known</string>
+    <string name="model_caps_tools">Tool names, comma-separated</string>
+    <string name="model_caps_context">Context tokens</string>
+    <string name="model_caps_complexity">Maximum complexity (1–5)</string>
+    <string name="model_caps_cost">Relative cost (1–1000000)</string>
+    <string name="model_caps_remaining">Remaining calls</string>
+    <string name="model_caps_code">Code capability</string>
+    <string name="model_caps_reasoning">Reasoning capability</string>
+    <string name="model_caps_availability">Availability</string>
+    <string name="model_caps_evidence">Verification results: %1$d</string>
+    <string name="model_caps_result">Complexity %1$d · %2$s</string>
+    <string name="model_caps_unknown">Unknown</string>
+    <string name="model_caps_yes">Yes</string>
+    <string name="model_caps_no">No</string>
+    <string name="model_caps_save">Save</string>
+    <string name="model_caps_invalid">Check numeric ranges and tool names.</string>
+</resources>
