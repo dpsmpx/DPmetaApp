@@ -51,6 +51,7 @@ object CommandCodec {
                 // Исполнитель и ревьюер (D-100): Claude не пишется — прежние команды те же.
                 if (c.policy.executor != com.dpsmpx.dpai.core.ids.Executor.CLAUDE) str("executor", c.policy.executor.key)
                 str("reviewExecutor", c.policy.reviewExecutor?.key)
+                if (c.policy.minimumDifficulty != com.dpsmpx.dpai.tasks.TaskDifficulty.TRIVIAL) str("minimumDifficulty", c.policy.minimumDifficulty.name)
                 if (c.scope.isNotEmpty()) f["scope"] = JsonArray(c.scope.sorted().map(::JsonString))
                 if (c.dependencies.isNotEmpty()) f["dependsOn"] = JsonArray(c.dependencies.map { JsonString(it.value) }.sortedBy { it.value })
                 if (!c.earlierChatTokens.empty) f["earlierChatTokens"] = c.earlierChatTokens.toJson()
@@ -146,11 +147,13 @@ object CommandCodec {
                 }
                 val executor = executor("executor") ?: com.dpsmpx.dpai.core.ids.Executor.CLAUDE
                 val reviewExecutor = executor("reviewExecutor")
+                val minimum = enum("minimumDifficulty", com.dpsmpx.dpai.tasks.TaskDifficulty.entries.toTypedArray(), required = false)
+                    ?: com.dpsmpx.dpai.tasks.TaskDifficulty.TRIVIAL
                 val policy = reviews?.let { r ->
                     runCatching {
                         TaskPolicy(
                             taskClass = cls, model = f.optString("model"), effort = f.optString("effort"), maxBudgetUsdCents = f.optLong("budgetCents"), reviews = r,
-                            executor = executor, reviewExecutor = reviewExecutor,
+                            executor = executor, reviewExecutor = reviewExecutor, minimumDifficulty = minimum,
                         )
                     }
                         .getOrElse { d.error(DiagCode.VALUE_INVALID, it.message ?: "политика недопустима", "$"); null }
