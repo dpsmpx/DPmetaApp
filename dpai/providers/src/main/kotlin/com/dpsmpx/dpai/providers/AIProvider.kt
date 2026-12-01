@@ -61,6 +61,12 @@ interface ToolChat {
     fun chatWithTools(request: ChatRequest, tools: List<ToolSpec>, cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply>
 }
 
+/** Отдельный вход будущего исполнителя очереди: только с одноразовым резервом планировщика. */
+interface PreparedToolChat {
+    fun chatWithPreparedTools(preparation: AiAdmission.ApiPreparation, request: ChatRequest, tools: List<ToolSpec>,
+        cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply>
+}
+
 /** Уровни effort Anthropic (`output_config.effort`): от быстрого к самому тщательному. */
 val EFFORT_LEVELS: List<String> = listOf("low", "medium", "high", "xhigh", "max")
 
