@@ -56,6 +56,44 @@ class AiAdmissionProviderTest {
         assertEquals(0, g.active())
     }
 
+    @Test fun preparedApiTurnIsSingleUseExactAndKeepsTheWholeToolLoopReserved() {
+        val p = profile(ProviderKind.ANTHROPIC)
+        val g = AiAdmission()
+        val ref = AiModelRef.api(p)
+        assertIs<Outcome.Success<*>>(g.configure("unconfigured", AiModePolicy(AiMode.SINGLE, listOf(ref)), true))
+        val preparation = g.prepareApi("task:session", ref).valueOrNull()!!
+        assertEquals(1, g.active())
+        assertIs<Outcome.Failure>(g.acquire("chat", ref))
+        assertIs<Outcome.Failure>(g.configure(g.snapshot().revision, null, true))
+        var calls = 0
+        val delegate = object : AIProvider, ToolChat {
+            override fun models(cancel: Cancel): Outcome<List<ModelInfo>> = Outcome.success(emptyList())
+            override fun chat(request: ChatRequest, cancel: Cancel, onText: (String) -> Unit): Outcome<ChatReply> = error("ordinary chat must not run")
+            override fun chatWithTools(request: ChatRequest, tools: List<ToolSpec>, cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply> {
+                calls++
+                preparation.close()
+                assertEquals(1, g.active())
+                assertIs<Outcome.Failure>(g.acquire("other", ref))
+                assertEquals("ok", run(ToolCall("1", "read_file", com.dpsmpx.dpai.core.serialization.JsonObject(emptyMap()))).text)
+                return Outcome.success(reply)
+            }
+        }
+        val provider = AdmittedProvider(p, delegate, g)
+        assertIs<Outcome.Failure>(provider.chatWithPreparedTools(preparation, request.copy(model = "other"), emptyList(), Cancel(), {}, { ToolResult("ok") }))
+        assertEquals(0, calls)
+        assertEquals(1, g.active())
+        assertIs<Outcome.Success<*>>(provider.chatWithPreparedTools(preparation, request, emptyList(), Cancel(), {}, { ToolResult("ok") }))
+        assertEquals(1, calls)
+        assertEquals(0, g.active())
+        assertIs<Outcome.Failure>(provider.chatWithPreparedTools(preparation, request, emptyList(), Cancel(), {}, { ToolResult("ok") }))
+        assertEquals(1, calls)
+        val next = g.prepareApi("task:session", ref).valueOrNull()!!
+        preparation.close()
+        assertEquals(1, g.active(), "stale preparation must not release new reservation")
+        next.close()
+        assertEquals(0, g.active())
+    }
+
     @Test fun cloudRoutineCannotBypassSingleAndUnknownOutcomeSurvivesRestart() {
         val p = profile(ProviderKind.ANTHROPIC)
         val routine = Routines.form(IdKinds.ACCOUNT.trusted("acc_01J9ZQ3K8M7N6P5R4S3T2V1W0X"), "Маршрут", "trig_example", null, null, null).valueOrNull()!!
