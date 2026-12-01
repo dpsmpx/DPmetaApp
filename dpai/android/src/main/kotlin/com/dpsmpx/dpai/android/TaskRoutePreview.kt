@@ -124,7 +124,7 @@ private fun FactChoice(label: String, value: Boolean?, enabled: Boolean, change:
 }
 
 @Composable
-private fun routeReason(reason: ModelRouteRejection): String = stringResource(when (reason) {
+internal fun routeReason(reason: ModelRouteRejection): String = stringResource(when (reason) {
     ModelRouteRejection.CONFIRMATION_REQUIRED -> R.string.task_route_reason_confirmation
     ModelRouteRejection.INDEPENDENCE_UNPROVEN -> R.string.task_route_reason_independence
     ModelRouteRejection.NOT_ALLOWED -> R.string.task_route_reason_policy
