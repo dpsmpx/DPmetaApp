@@ -1263,6 +1263,7 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
     var reviews by remember { mutableStateOf(setOf<com.dpsmpx.dpai.tasks.ReviewRole>()) }
     var executor by remember { mutableStateOf(com.dpsmpx.dpai.core.ids.Executor.CLAUDE) }
     var reviewer by remember { mutableStateOf<com.dpsmpx.dpai.core.ids.Executor?>(null) }
+    var routingFacts by remember(title, objective, paths, deps, minimumDifficulty, taskClass, executor) { mutableStateOf(com.dpsmpx.dpai.tasks.TaskFactsDraft()) }
     val choices = remember { model.dependencyChoices() }
     // Ключ нажатия (D-42): повтор «Поставить» в этом диалоге — та же задача, а не вторая.
     val keys = remember { com.dpsmpx.dpai.core.ids.IdGenerator(com.dpsmpx.dpai.core.clock.Clock.SYSTEM, com.dpsmpx.dpai.core.clock.RandomSource.secure()) }
@@ -1279,7 +1280,7 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
                 // Скрытое не уходит в политику: класс — только у Claude, усилие — не у Gemini (AI:A-10).
                 if (com.dpsmpx.dpai.ui.ExecutorOptions.hasClass(executor)) taskClass else com.dpsmpx.dpai.tasks.TaskClass.NORMAL_ENGINEERING,
                 modelName, effort.takeIf { com.dpsmpx.dpai.ui.ExecutorOptions.efforts(executor).isNotEmpty() }.orEmpty(),
-                budget, paths, deps, reviews, executor, reviewer, minimumDifficulty,
+                budget, paths, deps, reviews, executor, reviewer, minimumDifficulty, routingFacts,
             )
             val r = when (form) {
                 is Outcome.Failure -> form
@@ -1358,7 +1359,8 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
                     }
                     OutlinedTextField(paths, { paths = it }, label = { Text("Область: пути в репозитории, через запятую или с новой строки") }, minLines = 2)
                     TaskDifficultyPreview(model, paths, minimumDifficulty, { minimumDifficulty = it },
-                        if (com.dpsmpx.dpai.ui.ExecutorOptions.hasClass(executor)) taskClass else com.dpsmpx.dpai.tasks.TaskClass.NORMAL_ENGINEERING, !busy)
+                        if (com.dpsmpx.dpai.ui.ExecutorOptions.hasClass(executor)) taskClass else com.dpsmpx.dpai.tasks.TaskClass.NORMAL_ENGINEERING,
+                        !busy, routingFacts, { routingFacts = it })
                     if (choices.isNotEmpty()) {
                         Text("Зависит от (начнётся после них)", style = MaterialTheme.typography.labelSmall)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
