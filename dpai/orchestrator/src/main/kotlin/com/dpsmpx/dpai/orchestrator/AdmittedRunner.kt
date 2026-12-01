@@ -46,7 +46,7 @@ class AdmittedRunner(
         val previous = delegate.inspect(session).valueOrNull()?.run?.turn ?: 0
         if (previous < 0 || previous == Int.MAX_VALUE) return Outcome.failure(DiagCode.VALUE_INVALID, "недопустимый номер предыдущего ИИ-хода")
         val nextTurn = previous + 1
-        when (val r = admission.acquire(session.value, AiModelRef.native(effective.executor, effective.model), target, nextTurn, location)) {
+        when (val r = admission.acquireNativeTurn(session.value, AiModelRef.native(effective.executor, effective.model), target, nextTurn, location)) {
             is Outcome.Failure -> return r
             is Outcome.Success -> Unit
         }
