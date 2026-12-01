@@ -106,6 +106,7 @@ fun ModelsPane(controller: Controller, model: DemoModel, onChatVisible: (Boolean
     }
     var usageOf by rememberSaveable { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<ApiProfile?>(null) }
+    var editingCapabilities by remember { mutableStateOf<ApiProfile?>(null) }
     var creating by remember { mutableStateOf(false) }
     val conv = chats.firstOrNull { it.id.value == open }
     androidx.compose.runtime.DisposableEffect(conv?.id) {
@@ -164,7 +165,7 @@ fun ModelsPane(controller: Controller, model: DemoModel, onChatVisible: (Boolean
         }
         if (showProfiles && profiles.isEmpty()) item { Text("Профилей нет: добавьте ключ Anthropic, OpenAI-совместимого провайдера или Gemini.", style = MaterialTheme.typography.bodySmall) }
         if (showProfiles) items(profiles, key = { "p:${it.id.value}" }) { p ->
-            ProfileCard(p, onChat = { open = ModelsStore.newChat(p).id.value }, onEdit = { editing = p }, onUsage = { usageOf = p.id.value })
+            ProfileCard(p, onChat = { open = ModelsStore.newChat(p).id.value }, onEdit = { editing = p }, onUsage = { usageOf = p.id.value }, onCapabilities = { editingCapabilities = p })
         }
         // Локальная модель на телефоне (D-105) — здесь, рядом с профилем «Телефон: llama.cpp» (`DP_AI_Orcestrator:D-113`).
         if (showProfiles) item(key = "local-model") {
@@ -189,6 +190,7 @@ fun ModelsPane(controller: Controller, model: DemoModel, onChatVisible: (Boolean
             }
         }
     }
+    editingCapabilities?.let { profile -> ModelCapabilitiesDialog(profile) { editingCapabilities = null } }
     if (creatingTask) NewTaskDialog(model) { creatingTask = false }
     if (creating || editing != null) {
         ProfileDialog(editing) {
@@ -199,7 +201,7 @@ fun ModelsPane(controller: Controller, model: DemoModel, onChatVisible: (Boolean
 }
 
 @Composable
-private fun ProfileCard(p: ApiProfile, onChat: () -> Unit, onEdit: () -> Unit, onUsage: () -> Unit) {
+private fun ProfileCard(p: ApiProfile, onChat: () -> Unit, onEdit: () -> Unit, onUsage: () -> Unit, onCapabilities: () -> Unit) {
     val hasKey = remember(p) { ModelsStore.hasKey(p.id) }
     val hasAdmin = remember(p) { p.kind == ProviderKind.ANTHROPIC && ModelsStore.hasAdminKey(p.id) }
     val marks by ProfileMarks.colors.collectAsState()
@@ -223,6 +225,7 @@ private fun ProfileCard(p: ApiProfile, onChat: () -> Unit, onEdit: () -> Unit, o
                 // Расход и лимиты — отчёты по Admin-ключу, только чтение (`DPmetaApp:D-44`).
                 if (hasAdmin) TextButton(onClick = onUsage) { Text("Расход") }
             }
+            TextButton(enabled = p.model.isNotBlank(), onClick = onCapabilities) { Text(stringResource(R.string.model_caps_title)) }
         }
     }
 }
