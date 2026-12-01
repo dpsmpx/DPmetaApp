@@ -51,9 +51,13 @@ internal class ProjectSurvey(private val tree: FileTree, private val cancelled: 
         return Outcome.success(Snapshot(files, issues.distinct()))
     }
 
+    /** Кандидаты модулей по build-файлам; это не результат исполнения DSL. */
+    fun moduleRoots(s: Snapshot): Set<String> = s.files.keys.filter { it.substringAfterLast('/') in BUILD_FILES }
+        .map(FileNames::parent).toSet()
+
     fun structure(s: Snapshot): JsonObject {
         val markers = s.files.keys.filter { it.substringAfterLast('/') in BUILD_FILES }
-        val modules = markers.map { FileNames.parent(it) }.distinct().sorted()
+        val modules = moduleRoots(s).sorted()
         val extensions = s.files.keys.groupingBy { it.substringAfterLast('.', "other").lowercase().take(20) }.eachCount()
             .entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key }).take(30)
         return JsonObject.of("files" to json(s.files.size), "modules" to strings(modules.take(80)),
