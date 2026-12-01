@@ -258,6 +258,21 @@ object ModelsStore {
         }
     }
 
+    /** Сравнение снимка под тем же замком: не восстанавливает удалённый профиль и не затирает новую проверку. */
+    @Synchronized
+    fun saveModelCapabilities(expected: ApiProfile, draft: com.dpsmpx.dpai.accounts.ModelCapabilityDraft): String? {
+        val current = profileFlow.value.firstOrNull { it.id == expected.id }
+        if (current != expected || current.model.isBlank()) return "профиль изменился или удалён: откройте настройки снова"
+        val previous = current.capabilities ?: com.dpsmpx.dpai.accounts.ModelCapabilities(
+            com.dpsmpx.dpai.accounts.ModelCapabilities.binding(current))
+        val next = try {
+            draft.applyTo(previous)
+        } catch (_: IllegalArgumentException) {
+            return "неверные значения возможностей модели"
+        }
+        return saveProfile(current.copy(capabilities = next), null)
+    }
+
     /** Профиль, его ключ и его чаты. */
     @Synchronized
     fun deleteProfile(id: AccountId) {
