@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="task_route_title">Уточнить факты и подобрать API-модель</string>
+    <string name="task_route_intro">Ручные значения — оценки. Пустое поле означает неизвестное. Список для роли IMPLEMENTER не меняет исполнителя CLI, не выдаёт разрешений и не запускает модель.</string>
+    <string name="task_route_lines">Ожидаемое число изменённых строк</string>
+    <string name="task_route_dependencies">Ожидаемое число затронутых зависимостей</string>
+    <string name="task_route_architecture">Архитектурное изменение</string>
+    <string name="task_route_security">Затрагивает безопасность</string>
+    <string name="task_route_irreversible">Труднообратимое действие</string>
+    <string name="task_route_novel">Требуется новое решение</string>
+    <string name="task_route_checks">Доступны автоматические проверки</string>
+    <string name="task_route_spec">Спецификация полна</string>
+    <string name="task_route_regression">Риск регрессий</string>
+    <string name="task_route_invalid">Введите целое неотрицательное число или оставьте поле пустым.</string>
+    <string name="task_route_audit">Нужен независимый аудит. Этот список не подтверждает наличие аудитора.</string>
+    <string name="task_route_confirm_preview">Учесть неполные данные только для предварительного подбора</string>
+    <string name="task_route_loading">Читаю профили моделей…</string>
+    <string name="task_route_policy_error">Политика допуска не прочитана. Подбор недоступен.</string>
+    <string name="task_route_no_policy">Сначала настройте общий режим ИИ и разрешённые модели.</string>
+    <string name="task_route_candidates">Предварительные кандидаты: %1$d</string>
+    <string name="task_route_candidate_detail">%1$s · относительная цена: %2$s · остаток: %3$s</string>
+    <string name="task_route_verified">Есть подтверждённая проверка</string>
+    <string name="task_route_unverified">Проверка не подтверждена</string>
+    <string name="task_route_reason_confirmation">требуется подтверждение</string>
+    <string name="task_route_reason_independence">независимость не подтверждена</string>
+    <string name="task_route_reason_policy">не разрешено политикой</string>
+    <string name="task_route_reason_profile">характеристики отсутствуют или устарели</string>
+    <string name="task_route_reason_role">роль не указана</string>
+    <string name="task_route_reason_difficulty">сложность не поддержана или неизвестна</string>
+    <string name="task_route_reason_availability">доступность не подтверждена</string>
+    <string name="task_route_reason_quota">остаток исчерпан</string>
+    <string name="task_route_reason_tools">необходимые инструменты не указаны</string>
+    <string name="task_route_reason_context">контекст недостаточен или неизвестен</string>
+    <string name="task_route_reason_code">работа с кодом не подтверждена</string>
+    <string name="task_route_reason_reasoning">рассуждение не подтверждено</string>
+    <string name="task_route_reason_verification">последняя применимая проверка не прошла</string>
+</resources>
