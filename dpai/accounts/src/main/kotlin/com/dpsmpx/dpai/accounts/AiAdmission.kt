@@ -174,9 +174,10 @@ class AiAdmission(private var installed: Boolean = true) {
      * Атомарный допуск до создания сессии. Резерв в памяти не означает запуск:
      * после смерти процесса внешнего вызова ещё не было либо есть durable intent.
      */
-    @Synchronized fun prepareNative(owner: String, model: AiModelRef, target: ExecutionTargetId): Outcome<Unit> {
+    @Synchronized fun prepareNative(owner: String, model: AiModelRef, target: ExecutionTargetId, requireLegacyMode: Boolean = false): Outcome<Unit> {
         require(model.native && owner.length in 1..200 && owner.none(Char::isISOControl))
         if (!installed) return Outcome.success(Unit)
+        if (requireLegacyMode && state.policy != null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "CLI не поддерживает ограничения настроенного режима ИИ")
         when (val checked = check(model)) { is Outcome.Failure -> return checked; is Outcome.Success -> Unit }
         if (owner in api || owner in preparations || state.pending.any { it.owner == owner }) return busy()
         if (preparations.size >= 256) return busy()
