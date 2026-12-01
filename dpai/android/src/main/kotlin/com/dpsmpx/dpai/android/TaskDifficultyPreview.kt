@@ -87,6 +87,7 @@ internal fun TaskDifficultyPreview(model: DemoModel, paths: String, minimum: Tas
         if (estimate.incomplete || estimate.assessment.confirmation) {
             Text(stringResource(R.string.task_difficulty_incomplete), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        TaskRoutePreview(estimate, minimum, taskClass, enabled)
     }
     problem?.let { DiagnosticText(it, color = MaterialTheme.colorScheme.error) }
 }
