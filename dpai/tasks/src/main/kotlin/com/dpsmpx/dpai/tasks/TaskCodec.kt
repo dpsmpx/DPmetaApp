@@ -255,6 +255,7 @@ object TaskCodec {
         // D-100: Claude не пишется — записи до D-100 читаются как Claude.
         "executor" to (p.executor.takeIf { it != Executor.CLAUDE }?.let { JsonString(it.key) } ?: JsonNull),
         "reviewExecutor" to (p.reviewExecutor?.let { JsonString(it.key) } ?: JsonNull),
+        "minimumDifficulty" to (p.minimumDifficulty.takeIf { it != TaskDifficulty.TRIVIAL }?.let { JsonString(it.name) } ?: JsonNull),
     )
 
     private fun readPolicy(f: JsonFields): TaskPolicy? {
@@ -276,10 +277,15 @@ object TaskCodec {
         }
         val executor = executor("executor") ?: Executor.CLAUDE
         val reviewExecutor = executor("reviewExecutor")
+        val minimumDifficulty = f.optString("minimumDifficulty")?.let { value ->
+            TaskDifficulty.entries.firstOrNull { it.name == value } ?: null.also {
+                f.diagnostics.error(DiagCode.VALUE_INVALID, "неизвестный минимум сложности", "${f.path}.minimumDifficulty")
+            }
+        } ?: TaskDifficulty.TRIVIAL
         f.finish()
         if (maxRetries == null || backoff == null || maxCont == null || timeout == null) return null
         return runCatching {
-            TaskPolicy(maxRetries, backoff.milliseconds, maxCont, timeout.milliseconds, budget, taskClass, model, effort, reviews, executor, reviewExecutor)
+            TaskPolicy(maxRetries, backoff.milliseconds, maxCont, timeout.milliseconds, budget, taskClass, model, effort, reviews, executor, reviewExecutor, minimumDifficulty)
         }.getOrNull()
             ?: null.also { f.diagnostics.error(DiagCode.VALUE_INVALID, "политика задачи недопустима", f.path) }
     }
