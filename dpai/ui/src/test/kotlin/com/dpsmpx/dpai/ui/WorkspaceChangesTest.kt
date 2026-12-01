@@ -37,6 +37,68 @@ class WorkspaceChangesTest {
     private fun files() = listOf(WorkspaceBytes("a.kt", "foo".toByteArray(), "bar".toByteArray()), WorkspaceBytes("b.kt", "foo".toByteArray(), "bar".toByteArray()))
     private fun plan() = WorkspaceEditPlan(files().map { WorkspaceTextChange(it.path, "file:///p/${it.path}", "foo", "bar", emptyList()) })
 
+    @Test fun apiTaskRuntimeWritesOnlyItsOwnedWorktreeAndDeclaredFile() {
+        val ids = com.dpsmpx.dpai.core.ids.IdGenerator(com.dpsmpx.dpai.core.clock.ManualClock(), com.dpsmpx.dpai.core.clock.RandomSource.seeded(226))
+        val kinds = com.dpsmpx.dpai.core.ids.IdKinds
+        val target = TargetEntry(ids.next(kinds.TARGET), "Linux", "", 22, "", com.dpsmpx.dpai.execution.target.TargetPlatform.POSIX, "dpai", inApp = true)
+        val project = ProjectEntry(ids.next(kinds.PROJECT), ids.next(kinds.REPOSITORY), target.id, "/root/project", "/root/trees", "main", emptyList())
+        val task = ids.next(kinds.TASK)
+        val session = ids.next(kinds.SESSION)
+        val worktree = com.dpsmpx.dpai.git.Worktree(ids.next(kinds.WORKTREE), project.repository, "/root/trees/task", "task/feature", session)
+        val location = WorkspaceLocation.task(project, task, worktree)
+        val p = com.dpsmpx.dpai.contexts.ContextProfile()
+        val declared = setOf("a.kt")
+        val binding = ApiTaskBinding(project, target, location, session, p, declared)
+        val row = WorkspaceTask(task, "task", "RUNNING", session, location, session, false, null)
+        var view = ProjectWorkspaceView(project, target, true, listOf(row))
+        var scope = declared
+        var profile = p
+        var cancelled = false
+        val main = dir.resolve("main").toFile().apply { mkdirs() }
+        val isolated = dir.resolve("isolated").toFile().apply { mkdirs() }
+        main.resolve("a.kt").writeText("main")
+        isolated.resolve("a.kt").writeText("old")
+        isolated.resolve("b.kt").writeText("outside scope")
+        isolated.resolve(".env").writeText("secret")
+        val lock = java.util.concurrent.locks.ReentrantLock()
+        var opened = 0
+        val runtime = ApiTaskFileRuntime(lock, binding, { view }, { Outcome.success(profile) }, { scope }, { selected ->
+            assertEquals(location, selected)
+            assertTrue(lock.isHeldByCurrentThread)
+            opened++
+            Outcome.success(com.dpsmpx.dpai.files.LocalTree(isolated.toPath()))
+        }, WorkspaceChanges(store()), { cancelled })
+        fun input(path: String, text: String = "new", digest: String = com.dpsmpx.dpai.core.hashing.Hashing.sha256("old").hex) =
+            com.dpsmpx.dpai.core.serialization.JsonObject.of("path" to com.dpsmpx.dpai.core.serialization.JsonString(path),
+                "content" to com.dpsmpx.dpai.core.serialization.JsonString(text), "sha256" to com.dpsmpx.dpai.core.serialization.JsonString(digest))
+        assertIs<Outcome.Success<*>>(runtime.run("write_file", input("a.kt")))
+        assertEquals("new", isolated.resolve("a.kt").readText())
+        assertEquals("main", main.resolve("a.kt").readText())
+        assertIs<Outcome.Failure>(runtime.run("write_file", input("a.kt", "stale")))
+        assertIs<Outcome.Failure>(runtime.run("write_file", input("b.kt")))
+        assertIs<Outcome.Failure>(runtime.run("read_file", input(".env")))
+        assertIs<Outcome.Failure>(runtime.run("read_file", input("../main/a.kt")))
+        assertIs<Outcome.Failure>(runtime.run("run_profile", input("a.kt")))
+        assertEquals("outside scope", isolated.resolve("b.kt").readText())
+        val before = opened
+        for (invalid in listOf(view.copy(paused = true), view.copy(pendingEdit = true),
+            view.copy(tasks = listOf(row.copy(owner = ids.next(kinds.SESSION)))),
+            view.copy(tasks = listOf(row.copy(location = view.main))), view.copy(tasks = listOf(row.copy(state = "READY"))))) {
+            view = invalid
+            assertIs<Outcome.Failure>(runtime.run("read_file", input("a.kt")))
+        }
+        view = ProjectWorkspaceView(project, target, true, listOf(row))
+        scope = setOf("b.kt")
+        assertIs<Outcome.Failure>(runtime.run("read_file", input("a.kt")))
+        scope = declared
+        profile = com.dpsmpx.dpai.contexts.ContextProfile(com.dpsmpx.dpai.contexts.ContextMode.MINIMAL, listOf("b.kt"))
+        assertIs<Outcome.Failure>(runtime.run("read_file", input("a.kt")))
+        profile = p
+        cancelled = true
+        assertIs<Outcome.Failure>(runtime.run("read_file", input("a.kt")))
+        assertEquals(before, opened, "устаревший допуск не открывает дерево")
+    }
+
     @Test fun previousV1CopyCanRecoverAndThenUndoUsingTheNewWriter() {
         val raw = java.io.ByteArrayOutputStream()
         java.io.DataOutputStream(raw).use { d ->
