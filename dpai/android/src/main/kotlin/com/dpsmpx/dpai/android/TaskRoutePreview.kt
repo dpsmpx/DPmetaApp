@@ -35,7 +35,8 @@ import kotlinx.coroutines.withContext
 
 /** Предварительные кандидаты API; подтверждение здесь не является разрешением на запуск. */
 @Composable
-internal fun TaskRoutePreview(estimate: ProjectTaskEstimate, minimum: TaskDifficulty, taskClass: TaskClass, enabled: Boolean) {
+internal fun TaskRoutePreview(estimate: ProjectTaskEstimate, minimum: TaskDifficulty, taskClass: TaskClass, enabled: Boolean,
+    savedFacts: TaskFactsDraft, onSaveFacts: (TaskFactsDraft) -> Unit) {
     var expanded by remember(estimate) { mutableStateOf(false) }
     TextButton(onClick = { expanded = !expanded }, enabled = enabled) { Text(stringResource(R.string.task_route_title)) }
     if (!expanded) return
@@ -47,9 +48,9 @@ internal fun TaskRoutePreview(estimate: ProjectTaskEstimate, minimum: TaskDiffic
     var failure by remember { mutableStateOf(gate.failure()) }
     LaunchedEffect(context) { withContext(Dispatchers.IO) { ModelsStore.init(context) } }
     Poll(periodMs = 2_000) { state = gate.snapshot(); failure = gate.failure() }
-    var draft by remember(estimate) { mutableStateOf(TaskFactsDraft()) }
-    var lines by remember(estimate) { mutableStateOf("") }
-    var dependencies by remember(estimate) { mutableStateOf("") }
+    var draft by remember(estimate, savedFacts) { mutableStateOf(savedFacts) }
+    var lines by remember(estimate, savedFacts) { mutableStateOf(savedFacts.changedLines?.toString().orEmpty()) }
+    var dependencies by remember(estimate, savedFacts) { mutableStateOf(savedFacts.dependencies?.toString().orEmpty()) }
     fun count(text: String): Int? = text.trim().toIntOrNull()?.takeIf { it >= 0 }
     val linesValid = lines.isBlank() || count(lines) != null
     val depsValid = dependencies.isBlank() || count(dependencies) != null
@@ -71,7 +72,12 @@ internal fun TaskRoutePreview(estimate: ProjectTaskEstimate, minimum: TaskDiffic
         Text(stringResource(R.string.task_route_invalid), color = MaterialTheme.colorScheme.error)
         return
     }
-    val facts = draft.copy(changedLines = count(lines), dependencies = count(dependencies)).applyTo(estimate.facts)
+    val proposed = draft.copy(changedLines = count(lines), dependencies = count(dependencies))
+    TextButton(enabled = enabled && proposed != savedFacts, onClick = { onSaveFacts(proposed) }) {
+        Text(stringResource(R.string.task_route_save_facts))
+    }
+    if (!savedFacts.empty) Text(stringResource(R.string.task_route_facts_saved), style = MaterialTheme.typography.bodySmall)
+    val facts = proposed.applyTo(estimate.facts)
     val assessment = TaskDifficultyClassifier.assess(facts, minimum, taskClass)
     var confirmed by remember(estimate, facts, minimum, taskClass, state.revision, profiles, failure) { mutableStateOf(false) }
     Text(stringResource(R.string.task_difficulty_result, assessment.difficulty.name), style = MaterialTheme.typography.titleSmall)
