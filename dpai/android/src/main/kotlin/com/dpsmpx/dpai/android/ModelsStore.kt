@@ -262,7 +262,7 @@ object ModelsStore {
     @Synchronized
     fun saveModelCapabilities(expected: ApiProfile, draft: com.dpsmpx.dpai.accounts.ModelCapabilityDraft): String? {
         val current = profileFlow.value.firstOrNull { it.id == expected.id }
-        if (current != expected || current.model.isBlank()) return "профиль изменился или удалён: откройте настройки снова"
+        if (current == null || current != expected || current.model.isBlank()) return "профиль изменился или удалён: откройте настройки снова"
         val previous = current.capabilities ?: com.dpsmpx.dpai.accounts.ModelCapabilities(
             com.dpsmpx.dpai.accounts.ModelCapabilities.binding(current))
         val next = try {
