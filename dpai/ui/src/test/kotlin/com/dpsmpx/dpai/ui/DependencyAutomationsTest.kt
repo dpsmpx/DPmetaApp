@@ -70,6 +70,10 @@ class DependencyAutomationsTest {
         assertEquals(setOf(ManualNeed.ANDROID_SDK), sdk.profile.needs)
         // Прежняя ручная форма продолжает поддерживать встроенные подстановки пользователя.
         assertIs<Outcome.Success<*>>(DependencyProfiles.create(DependencyTools.Manager.PYTHON, DependencyTools.Mode.REPORT, "\${ROOT}/.venv/bin/python", false))
+        val longPath = "/tmp/junit-1234567890123456789/.venv/bin/python"
+        assertEquals(longPath, plan("manager" to "python", "python" to longPath).valueOrNull()!!.profile.steps.single().command.first())
+        val key = "gh" + "p_" + "a".repeat(36)
+        assertIs<Outcome.Failure>(plan("manager" to "python", "python" to "/tmp/$key/bin/python"))
     }
 
     @Test fun readerOnlyOpensTheNamedReportAndKeepsServiceFilesHidden() {

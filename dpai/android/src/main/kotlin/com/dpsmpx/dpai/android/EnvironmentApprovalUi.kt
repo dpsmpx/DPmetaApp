@@ -49,6 +49,10 @@ internal fun EnvironmentApprovalUi(owner: String) {
             Text(request.plan.title, style = MaterialTheme.typography.titleSmall)
             Text(request.targetLabel)
             Text(request.root, fontFamily = FontFamily.Monospace)
+            if (project) {
+                val executable = request.plan.profile.steps.first().command.first()
+                Text(stringResource(R.string.automation_plan_program, executable), fontFamily = FontFamily.Monospace)
+            }
             Text(stringResource(if (project) R.string.automation_project_scope else R.string.env_approve_scope))
             if (dangerous) Text(stringResource(R.string.env_approve_danger), color = MaterialTheme.colorScheme.error)
             if (project) Text(stringResource(R.string.automation_project_files))

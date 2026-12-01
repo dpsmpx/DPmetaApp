@@ -49,7 +49,10 @@ object DependencyAutomations {
         val manager = manager(values["manager"]) ?: return invalid()
         val mode = DependencyTools.Mode.entries.firstOrNull { it.code == (values["mode"] ?: "report") } ?: return invalid()
         val python = values["python"] ?: python(platform)
-        if (ManualVars.names(python).isNotEmpty() || python.contains("\$\${") || Redactor.STANDARD.redact(python) != python) return invalid()
+        // argv[0] допускает длинные имена каталогов venv, но не известные форматы секретов.
+        if (ManualVars.names(python).isNotEmpty() || python.contains("\$\${") ||
+            Redactor.STANDARD.redactExplicitSecrets(python) != python
+        ) return invalid()
         val sdk = when (values["androidSdk"] ?: "no") { "no" -> false; "yes" -> true; else -> return invalid() }
         if (sdk && !inApp) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "SDK удалённого target настраивается на самом target")
         val profile = when (val r = DependencyProfiles.create(manager, mode, python, sdk)) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }

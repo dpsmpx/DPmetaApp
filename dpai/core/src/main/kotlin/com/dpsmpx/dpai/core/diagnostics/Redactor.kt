@@ -34,15 +34,9 @@ import com.dpsmpx.dpai.core.serialization.JsonValue
  */
 class Redactor private constructor(private val strict: Boolean) {
     fun redact(text: String): String {
-        var out = PRIVATE_KEY.replace(text, PRIVATE_KEY_MARK)
-        for (re in KNOWN_TOKENS) out = re.replace(out, MARK)
-        out = SECRET_HEADER.replace(out) { m -> m.groupValues[1] + MARK }
-        out = BEARER.replace(out) { m -> m.groupValues[1] + MARK }
-        out = redactPairs(out)
-        out = URL_KEY.replace(out) { m -> m.groupValues[1] + MARK }
-        out = URL_USERINFO.replace(out) { m -> m.groupValues[1] + MARK + "@" }
+        val out = redactExplicitSecrets(text)
         val long = if (strict) STRICT_LONG_TOKEN else LONG_TOKEN
-        out = long.replace(out) { m ->
+        return long.replace(out) { m ->
             // «имя=id» — одна последовательность алфавита токена (`=` в нём ради base64): id в значении
             // не секрет, иначе `request=req_…` скрывался целиком (журнал приложения, 9 октября 2026).
             val value = NAME_VALUE.matchEntire(m.value)?.groupValues?.get(2)
@@ -52,6 +46,17 @@ class Redactor private constructor(private val strict: Boolean) {
                 else -> m.value
             }
         }
+    }
+
+    /** Маскирует известные форматы ключей и секретные поля без эвристики для произвольных токенов. */
+    fun redactExplicitSecrets(text: String): String {
+        var out = PRIVATE_KEY.replace(text, PRIVATE_KEY_MARK)
+        for (re in KNOWN_TOKENS) out = re.replace(out, MARK)
+        out = SECRET_HEADER.replace(out) { m -> m.groupValues[1] + MARK }
+        out = BEARER.replace(out) { m -> m.groupValues[1] + MARK }
+        out = redactPairs(out)
+        out = URL_KEY.replace(out) { m -> m.groupValues[1] + MARK }
+        out = URL_USERINFO.replace(out) { m -> m.groupValues[1] + MARK + "@" }
         return out
     }
 
