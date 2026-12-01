@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="task_difficulty_minimum">Минимум сложности для маршрутизации</string>
+    <string name="task_difficulty_intro">Минимум сохраняется в задаче. Оценка по видимым путям предварительная; запуск CLI пока не использует новый маршрутизатор.</string>
+    <string name="task_difficulty_estimate">Оценить область проекта</string>
+    <string name="task_difficulty_unknown">Неизвестно</string>
+    <string name="task_difficulty_result">Предварительная сложность: %1$s</string>
+    <string name="task_difficulty_matches">Найдено заявленных файлов: %1$d из %2$d</string>
+    <string name="task_difficulty_modules">Кандидаты модулей: %1$s</string>
+    <string name="task_difficulty_incomplete">Данных недостаточно для окончательного выбора. Объём будущих правок, риски и проверки не считаются известными автоматически.</string>
+</resources>
