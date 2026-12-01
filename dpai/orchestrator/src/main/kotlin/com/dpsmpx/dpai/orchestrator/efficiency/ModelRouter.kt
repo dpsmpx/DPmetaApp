@@ -1,6 +1,8 @@
 package com.dpsmpx.dpai.orchestrator.efficiency
 
 import com.dpsmpx.dpai.tasks.TaskRecord
+import com.dpsmpx.dpai.tasks.TaskDifficulty
+import com.dpsmpx.dpai.tasks.TaskClass
 
 /**
  * Маршрут хода: модель, усилие, запасная модель, право на субагентов и
@@ -33,14 +35,23 @@ class ModelRouter(private val policy: RoutingPolicy) {
         val p = task.policy
         if (p.model != null || p.effort != null) return RouteDecision(p.model, p.effort, null, subagents = true, route = "pinned")
         if (!policy.enabled) return RouteDecision(null, null, null, subagents = true, route = "legacy")
-        val base = policy.routes[p.taskClass] ?: Route()
+        // Только задачи с явно заданными новыми сведениями: старый маршрут не меняется.
+        val floor = if (p.routingFacts.empty) p.minimumDifficulty else p.routingAssessment().difficulty
+        val protected = floor >= TaskDifficulty.MODERATE
+        val routeClass = when {
+            floor == TaskDifficulty.CRITICAL -> TaskClass.CRITICAL_REVIEW
+            floor == TaskDifficulty.COMPLEX && p.taskClass !in setOf(TaskClass.CRITICAL_REVIEW, TaskClass.ARCHITECTURE) -> TaskClass.ARCHITECTURE
+            floor == TaskDifficulty.MODERATE && p.taskClass in policy.downgradable -> TaskClass.NORMAL_ENGINEERING
+            else -> p.taskClass
+        }
+        val base = policy.routes[routeClass] ?: Route()
         val failures = qualityFailures(task)
         val steps = failures / policy.escalateAfter
         var model = base.model?.let { up(it, steps) }
         var effort = if (steps > 0) upEffort(base.effort, steps) else base.effort
-        var route = if (steps > 0) "escalated:$steps" else "class"
+        var route = if (steps > 0) "escalated:$steps" else if (routeClass != p.taskClass) "difficulty:${floor.name}" else "class"
         var downgraded = false
-        if (mode == BudgetMode.FRUGAL && p.taskClass in policy.downgradable && failures == 0) {
+        if (!protected && mode == BudgetMode.FRUGAL && p.taskClass in policy.downgradable && failures == 0) {
             val cheap = policy.ladder.first()
             val low = policy.efforts.first()
             downgraded = model != cheap || effort != low
@@ -48,7 +59,7 @@ class ModelRouter(private val policy: RoutingPolicy) {
             effort = low
             route = "budget"
         }
-        val fallback = model?.let { m -> policy.ladder.indexOf(m).takeIf { it > 0 }?.let { policy.ladder[it - 1] } }
+        val fallback = model?.takeUnless { protected }?.let { m -> policy.ladder.indexOf(m).takeIf { it > 0 }?.let { policy.ladder[it - 1] } }
         return RouteDecision(model, effort, fallback, base.subagents, route, downgraded)
     }
 
