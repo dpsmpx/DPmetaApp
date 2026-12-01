@@ -185,7 +185,7 @@ class ReviewFlowTest {
             if (orchestrator.sessions.sessions[session]?.review != null) {
                 observedReview = true
                 assertEquals(1, gate.active(), "резерв уже занят до вызова раннера")
-                assertTrue(gate.acquire("racing-api", api).isFailure)
+                assertTrue(gate.acquire("racing-api", api) is Outcome.Failure)
             }
         }
         runUntilQuiet()
