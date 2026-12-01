@@ -29,7 +29,7 @@ import kotlin.time.Duration.Companion.milliseconds
 object TaskCodec {
     const val STATE_FORMAT = "dpai.tasks-state"
     /**
-     * v9 — явный нижний предел сложности для маршрутизации (D-198);
+     * v10 — ручные оценки сложности (routingFacts); v9 — явный нижний предел сложности для маршрутизации (D-198);
      * v8 — исполнитель задачи и ревью в политике (`executor`,
      * `reviewExecutor`, D-100; пишутся, только если не Claude и если
      * заданы); v7 — слот, с которого задачу перенесли (`excludedSlot`, D-77; пишется,
@@ -41,7 +41,7 @@ object TaskCodec {
      * если заданы); v2 — заявленная область задачи (`scope`); v1 читается,
      * область неизвестна.
      */
-    const val STATE_VERSION = 9
+    const val STATE_VERSION = 10
 
     fun type(e: TaskEvent): EventType = when (e) {
         is TaskEvent.Created -> EventType.TASK_CREATED
@@ -182,7 +182,11 @@ object TaskCodec {
     // ---- снимок ----
 
     fun encodeState(s: TasksState): JsonObject = JsonObject(
-        linkedMapOf(*FormatHeader.write(STATE_FORMAT, if (s.tasks.values.any { it.policy.minimumDifficulty != TaskDifficulty.TRIVIAL }) STATE_VERSION else 8), "tasks" to JsonArray(s.tasks.values.sortedBy { it.id.value }.map(::encodeRecord))),
+        linkedMapOf(*FormatHeader.write(STATE_FORMAT, when {
+            s.tasks.values.any { !it.policy.routingFacts.empty } -> STATE_VERSION
+            s.tasks.values.any { it.policy.minimumDifficulty != TaskDifficulty.TRIVIAL } -> 9
+            else -> 8
+        }), "tasks" to JsonArray(s.tasks.values.sortedBy { it.id.value }.map(::encodeRecord))),
     )
 
     private fun encodeRecord(t: TaskRecord): JsonObject = obj(
@@ -257,6 +261,7 @@ object TaskCodec {
         "executor" to (p.executor.takeIf { it != Executor.CLAUDE }?.let { JsonString(it.key) } ?: JsonNull),
         "reviewExecutor" to (p.reviewExecutor?.let { JsonString(it.key) } ?: JsonNull),
         "minimumDifficulty" to (p.minimumDifficulty.takeIf { it != TaskDifficulty.TRIVIAL }?.let { JsonString(it.name) } ?: JsonNull),
+        "routingFacts" to (p.routingFacts.takeUnless { it.empty }?.json() ?: JsonNull),
     )
 
     private fun readPolicy(f: JsonFields): TaskPolicy? {
@@ -283,10 +288,11 @@ object TaskCodec {
                 f.diagnostics.error(DiagCode.VALUE_INVALID, "неизвестный минимум сложности", "${f.path}.minimumDifficulty")
             }
         } ?: TaskDifficulty.TRIVIAL
+        val routingFacts = f.optObj("routingFacts")?.let(TaskFactsDraft::read) ?: TaskFactsDraft()
         f.finish()
         if (maxRetries == null || backoff == null || maxCont == null || timeout == null) return null
         return runCatching {
-            TaskPolicy(maxRetries, backoff.milliseconds, maxCont, timeout.milliseconds, budget, taskClass, model, effort, reviews, executor, reviewExecutor, minimumDifficulty)
+            TaskPolicy(maxRetries, backoff.milliseconds, maxCont, timeout.milliseconds, budget, taskClass, model, effort, reviews, executor, reviewExecutor, minimumDifficulty, routingFacts)
         }.getOrNull()
             ?: null.also { f.diagnostics.error(DiagCode.VALUE_INVALID, "политика задачи недопустима", f.path) }
     }
