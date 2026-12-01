@@ -16,7 +16,7 @@ internal object TaskLaunchAdmission {
             is Outcome.Success -> Unit
         }
         // prepareNative заново проверяет политику и занятость под общим замком.
-        return gate.prepareNative(session.value, AiModelRef.native(executor, route.model), target)
+        return gate.prepareNative(session.value, AiModelRef.native(executor, route.model), target, requireLegacyMode = executor != Executor.CLAUDE)
     }
 
     fun check(gate: AiAdmission, executor: Executor, route: RouteDecision): Outcome<Unit> {
