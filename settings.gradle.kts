@@ -29,8 +29,8 @@ dependencyResolutionManagement {
                 includeGroupByRegex("""com\.google\.(android|testing)\..*""")
             }
         }
-        // Большой образ для JVM-снимков: отдельный канал Maven Central,
-        // чтобы HTTP 429 основного узла не блокировал проверку интерфейса.
+        // Большие артефакты JVM-снимков с отдельного зеркала Maven Central:
+        // образ Android и нативная библиотека графики Robolectric.
         // Версии и SHA-256 по-прежнему задаёт реестр проверки Gradle.
         exclusiveContent {
             forRepository {
@@ -39,7 +39,10 @@ dependencyResolutionManagement {
                     url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
                 }
             }
-            filter { includeModule("org.robolectric", "android-all-instrumented") }
+            filter {
+                includeModule("org.robolectric", "android-all-instrumented")
+                includeModule("org.robolectric", "nativeruntime-dist-compat")
+            }
         }
         mavenCentral()
     }

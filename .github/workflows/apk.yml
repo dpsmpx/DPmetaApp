@@ -70,14 +70,16 @@ jobs:
           path: dpai/tests/integration/build/perf/results.txt
           if-no-files-found: error
           retention-days: 14
-      - name: Restore Robolectric image downloads
+      - name: Restore Robolectric image and runtime
         id: robolectric-cache
         continue-on-error: true
         timeout-minutes: 3
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5, Node 24
         with:
-          path: ~/.gradle/caches/modules-2/files-2.1/org.robolectric/android-all-instrumented
-          key: robolectric-image-${{ runner.os }}-${{ hashFiles('dpai/gradle/libs.versions.toml', 'gradle/verification-metadata.xml') }}
+          path: |
+            ~/.gradle/caches/modules-2/files-2.1/org.robolectric/android-all-instrumented
+            ~/.gradle/caches/modules-2/files-2.1/org.robolectric/nativeruntime-dist-compat
+          key: robolectric-test-assets-${{ runner.os }}-${{ hashFiles('dpai/gradle/libs.versions.toml', 'gradle/verification-metadata.xml') }}
       - name: Verify interface themes and render screens
         id: interface
         timeout-minutes: 8
@@ -88,7 +90,6 @@ jobs:
           interface_out="$GITHUB_WORKSPACE/build/interface-screenshots"
           mkdir -p "$interface_out/reports"
           python3 tools/prepare-screenshots.py --log-dir "$interface_out/preparation"
-          echo 'image_ready=true' >> "$GITHUB_OUTPUT"
           appearance_status=0
           ./gradlew --console=plain :shell:testDebugUnitTest \
             -Pdpmeta.screenshots "-Pdpmeta.screenshots.dir=$interface_out" \
@@ -109,14 +110,16 @@ jobs:
           test -s "$interface_out/reports/TEST-com.dpsmpx.dpmeta.shell.ScreenshotsTest.xml"
           test "$(find "$interface_out" -type f -name '*.png' | wc -l)" -eq 19
           echo 'Interface verification: both test classes passed, 19 rendered PNG files.'
-      - name: Save verified Robolectric image downloads
-        if: always() && steps.interface.outputs.image_ready == 'true' && steps.robolectric-cache.outputs.cache-hit != 'true'
+      - name: Save verified Robolectric image and runtime
+        if: always() && steps.interface.outcome == 'success' && steps.robolectric-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         timeout-minutes: 3
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5, Node 24
         with:
-          path: ~/.gradle/caches/modules-2/files-2.1/org.robolectric/android-all-instrumented
-          key: robolectric-image-${{ runner.os }}-${{ hashFiles('dpai/gradle/libs.versions.toml', 'gradle/verification-metadata.xml') }}
+          path: |
+            ~/.gradle/caches/modules-2/files-2.1/org.robolectric/android-all-instrumented
+            ~/.gradle/caches/modules-2/files-2.1/org.robolectric/nativeruntime-dist-compat
+          key: robolectric-test-assets-${{ runner.os }}-${{ hashFiles('dpai/gradle/libs.versions.toml', 'gradle/verification-metadata.xml') }}
       - name: Upload interface screenshots
         if: always()
         uses: actions/upload-artifact@v4
