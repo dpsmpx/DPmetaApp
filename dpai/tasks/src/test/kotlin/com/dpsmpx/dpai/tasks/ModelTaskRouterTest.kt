@@ -94,6 +94,41 @@ class ModelTaskRouterTest {
         assertTrue(result.candidates.isEmpty())
     }
 
+    @Test fun apiQueueUsesReadyOrderingAndDoesNotConfirmUnknownFacts() {
+        val clock = com.dpsmpx.dpai.core.clock.ManualClock()
+        val ids = com.dpsmpx.dpai.core.ids.IdGenerator(clock, com.dpsmpx.dpai.core.clock.RandomSource.seeded(111))
+        fun row(priority: Priority, held: Boolean = false) = TaskRecord(
+            ids.next(IdKinds.TASK), "task", "objective", priority, emptySet(), emptySet(),
+            TaskPolicy(), clock.now(), state = com.dpsmpx.dpai.core.state.TaskState.READY, held = held)
+        val low = row(Priority.NORMAL)
+        val high = row(Priority.HIGH)
+        val held = row(Priority.HIGH, true)
+        val state = TasksState(listOf(low, high, held).associateBy { it.id })
+        val result = ApiQueueRouting.plan(Tasks(), state, clock.now(), listOf(a, b), policy(a, b))
+        assertEquals(listOf(high.id, low.id), result.map { it.task })
+        assertTrue(result.all { it.selection.blocked == ModelRouteRejection.CONFIRMATION_REQUIRED })
+        assertEquals(com.dpsmpx.dpai.core.state.TaskState.READY, state.tasks.getValue(high.id).state)
+    }
+
+    @Test fun apiQueueKeepsManualModelAndReassessesFreshRisk() {
+        val clock = com.dpsmpx.dpai.core.clock.ManualClock()
+        val id = com.dpsmpx.dpai.core.ids.IdGenerator(clock, com.dpsmpx.dpai.core.clock.RandomSource.seeded(112)).next(IdKinds.TASK)
+        val record = TaskRecord(id, "task", "objective", Priority.NORMAL, emptySet(), emptySet(),
+            TaskPolicy(model = a.model), clock.now(), state = com.dpsmpx.dpai.core.state.TaskState.READY)
+        val state = TasksState(mapOf(id to record))
+        val fresh = TaskFacts(files = Measure.observed(1), modules = Measure.observed(1), changedLines = Measure.observed(10),
+            dependencies = Measure.observed(0), architectural = Measure.observed(false), securitySensitive = Measure.observed(false),
+            irreversible = Measure.observed(false), novelSolution = Measure.observed(false), checksAvailable = Measure.observed(true),
+            specificationComplete = Measure.observed(true), regressionRisk = Measure.observed(false))
+        val route = ApiQueueRouting.plan(Tasks(), state, clock.now(), listOf(a,b), policy(a,b), fresh = { fresh }).single()
+        assertEquals(listOf(AiModelRef.api(a)), route.selection.candidates.map { it.ref })
+        val critical = ApiQueueRouting.plan(Tasks(), state, clock.now(), listOf(a,b), policy(a,b),
+            fresh = { fresh.copy(securitySensitive = Measure.observed(true)) }).single()
+        assertEquals(TaskDifficulty.CRITICAL, critical.assessment.difficulty)
+        assertEquals(ModelRouteRejection.CONFIRMATION_REQUIRED, critical.selection.blocked)
+        assertTrue(ApiQueueRouting.plan(Tasks(), state, clock.now(), listOf(a,b), policy(a,b), eligible = { false }).isEmpty())
+    }
+
     @Test fun unknownCostIsNotFreeAndUnknownQuotaIsNotZero() {
         val unknown = a.copy(capabilities = a.capabilities!!.copy(
             relativeCost = Measure.unknown("нет цены"), remainingCalls = Measure.unknown("нет остатка")))
