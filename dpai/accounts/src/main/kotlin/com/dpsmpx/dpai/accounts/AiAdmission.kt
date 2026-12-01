@@ -122,9 +122,12 @@ class AiAdmission(private var installed: Boolean = true) {
     private var writer: (AiRoutingState) -> Outcome<Unit> = { Outcome.success(Unit) }
     private var problem: String? = null
     private val api = LinkedHashMap<String, AiModelRef>()
+    // До вызова раннера: только локальная подготовка, ни одного внешнего запуска.
+    private data class Preparation(val model: AiModelRef, val target: ExecutionTargetId)
+    private val preparations = LinkedHashMap<String, Preparation>()
 
     @Synchronized fun install(snapshot: Outcome<AiRoutingState>, persist: (AiRoutingState) -> Outcome<Unit>) {
-        check(!installed || api.isEmpty() && state.pending.isEmpty()) { "нельзя переустановить допуск с активными вызовами" }
+        check(!installed || api.isEmpty() && state.pending.isEmpty() && preparations.isEmpty()) { "нельзя переустановить допуск с активными вызовами" }
         installed = true
         writer = persist
         when (snapshot) {
@@ -134,7 +137,7 @@ class AiAdmission(private var installed: Boolean = true) {
     }
     @Synchronized fun snapshot(): AiRoutingState = state
     @Synchronized fun failure(): String? = problem
-    @Synchronized fun active(): Int = api.size + state.pending.size
+    @Synchronized fun active(): Int = api.size + state.pending.size + preparations.size
     @Synchronized fun configured(): Boolean = installed && state.policy != null
 
     @Synchronized fun configure(expected: String, policy: AiModePolicy?, nativeQuiescent: Boolean): Outcome<Unit> {
@@ -156,7 +159,7 @@ class AiAdmission(private var installed: Boolean = true) {
     @Synchronized fun acquire(owner: String, model: AiModelRef, target: ExecutionTargetId? = null, turn: Int? = null, location: String? = null): Outcome<Permit> {
         if (!installed) return Outcome.success(Permit(this, owner, false))
         when (val checked = check(model)) { is Outcome.Failure -> return checked; is Outcome.Success -> Unit }
-        if (owner in api || state.pending.any { it.owner == owner }) return busy()
+        if (owner in api || owner in preparations || state.pending.any { it.owner == owner }) return busy()
         if (!model.api && state.pending.size >= 256) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "достигнут предел незавершённых ИИ-вызовов")
         if (model.api) api[owner] = model else {
             when (val saved = commit(state.copy(pending = state.pending + AiReservation(owner, model, target, turn = turn, location = location)))) {
@@ -167,9 +170,47 @@ class AiAdmission(private var installed: Boolean = true) {
         return Outcome.success(Permit(this, owner, true))
     }
 
+    /**
+     * Атомарный допуск до создания сессии. Резерв в памяти не означает запуск:
+     * после смерти процесса внешнего вызова ещё не было либо есть durable intent.
+     */
+    @Synchronized fun prepareNative(owner: String, model: AiModelRef, target: ExecutionTargetId): Outcome<Unit> {
+        require(model.native && owner.length in 1..200 && owner.none(Char::isISOControl))
+        if (!installed) return Outcome.success(Unit)
+        when (val checked = check(model)) { is Outcome.Failure -> return checked; is Outcome.Success -> Unit }
+        if (owner in api || owner in preparations || state.pending.any { it.owner == owner }) return busy()
+        if (preparations.size >= 256) return busy()
+        preparations[owner] = Preparation(model, target)
+        return Outcome.success(Unit)
+    }
+
+    /** Только первый ход с тем же точным владельцем, моделью и target.
+     * Переход к durable intent под тем же замком: окно для второго API-вызова отсутствует.
+     */
+    @Synchronized fun acquireNativeTurn(owner: String, model: AiModelRef, target: ExecutionTargetId, turn: Int, location: String): Outcome<Permit> {
+        val preparation = preparations[owner] ?: return acquire(owner, model, target, turn, location)
+        if (preparation != Preparation(model, target) || turn != 1) {
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "параметры запуска отличаются от предварительного резерва")
+        }
+        if (owner in api || state.pending.any { it.owner == owner } || state.pending.size >= 256) return busy()
+        if (state.policy != null && (model !in state.policy!!.allowed || active() != 1)) return busy()
+        val reservation = AiReservation(owner, model, target, turn = turn, location = location)
+        when (val saved = commit(state.copy(pending = state.pending + reservation))) {
+            is Outcome.Failure -> return saved
+            is Outcome.Success -> preparations.remove(owner)
+        }
+        return Outcome.success(Permit(this, owner, true))
+    }
+
+    /** Отмена только локальной подготовки; никогда не освобождает durable intent. */
+    @Synchronized fun abandonPreparation(owner: String) {
+        preparations.remove(owner)
+    }
+
     /** Сверка уже существующего процесса не запускает новую модель и допускается при несовпадении политики. */
     @Synchronized fun recover(owner: String, model: AiModelRef, target: ExecutionTargetId?, location: String? = null): Outcome<Unit> {
         if (!installed) return Outcome.success(Unit)
+        if (owner in preparations) return busy()
         state.pending.firstOrNull { it.owner == owner }?.let {
             return if (it.target == target && it.location == location) Outcome.success(Unit)
             else Outcome.failure(DiagCode.STATE_CONFLICT, "адрес прежнего ИИ-запуска изменён; требуется сверка исходного target")
