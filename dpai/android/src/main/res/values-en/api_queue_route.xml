@@ -1,0 +1,7 @@
+<resources>
+    <string name="api_queue_route_button">Check API route</string>
+    <string name="api_queue_route_loading">Checking…</string>
+    <string name="api_queue_route_notice">Diagnostic snapshot, not launch authorization. Uses saved estimates; fresh evidence may change the result.</string>
+    <string name="api_queue_route_not_ready">Task is not currently eligible in the READY queue or is outside its first 64 tasks.</string>
+    <string name="api_queue_route_confirmation">Routing requires confirmed difficulty evidence. Preview does not authorize launch.</string>
+</resources>
