@@ -38,6 +38,19 @@ class TaskExecutorTest {
     }
 
     @Test
+    fun minimumDifficultySurvivesSnapshotAndOldDefaultIsReadable() {
+        val explicit = state(TaskPolicy(minimumDifficulty = TaskDifficulty.CRITICAL))
+        val encoded = TaskCodec.encodeState(explicit)
+        assertEquals(explicit, TaskCodec.decodeState(encoded).valueOrNull())
+        val old = state(TaskPolicy())
+        val legacy = TaskCodec.encodeState(old)
+        assertFalse("minimumDifficulty" in legacy.toString())
+        assertEquals(old, TaskCodec.decodeState(legacy).valueOrNull())
+        val bad = encoded.toString().replace("\"CRITICAL\"", "\"UNKNOWN_DIFFICULTY\"")
+        assertIs<Outcome.Failure>(TaskCodec.decodeState(JsonParser().parse(bad).valueOrNull() as JsonObject))
+    }
+
+    @Test
     fun unknownExecutorRefused() {
         val json = TaskCodec.encodeState(state(TaskPolicy(executor = Executor.GEMINI))).toString().replace("\"gemini\"", "\"copilot\"")
         val r = TaskCodec.decodeState(JsonParser().parse(json).valueOrNull() as JsonObject)
