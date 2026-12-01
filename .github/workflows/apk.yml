@@ -336,7 +336,8 @@ jobs:
             echo "Refusing to overwrite existing release: $tag"
             exit 1
           fi
-          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+          refs="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag")"
+          if jq -e --arg ref "refs/tags/$tag" 'any(.[]; .ref == $ref)' <<< "$refs" >/dev/null; then
             echo "Refusing to reuse existing tag: $tag"
             exit 1
           fi
@@ -353,6 +354,13 @@ jobs:
           done
           gh release view "$tag" --json isDraft,isPrerelease,targetCommitish \
             | jq -e --arg revision "$GITHUB_SHA" '.isDraft and .isPrerelease and .targetCommitish == $revision'
+          downloaded="$RUNNER_TEMP/verified-release-assets"
+          mkdir "$downloaded"
+          gh release download "$tag" --dir "$downloaded" \
+            --pattern "$(basename "$apk")" --pattern SHA256SUMS.txt --pattern SIGNING_CERT_SHA256.txt
+          cmp build/release/SHA256SUMS.txt "$downloaded/SHA256SUMS.txt"
+          cmp build/release/SIGNING_CERT_SHA256.txt "$downloaded/SIGNING_CERT_SHA256.txt"
+          (cd "$downloaded" && sha256sum --strict --check SHA256SUMS.txt)
       - name: Publish verified draft
         if: >-
           ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[release]')) ||
