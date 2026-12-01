@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="task_difficulty_minimum">Minimum routing difficulty</string>
+    <string name="task_difficulty_intro">Minimum is saved in the task. Visible-path estimates are preliminary; CLI execution does not yet use the new router.</string>
+    <string name="task_difficulty_estimate">Estimate project scope</string>
+    <string name="task_difficulty_unknown">Unknown</string>
+    <string name="task_difficulty_result">Preliminary difficulty: %1$s</string>
+    <string name="task_difficulty_matches">Declared files found: %1$d of %2$d</string>
+    <string name="task_difficulty_modules">Candidate modules: %1$s</string>
+    <string name="task_difficulty_incomplete">Insufficient evidence for final routing. Future edit size, risks and checks are not assumed known.</string>
+</resources>
