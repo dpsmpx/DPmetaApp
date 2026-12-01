@@ -837,7 +837,15 @@ class Orchestrator(
         val policy = aiAdmission.snapshot().policy ?: return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "общий режим ИИ не настроен")
         return Outcome.success(com.dpsmpx.dpai.tasks.ApiQueueRouting.plan(tasksLogic, tasks, clock.now(), profiles, policy, fresh,
             eligible = { t -> openSessions(t.id).isEmpty() && pinned(t.id) == null &&
-                t.lastReason != DiagCode.CHAT_POLL_WAITING && overlapAllows(t.id) }))
+                t.lastReason != DiagCode.CHAT_POLL_WAITING && apiRouteOverlapAllows(t) }))
+    }
+
+    private fun apiRouteOverlapAllows(task: TaskRecord): Boolean {
+        val touched = task.scope ?: return true
+        val others = sessions.sessions.values.filter { !it.terminal && it.state !in WAIT_STATES && it.task != task.id }
+            .mapNotNull { s -> tasks.tasks[s.task]?.scope?.let { s.id to it } }.toMap()
+        val verdict = overlap.evaluate(touched, others).verdict
+        return verdict == OverlapVerdict.ALLOW || verdict == OverlapVerdict.WARN
     }
 
     fun waitingReason(task: TaskId): String? = lastWaiting[task]
