@@ -128,6 +128,27 @@ class EfficiencyLogicTest {
     }
 
     @Test
+    fun explicitDifficultyAndStoredRiskPreventFrugalDowngrade() {
+        val router = ModelRouter(RoutingPolicy())
+        val trivial = TaskPolicy(taskClass = TaskClass.TRIVIAL,
+            minimumDifficulty = com.dpsmpx.dpai.tasks.TaskDifficulty.COMPLEX)
+        val complex = router.route(taskRecord(trivial), BudgetMode.FRUGAL)
+        assertEquals("opus", complex.model)
+        assertEquals("difficulty:COMPLEX", complex.route)
+        assertNull(complex.fallbackModel)
+        assertFalse(complex.downgraded)
+        val critical = router.route(taskRecord(TaskPolicy(taskClass = TaskClass.TRIVIAL,
+            routingFacts = com.dpsmpx.dpai.tasks.TaskFactsDraft(securitySensitive = true))), BudgetMode.FRUGAL)
+        assertEquals("opus", critical.model)
+        assertEquals("difficulty:CRITICAL", critical.route)
+        assertNull(critical.fallbackModel)
+        assertFalse(critical.downgraded)
+        val explicit = router.route(taskRecord(trivial.copy(model = "sonnet")), BudgetMode.FRUGAL)
+        assertEquals("sonnet", explicit.model)
+        assertEquals("pinned", explicit.route)
+    }
+
+    @Test
     fun pinnedModelAndBudgetDowngradeRules() {
         val router = ModelRouter(RoutingPolicy())
         val pinned = router.route(taskRecord(TaskPolicy(taskClass = TaskClass.TRIVIAL, model = "opus"), verificationFailures = 3), BudgetMode.FRUGAL)
