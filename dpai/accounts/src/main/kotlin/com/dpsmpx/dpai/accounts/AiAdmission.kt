@@ -125,9 +125,10 @@ class AiAdmission(private var installed: Boolean = true) {
     // До вызова раннера: только локальная подготовка, ни одного внешнего запуска.
     private data class Preparation(val model: AiModelRef, val target: ExecutionTargetId)
     private val preparations = LinkedHashMap<String, Preparation>()
+    private val apiPreparations = LinkedHashMap<String, ApiPreparation>()
 
     @Synchronized fun install(snapshot: Outcome<AiRoutingState>, persist: (AiRoutingState) -> Outcome<Unit>) {
-        check(!installed || api.isEmpty() && state.pending.isEmpty() && preparations.isEmpty()) { "нельзя переустановить допуск с активными вызовами" }
+        check(!installed || api.isEmpty() && state.pending.isEmpty() && preparations.isEmpty() && apiPreparations.isEmpty()) { "нельзя переустановить допуск с активными вызовами" }
         installed = true
         writer = persist
         when (snapshot) {
@@ -137,7 +138,7 @@ class AiAdmission(private var installed: Boolean = true) {
     }
     @Synchronized fun snapshot(): AiRoutingState = state
     @Synchronized fun failure(): String? = problem
-    @Synchronized fun active(): Int = api.size + state.pending.size + preparations.size
+    @Synchronized fun active(): Int = api.size + state.pending.size + preparations.size + apiPreparations.size
     @Synchronized fun configured(): Boolean = installed && state.policy != null
 
     @Synchronized fun configure(expected: String, policy: AiModePolicy?, nativeQuiescent: Boolean): Outcome<Unit> {
@@ -159,7 +160,7 @@ class AiAdmission(private var installed: Boolean = true) {
     @Synchronized fun acquire(owner: String, model: AiModelRef, target: ExecutionTargetId? = null, turn: Int? = null, location: String? = null): Outcome<Permit> {
         if (!installed) return Outcome.success(Permit(this, owner, false))
         when (val checked = check(model)) { is Outcome.Failure -> return checked; is Outcome.Success -> Unit }
-        if (owner in api || owner in preparations || state.pending.any { it.owner == owner }) return busy()
+        if (owner in api || owner in preparations || owner in apiPreparations || state.pending.any { it.owner == owner }) return busy()
         if (!model.api && state.pending.size >= 256) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "достигнут предел незавершённых ИИ-вызовов")
         if (model.api) api[owner] = model else {
             when (val saved = commit(state.copy(pending = state.pending + AiReservation(owner, model, target, turn = turn, location = location)))) {
@@ -179,7 +180,7 @@ class AiAdmission(private var installed: Boolean = true) {
         if (!installed) return Outcome.success(Unit)
         if (requireLegacyMode && state.policy != null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "CLI не поддерживает ограничения настроенного режима ИИ")
         when (val checked = check(model)) { is Outcome.Failure -> return checked; is Outcome.Success -> Unit }
-        if (owner in api || owner in preparations || state.pending.any { it.owner == owner }) return busy()
+        if (owner in api || owner in preparations || owner in apiPreparations || state.pending.any { it.owner == owner }) return busy()
         if (preparations.size >= 256) return busy()
         preparations[owner] = Preparation(model, target)
         return Outcome.success(Unit)
@@ -208,10 +209,45 @@ class AiAdmission(private var installed: Boolean = true) {
         preparations.remove(owner)
     }
 
+    /**
+     * Одноразовый резерв API-задачи. До передачи провайдеру внешних запросов нет.
+     * Режим должен быть настроен; общий замок исключает конкурирующий вызов.
+     */
+    @Synchronized fun prepareApi(owner: String, model: AiModelRef): Outcome<ApiPreparation> {
+        require(model.api && owner.length in 1..200 && owner.none(Char::isISOControl))
+        if (!configured()) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "общий режим ИИ не настроен")
+        when (val checked = check(model)) { is Outcome.Failure -> return checked; is Outcome.Success -> Unit }
+        if (owner in api || owner in preparations || owner in apiPreparations || state.pending.any { it.owner == owner }) return busy()
+        val preparation = ApiPreparation(this, owner, model)
+        apiPreparations[owner] = preparation
+        return Outcome.success(preparation)
+    }
+
+    /** Только исходный gate и точная модель могут принять этот объект, один раз. */
+    @Synchronized fun acceptApi(preparation: ApiPreparation, model: AiModelRef): Outcome<Permit> {
+        val owner = preparation.owner
+        if (apiPreparations[owner] !== preparation || preparation.model != model || !configured())
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "предварительный резерв API отсутствует или не соответствует модели")
+        problem?.let { return Outcome.failure(DiagCode.STATE_CONFLICT, "режим ИИ не прочитан: $it") }
+        if (active() != 1 || model !in state.policy!!.allowed) return busy()
+        apiPreparations.remove(owner)
+        api[owner] = model
+        return Outcome.success(Permit(this, owner, true))
+    }
+
+    @Synchronized private fun abandonApi(preparation: ApiPreparation) {
+        if (apiPreparations[preparation.owner] === preparation) apiPreparations.remove(preparation.owner)
+    }
+
+    class ApiPreparation internal constructor(private val gate: AiAdmission, val owner: String, val model: AiModelRef) : AutoCloseable {
+        /** Не освобождает уже переданный резерв провайдера. */
+        override fun close() { gate.abandonApi(this) }
+    }
+
     /** Сверка уже существующего процесса не запускает новую модель и допускается при несовпадении политики. */
     @Synchronized fun recover(owner: String, model: AiModelRef, target: ExecutionTargetId?, location: String? = null): Outcome<Unit> {
         if (!installed) return Outcome.success(Unit)
-        if (owner in preparations) return busy()
+        if (owner in preparations || owner in apiPreparations || owner in api) return busy()
         state.pending.firstOrNull { it.owner == owner }?.let {
             return if (it.target == target && it.location == location) Outcome.success(Unit)
             else Outcome.failure(DiagCode.STATE_CONFLICT, "адрес прежнего ИИ-запуска изменён; требуется сверка исходного target")
