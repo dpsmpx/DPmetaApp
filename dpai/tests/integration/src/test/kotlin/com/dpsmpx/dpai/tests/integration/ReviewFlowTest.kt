@@ -86,6 +86,7 @@ class ReviewFlowTest {
     private val work = ArrayDeque<MockScenario>()
     private val reviews = HashMap<String, ArrayDeque<MockScenario>>()
     private var boot: () -> Unit = {}
+    private var beforeStart: (SessionId, ClaudeRequest) -> Unit = { _, _ -> }
 
     private fun sh(vararg argv: String) {
         val r = host.run(ProcessSpec(listOf("git", *argv)), 1.minutes).valueOrNull()!!
@@ -128,7 +129,7 @@ class ReviewFlowTest {
         boot = {
             val journal = (EventJournal.open(NioVfs(dir), "data/journal.log") as Outcome.Success).value
             orchestrator = Orchestrator(
-                clock, ids, RandomSource.seeded(161), journal, ReviewRecording(runner, started),
+                clock, ids, RandomSource.seeded(161), journal, ReviewRecording(runner, started) { session, request -> beforeStart(session, request) },
                 ProjectConfig(profile.project, repo, dir.resolve("trees").toString(), profile),
                 listOf(TargetSlot(target, emptySet(), 2)), GitService(host, GitCommands(ApprovalLedger()), clock), Verifier(ProcessStepRunner(host), clock), accountsAtStart,
                 aiAdmission = admission,
@@ -179,7 +180,16 @@ class ReviewFlowTest {
         assertTrue(orchestrator.sessions.sessions.values.none { it.task == t && it.review != null })
         assertTrue(reviewRequests().isEmpty())
         competing.release()
+        var observedReview = false
+        beforeStart = { session, _ ->
+            if (orchestrator.sessions.sessions[session]?.review != null) {
+                observedReview = true
+                assertEquals(1, gate.active(), "резерв уже занят до вызова раннера")
+                assertTrue(gate.acquire("racing-api", api).isFailure)
+            }
+        }
         runUntilQuiet()
+        assertTrue(observedReview)
         assertEquals(TaskState.DONE, task(t).state)
         assertEquals(1, task(t).reviews.getValue(ReviewRole.CODE).attempt)
         assertEquals(0, gate.active())
@@ -358,8 +368,10 @@ class ReviewFlowTest {
     }
 }
 
-private class ReviewRecording(private val inner: ClaudeRunner, private val requests: MutableList<Pair<SessionId, ClaudeRequest>>) : ClaudeRunner by inner {
+private class ReviewRecording(private val inner: ClaudeRunner, private val requests: MutableList<Pair<SessionId, ClaudeRequest>>,
+    private val beforeStart: (SessionId, ClaudeRequest) -> Unit) : ClaudeRunner by inner {
     override fun start(session: SessionId, request: ClaudeRequest, provider: ProviderSessionId?, resume: Boolean): Outcome<RunnerState> {
+        beforeStart(session, request)
         requests += session to request
         return inner.start(session, request, provider, resume)
     }
