@@ -1,0 +1,7 @@
+<resources>
+    <string name="api_queue_route_button">Проверить API-маршрут</string>
+    <string name="api_queue_route_loading">Проверяю…</string>
+    <string name="api_queue_route_notice">Диагностический снимок, не разрешение на запуск. Использованы сохранённые оценки; свежие данные могут изменить результат.</string>
+    <string name="api_queue_route_not_ready">Задача сейчас вне доступной READY-очереди или за пределами первых 64 задач.</string>
+    <string name="api_queue_route_confirmation">Для подбора нужны подтверждённые факты сложности. Предпросмотр не разрешает запуск.</string>
+</resources>
