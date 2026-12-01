@@ -1,0 +1,110 @@
+package com.dpsmpx.dpai.android
+
+import com.dpsmpx.dpai.accounts.AiAdmission
+import com.dpsmpx.dpai.accounts.AiMode
+import com.dpsmpx.dpai.accounts.AiModePolicy
+import com.dpsmpx.dpai.accounts.AiModelRef
+import com.dpsmpx.dpai.accounts.ApiProfiles
+import com.dpsmpx.dpai.accounts.ProviderKind
+import com.dpsmpx.dpai.contexts.ContextProfile
+import com.dpsmpx.dpai.core.clock.ManualClock
+import com.dpsmpx.dpai.core.clock.RandomSource
+import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.ids.IdGenerator
+import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.serialization.JsonObject
+import com.dpsmpx.dpai.core.serialization.JsonString
+import com.dpsmpx.dpai.execution.target.TargetPlatform
+import com.dpsmpx.dpai.files.LocalTree
+import com.dpsmpx.dpai.git.Worktree
+import com.dpsmpx.dpai.providers.*
+import com.dpsmpx.dpai.storage.vfs.NioVfs
+import com.dpsmpx.dpai.ui.*
+import java.nio.file.Path
+import java.util.concurrent.locks.ReentrantLock
+import org.junit.jupiter.api.io.TempDir
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+class ApiTaskTurnTest {
+    @TempDir lateinit var dir: Path
+    private val ids = IdGenerator(ManualClock(), RandomSource.seeded(455))
+    private val target = TargetEntry(ids.next(IdKinds.TARGET), "Linux", "", 22, "", TargetPlatform.POSIX, "dpai", inApp = true)
+    private val project = ProjectEntry(ids.next(IdKinds.PROJECT), ids.next(IdKinds.REPOSITORY), target.id, "/root/project", "/root/trees", "main", emptyList())
+    private val task = ids.next(IdKinds.TASK)
+    private val session = ids.next(IdKinds.SESSION)
+    private val tree = Worktree(ids.next(IdKinds.WORKTREE), project.repository, "/root/trees/task", "task/feature", session)
+    private val location = WorkspaceLocation.task(project, task, tree)
+    private val binding = ApiTaskBinding(project, target, location, session, ContextProfile(), setOf("a.kt"))
+    private val row = WorkspaceTask(task, "task", "RUNNING", session, location, session, false, null)
+    private var view = ProjectWorkspaceView(project, target, true, listOf(row))
+    private val account = ApiProfiles.form(ids.next(IdKinds.ACCOUNT), "API", ProviderKind.ANTHROPIC, "", "model-a", null, false).valueOrNull()!!
+    private val ref = AiModelRef.api(account)
+    private val gate = AiAdmission().also { it.configure("unconfigured", AiModePolicy(AiMode.SINGLE, listOf(ref)), true) }
+    private val request = ChatRequest("model-a", listOf(ChatMessage(ChatRole.USER, "Исправить файл")))
+    private fun preparation() = gate.prepareApi("task:" + session.value, ref).valueOrNull()!!
+    private fun runtime(): ApiTaskFileRuntime {
+        val root = dir.resolve("tree").toFile().apply { mkdirs(); resolve("a.kt").writeText("old") }
+        val denyCopy = object : DraftCipher {
+            override fun seal(record: String, bytes: ByteArray): Outcome<ByteArray> = error("не должно быть записи")
+            override fun open(record: String, bytes: ByteArray): Outcome<ByteArray> = error("не должно быть чтения копии")
+        }
+        return ApiTaskFileRuntime(ReentrantLock(), binding, { view }, { Outcome.success(binding.profile) },
+            { binding.scope }, { Outcome.success(LocalTree(root.toPath())) }, WorkspaceChanges(WorkspaceChangeStore(NioVfs(dir), denyCopy)))
+    }
+    private fun provider(turn: (ChatRequest, List<ToolSpec>, (ToolCall) -> ToolResult) -> Outcome<ChatReply>) = object : PreparedToolChat {
+        override fun chatWithPreparedTools(preparation: AiAdmission.ApiPreparation, request: ChatRequest, tools: List<ToolSpec>,
+            cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply> {
+            val permit = gate.acceptApi(preparation, ref).valueOrNull()!!
+            return try { turn(request, tools, run) } finally { permit.release() }
+        }
+    }
+    private fun reply(stop: StopKind = StopKind.END) = Outcome.success(ChatReply("готово", stop, "test", ChatUsage.of(1, 1)))
+    private fun call(name: String) = ToolCall("1", name, JsonObject.of("path" to JsonString("a.kt"), "content" to JsonString("new")))
+    private fun denied() = Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "нет одобрения")
+
+    @Test fun toolLoopUsesOnlyBoundFilesAndRequiresMutationApproval() {
+        var mutations = 0
+        val files = runtime()
+        val p = provider { req, tools, run ->
+            assertEquals(1, gate.active())
+            assertEquals(binding.profile.maxTokens, req.inputBudget!!.maxTokens)
+            assertFalse(tools.any { it.name == "run_profile" })
+            assertTrue(req.beforeSend!!.invoke().isSuccess)
+            assertFalse(run(call("read_file")).isError)
+            assertTrue(run(call("run_profile")).isError)
+            assertTrue(run(call("write_file")).isError)
+            reply()
+        }
+        assertIs<Outcome.Success<*>>(ApiTaskTurn.run(binding, files, p, preparation(), request, Cancel(),
+            { Outcome.success(Unit) }, { mutations++; denied() }))
+        assertEquals(1, mutations)
+        assertEquals("old", dir.resolve("tree/a.kt").toFile().readText())
+        assertEquals(0, gate.active())
+        assertEquals("RUNNING", view.tasks.single().state, "ответ модели не подтверждает задачу")
+    }
+
+    @Test fun revocationBlocksNextRoundAndInvalidatesEvenNormalReply() {
+        val files = runtime()
+        val p = provider { req, _, run ->
+            assertTrue(req.beforeSend!!.invoke().isSuccess)
+            view = view.copy(tasks = listOf(row.copy(owner = null)))
+            assertTrue(run(call("read_file")).isError)
+            assertIs<Outcome.Failure>(req.beforeSend!!.invoke())
+            reply()
+        }
+        assertIs<Outcome.Failure>(ApiTaskTurn.run(binding, files, p, preparation(), request, Cancel(), { Outcome.success(Unit) }, { denied() }))
+        assertEquals(0, gate.active())
+    }
+
+    @Test fun rejectedInitialRouteReleasesPreparationWithoutProviderCall() {
+        val files = runtime()
+        val p = provider { _, _, _ -> error("провайдер не должен вызываться") }
+        assertIs<Outcome.Failure>(ApiTaskTurn.run(binding, files, p, preparation(), request, Cancel(), { denied() }, { denied() }))
+        assertEquals(0, gate.active())
+    }
+}
