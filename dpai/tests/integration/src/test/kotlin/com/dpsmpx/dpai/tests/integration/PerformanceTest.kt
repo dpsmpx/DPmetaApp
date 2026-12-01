@@ -78,17 +78,17 @@ class PerformanceTest {
     private val stats = mutableListOf<String>()
 
     /** Измеряет полную долговечную запись: open, write, force и close. */
-    private class JournalTiming(private val disk: Vfs) : Vfs by disk {
+    private class JournalTiming(private val disk: Vfs, private val clock: Clock) : Vfs by disk {
         private var count = 0
         private var sumNs = 0L
         private var maxNs = 0L
 
         override fun appendDurably(path: String, bytes: ByteArray) {
-            val start = System.nanoTime()
+            val start = clock.monotonicNanos()
             try {
                 disk.appendDurably(path, bytes)
             } finally {
-                val elapsed = System.nanoTime() - start
+                val elapsed = clock.monotonicNanos() - start
                 count++
                 sumNs += elapsed
                 maxNs = maxOf(maxNs, elapsed)
@@ -328,7 +328,7 @@ class PerformanceTest {
     private val launchBudgetMs = 20.0
 
     private fun load(name: String, tasks: Int, slots: Int, targets: Int, perTarget: Int) {
-        val disk = JournalTiming(NioVfs(Files.createTempDirectory(dir, "load")))
+        val disk = JournalTiming(NioVfs(Files.createTempDirectory(dir, "load")), real)
         val j = (EventJournal.open(disk, "journal.log") as Outcome.Success).value
         val o = orchestrator(slots, targets, perTarget, j)
         val all = List(tasks) { o.addTask("задача $it", "цель $it", Priority.entries[it % 5]).valueOrNull()!! }
