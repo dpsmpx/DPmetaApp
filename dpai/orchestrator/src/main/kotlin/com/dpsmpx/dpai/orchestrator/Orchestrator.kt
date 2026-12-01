@@ -932,8 +932,6 @@ class Orchestrator(
             waiting(task, moved + (first ?: lease).errors.first().message + offer)
             return
         }
-        if (pin != null && poll == null) setPin(task, null)
-        lastWaiting.remove(task)
         val slot = lease.valueOrNull()!!.slot
         // Кому передана задача (D-56): подписка и каталог слота — в уведомлении и журнале приложения.
         val leased = lease.valueOrNull()!!
@@ -947,6 +945,34 @@ class Orchestrator(
             taskNotify(task, "deferred", NotificationCategory.INFO, "Задача ждёт", "подписка у предела: приоритет «${Words.priority(t.priority.name)}» ждёт сброса окна")
             return
         }
+        // Лестница моделей и класс задачи (D-40) — у Claude; у Codex и Gemini — модель и усилие политики,
+        // если задача и шла к этому исполнителю (после перехода у предела они не переносятся, D-100).
+        val route = if (pollOrigin != null) {
+            val prior = pollOrigin.usage.lastPrompt
+            com.dpsmpx.dpai.orchestrator.efficiency.RouteDecision(
+                model = prior?.model, effort = prior?.effort, fallbackModel = null, subagents = router.route(t, budgetMode).subagents,
+                route = "poll:${slotExec.key}",
+            )
+        } else if (slotExec == Executor.CLAUDE) {
+            router.route(t, budgetMode)
+        } else {
+            val own = t.policy.executor == slotExec
+            com.dpsmpx.dpai.orchestrator.efficiency.RouteDecision(
+                model = t.policy.model.takeIf { own }, effort = t.policy.effort.takeIf { own && slotExec == Executor.CODEX },
+                fallbackModel = null, subagents = true, route = "executor:${slotExec.key}",
+            )
+        }
+        // Точный маршрут проверяется до записи аренды, сессии и подготовки дерева.
+        // Это предварительный допуск: окончательный резерв остаётся у AdmittedRunner.
+        when (val admitted = TaskLaunchAdmission.check(AiAdmission.global, slotExec, route)) {
+            is Outcome.Failure -> {
+                waiting(task, admitted.errors.first().message, if (poll != null) DiagCode.CHAT_POLL_WAITING else DiagCode.OPERATION_NOT_ALLOWED)
+                return
+            }
+            is Outcome.Success -> Unit
+        }
+        if (pin != null && poll == null) setPin(task, null)
+        lastWaiting.remove(task)
         // Продолжение — прерванная сессия той же задачи или сессия, чья работа не прошла проверку (D-40).
         // Последняя сессия задачи: продолжение создаётся в ту же миллисекунду, что и handoff, — при равном
         // времени решает id (монотонен), а не порядок обхода (разница при `--resume` теряла бы версию).
@@ -991,23 +1017,6 @@ class Orchestrator(
         val composed = PromptRenderer.compose(bundle, seen?.sources?.associate { it.key to it.hash }.orEmpty(),
             artifactLinks = bindChatArtifacts(task, session, profile), chatPolls = documents != null)
         sentOf[task] = bundle
-        // Лестница моделей и класс задачи (D-40) — у Claude; у Codex и Gemini — модель и усилие политики,
-        // если задача и шла к этому исполнителю (после перехода у предела они не переносятся, D-100).
-        val route = if (pollOrigin != null) {
-            val prior = pollOrigin.usage.lastPrompt
-            com.dpsmpx.dpai.orchestrator.efficiency.RouteDecision(
-                model = prior?.model, effort = prior?.effort, fallbackModel = null, subagents = router.route(t, budgetMode).subagents,
-                route = "poll:${slotExec.key}",
-            )
-        } else if (slotExec == Executor.CLAUDE) {
-            router.route(t, budgetMode)
-        } else {
-            val own = t.policy.executor == slotExec
-            com.dpsmpx.dpai.orchestrator.efficiency.RouteDecision(
-                model = t.policy.model.takeIf { own }, effort = t.policy.effort.takeIf { own && slotExec == Executor.CODEX },
-                fallbackModel = null, subagents = true, route = "executor:${slotExec.key}",
-            )
-        }
         val budget = t.policy.maxBudgetUsdCents?.let { BigDecimal(it).movePointLeft(2) }
         val unknown = unsupportedFlags[target].orEmpty()
         val local = if (slotExec != Executor.CLAUDE) {
