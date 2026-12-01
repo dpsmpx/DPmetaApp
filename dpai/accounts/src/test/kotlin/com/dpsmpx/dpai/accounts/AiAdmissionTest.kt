@@ -139,6 +139,23 @@ class AiAdmissionTest {
         } finally { pool.shutdownNow() }
     }
 
+    @Test fun preparedApiCannotBeClaimedByAnotherGateOrReleasedByOldHandle() {
+        val g = gate(AiMode.MULTI_SEQUENTIAL, listOf(api, cli))
+        val other = gate(AiMode.MULTI_SEQUENTIAL, listOf(api, cli))
+        val prepared = g.prepareApi("task", api).valueOrNull()!!
+        assertIs<Outcome.Failure>(other.acceptApi(prepared, api))
+        assertIs<Outcome.Failure>(g.acquire("native", cli))
+        assertIs<Outcome.Failure>(g.acceptApi(prepared, api.copy(model = "other")))
+        assertEquals(1, g.active())
+        val permit = g.acceptApi(prepared, api).valueOrNull()!!
+        prepared.close()
+        assertEquals(1, g.active())
+        assertIs<Outcome.Failure>(g.acceptApi(prepared, api))
+        permit.release()
+        assertEquals(0, g.active())
+        assertIs<Outcome.Failure>(AiAdmission().prepareApi("task", api))
+    }
+
     @Test fun legacyCallsRemainVisibleForLaterActivation() {
         val g = AiAdmission()
         val permit = g.acquire("chat", api).valueOrNull()!!
