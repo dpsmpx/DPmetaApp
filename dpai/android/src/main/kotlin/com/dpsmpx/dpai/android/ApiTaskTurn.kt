@@ -1,0 +1,81 @@
+package com.dpsmpx.dpai.android
+
+import com.dpsmpx.dpai.accounts.AiAdmission
+import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.diagnostics.Redactor
+import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.providers.Cancel
+import com.dpsmpx.dpai.providers.ChatReply
+import com.dpsmpx.dpai.providers.ChatRequest
+import com.dpsmpx.dpai.providers.ContextInputBudget
+import com.dpsmpx.dpai.providers.PreparedToolChat
+import com.dpsmpx.dpai.providers.StopKind
+import com.dpsmpx.dpai.providers.ToolCall
+import com.dpsmpx.dpai.providers.ToolResult
+import com.dpsmpx.dpai.providers.ToolSpec
+import com.dpsmpx.dpai.ui.ApiTaskBinding
+import com.dpsmpx.dpai.ui.ApiTaskFileRuntime
+
+/** Один инструментальный ход будущей API-сессии. Не меняет состояние задачи и не подтверждает её выполнение. */
+internal object ApiTaskTurn {
+    private val mutations = setOf("write_file", "replace_text", "delete_file")
+
+    fun run(
+        binding: ApiTaskBinding,
+        files: ApiTaskFileRuntime,
+        provider: PreparedToolChat,
+        preparation: AiAdmission.ApiPreparation,
+        request: ChatRequest,
+        cancel: Cancel,
+        checkRoute: () -> Outcome<Unit>,
+        beforeMutation: (ToolCall) -> Outcome<Unit>,
+        onText: (String) -> Unit = {},
+    ): Outcome<ChatReply> = preparation.use {
+        if (!files.matches(binding) || preparation.owner != "task:" + binding.session.value ||
+            !preparation.model.api || preparation.model.model != request.model ||
+            request.image != null || request.pdf != null) {
+            return@use Outcome.failure(DiagCode.STATE_CONFLICT, "API-ход не соответствует резерву и дереву задачи")
+        }
+        fun authorize(): Outcome<Unit> {
+            if (cancel.cancelled) return Outcome.failure(DiagCode.CANCELLED_BY_USER, "ход API-задачи отменён")
+            when (val route = checkRoute()) { is Outcome.Failure -> return route; is Outcome.Success -> Unit }
+            when (val allowed = files.authorize()) { is Outcome.Failure -> return allowed; is Outcome.Success -> Unit }
+            return request.beforeSend?.invoke() ?: Outcome.success(Unit)
+        }
+        (authorize() as? Outcome.Failure)?.let { return@use it }
+        val bounded = request.copy(
+            inputBudget = ContextInputBudget(
+                minOf(request.inputBudget?.maxChars ?: binding.profile.maxChars, binding.profile.maxChars),
+                minOf(request.inputBudget?.maxTokens ?: binding.profile.maxTokens, binding.profile.maxTokens)),
+            beforeSend = ::authorize,
+        )
+        val specs = ApiTaskFileRuntime.tools().map { ToolSpec(it.first, it.second, it.third) }
+        fun error(failure: Outcome.Failure) = ToolResult(
+            Redactor.STANDARD.redact(failure.errors.joinToString("; ") { it.message }).take(20_000), true)
+        val reply = try {
+            provider.chatWithPreparedTools(preparation, bounded, specs, cancel, onText) { call ->
+                (authorize() as? Outcome.Failure)?.let { return@chatWithPreparedTools error(it) }
+                if (specs.none { it.name == call.name }) return@chatWithPreparedTools ToolResult("инструмент запрещён", true)
+                if (call.name in mutations) {
+                    (beforeMutation(call) as? Outcome.Failure)?.let { return@chatWithPreparedTools error(it) }
+                    (authorize() as? Outcome.Failure)?.let { return@chatWithPreparedTools error(it) }
+                }
+                when (val result = files.run(call.name, call.input)) {
+                    is Outcome.Failure -> error(result)
+                    is Outcome.Success -> ToolResult(result.value)
+                }
+            }
+        } catch (_: RuntimeException) {
+            return@use Outcome.failure(DiagCode.INTERNAL_ERROR, "сбой инструментального API-хода")
+        }
+        when (reply) {
+            is Outcome.Failure -> reply
+            is Outcome.Success -> {
+                (authorize() as? Outcome.Failure)?.let { return@use it }
+                // END — только ответ модели, не доказательство выполнения или проверки.
+                if (reply.value.stop == StopKind.END) reply
+                else Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "API-ход закончился без нормального ответа")
+            }
+        }
+    }
+}
