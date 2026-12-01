@@ -306,8 +306,17 @@ class Accounts(val policy: AccountPolicy = AccountPolicy()) {
         val facts = buildList {
             add(SessionLeased(chosen.id, session, task, now))
             if (switching) add(SubscriptionSwitched(task, previous, chosen.subscriptionId, now))
+            // tick уже нормализовал слоты. Аренда меняет доступность только при исчерпании ёмкости выбранной подписки.
+            val sub = s1.subscriptions.getValue(chosen.subscriptionId)
+            if ((active[sub.id.value] ?: 0) == sub.maxParallelSessions - 1) {
+                for (peer in s1.slotsOf(sub.id)) {
+                    if (peer.state == AccountState.AVAILABLE) {
+                        add(SlotStateChanged(peer.id, AccountState.AVAILABLE, AccountState.BUSY, now))
+                    }
+                }
+            }
         }
-        return Outcome.success(Lease(chosen.id, chosen.subscriptionId, ticked + finish(s1, facts, now)))
+        return Outcome.success(Lease(chosen.id, chosen.subscriptionId, ticked + facts))
     }
 
     /**

@@ -19,16 +19,27 @@ class AccountsTest {
     @Test
     fun sharedCapacityChangesAreOrderedWithoutMutatingTheEarlierState() {
         val f = Fixture()
-        val sub = f.subscription(max = 1)
+        val sub = f.subscription(max = 2)
         val slots = List(3) { f.slot(sub).also { f.login(it) } }
+        val loggedOut = f.slot(sub)
+        val other = f.slot(f.subscription("другая")).also { f.login(it, org = "org-2") }
         f.state = f.state.copy(slots = f.state.slots.entries.reversed().associate { it.toPair() })
         val before = f.state
-        val (_, result) = f.lease(f.task())
-        val events = kotlin.test.assertIs<Outcome.Success<Accounts.Lease>>(result).value.events
-        assertEquals(slots.sortedBy { it.value }, events.filterIsInstance<AccountEvent.SlotStateChanged>().map { it.slot })
-        assertTrue(f.state.slots.values.all { it.state == AccountState.BUSY })
+        for (i in 0..1) {
+            val state = f.state
+            val result = f.accounts.lease(state, f.ids.next(IdKinds.SESSION), f.task(), f.now, requiredSlot = slots.first())
+            val events = assertIs<Outcome.Success<Accounts.Lease>>(result).value.events
+            val lease = events.filterIsInstance<AccountEvent.SessionLeased>().single()
+            val changes = events.filterIsInstance<AccountEvent.SlotStateChanged>()
+            assertEquals(f.accounts.normalize(Accounts.applyAll(state, listOf(lease)), f.now), changes)
+            assertEquals(if (i == 0) emptyList() else slots.sortedBy { it.value }, changes.map { it.slot })
+            f.state = Accounts.applyAll(state, events)
+        }
+        assertTrue(slots.all { f.stateOf(it) == AccountState.BUSY })
+        assertEquals(AccountState.AUTH_REQUIRED, f.stateOf(loggedOut))
+        assertEquals(AccountState.AVAILABLE, f.stateOf(other))
         assertTrue(f.accounts.normalize(f.state, f.now).isEmpty())
-        assertTrue(before.slots.values.all { it.state == AccountState.AVAILABLE && it.sessions.isEmpty() })
+        assertTrue(before.slots.values.all { it.sessions.isEmpty() })
     }
 
     private fun Fixture.stateOf(slot: com.dpsmpx.dpai.core.ids.AccountId) = state.slots.getValue(slot).state
