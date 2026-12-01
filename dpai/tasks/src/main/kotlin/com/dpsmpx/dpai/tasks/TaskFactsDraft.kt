@@ -16,6 +16,41 @@ data class TaskFactsDraft(
 ) {
     init { require(listOfNotNull(changedLines, dependencies).all { it >= 0 }) }
 
+    /** Только оценки автора. Не хранит снимок проекта, разрешение на запуск или подтверждение. */
+    val empty: Boolean get() = this == TaskFactsDraft()
+
+    fun json(): com.dpsmpx.dpai.core.serialization.JsonObject {
+        val fields = linkedMapOf<String, com.dpsmpx.dpai.core.serialization.JsonValue>()
+        fun number(key: String, value: Int?) { value?.let { fields[key] = com.dpsmpx.dpai.core.serialization.JsonNumber.of(it) } }
+        fun flag(key: String, value: Boolean?) { value?.let { fields[key] = com.dpsmpx.dpai.core.serialization.JsonBool(it) } }
+        number("changedLines", changedLines)
+        number("dependencies", dependencies)
+        flag("architectural", architectural)
+        flag("securitySensitive", securitySensitive)
+        flag("irreversible", irreversible)
+        flag("novelSolution", novelSolution)
+        flag("checksAvailable", checksAvailable)
+        flag("specificationComplete", specificationComplete)
+        flag("regressionRisk", regressionRisk)
+        return com.dpsmpx.dpai.core.serialization.JsonObject(fields)
+    }
+
+    companion object {
+        fun read(f: com.dpsmpx.dpai.core.serialization.JsonFields): TaskFactsDraft {
+            fun number(key: String): Int? = f.optLong(key)?.let {
+                if (it in 0..Int.MAX_VALUE.toLong()) it.toInt() else {
+                    f.diagnostics.error(com.dpsmpx.dpai.core.diagnostics.DiagCode.VALUE_INVALID, "оценка вне диапазона Int", "${f.path}.$key")
+                    null
+                }
+            }
+            val result = TaskFactsDraft(number("changedLines"), number("dependencies"),
+                f.optBoolean("architectural"), f.optBoolean("securitySensitive"), f.optBoolean("irreversible"),
+                f.optBoolean("novelSolution"), f.optBoolean("checksAvailable"), f.optBoolean("specificationComplete"), f.optBoolean("regressionRisk"))
+            f.finish()
+            return result
+        }
+    }
+
     fun applyTo(base: TaskFacts): TaskFacts = base.copy(
         changedLines = count(base.changedLines, changedLines),
         dependencies = count(base.dependencies, dependencies),
