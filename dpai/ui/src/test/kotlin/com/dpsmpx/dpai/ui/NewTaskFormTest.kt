@@ -35,6 +35,16 @@ class NewTaskFormTest {
     }
 
     @Test
+    fun explicitMinimumSurvivesCommandTransport() {
+        val minimum = com.dpsmpx.dpai.tasks.TaskDifficulty.COMPLEX
+        val command = NewTaskForm.command("t", "o", "k", minimumDifficulty = minimum).valueOrNull()!!
+        assertEquals(minimum, command.policy.minimumDifficulty)
+        val codec = com.dpsmpx.dpai.orchestrator.control.CommandCodec
+        val decoded = codec.decode(codec.encode(command), "test").valueOrNull()!!.command
+        assertEquals(command, decoded)
+    }
+
+    @Test
     fun emptyFieldsAreDefaultsAndBadOnesAreRefused() {
         val c = NewTaskForm.command("t", "o", "k").valueOrNull()!!
         assertNull(c.policy.model)
