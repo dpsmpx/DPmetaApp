@@ -54,6 +54,36 @@ class AdmittedRunnerTest {
         assertEquals(0, gate.active())
     }
 
+    @Test fun preparedSessionIsPromotedBeforeLaunchAndCleanupCannotReleaseIt() {
+        val session = ids.next(IdKinds.SESSION)
+        val r = runner()
+        assertIs<Outcome.Success<*>>(gate.prepareNative(session.value, model, target))
+        assertIs<Outcome.Failure>(r.start(ids.next(IdKinds.SESSION), request))
+        assertIs<Outcome.Success<*>>(r.start(session, request))
+        assertEquals(1, gate.active())
+        assertEquals(session.value, gate.snapshot().pending.single().owner)
+        assertEquals(1, gate.snapshot().pending.single().turn)
+        gate.abandonPreparation(session.value)
+        assertEquals(1, gate.active())
+        host.exit(session, 0)
+        r.stream(session)
+        assertEquals(0, gate.active())
+    }
+
+    @Test fun failedDurablePromotionDoesNotCallAgentStart() {
+        val g = AiAdmission()
+        g.install(Outcome.success(gate.snapshot())) {
+            Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.STORAGE_IO_FAILED, "disk")
+        }
+        val session = ids.next(IdKinds.SESSION)
+        assertIs<Outcome.Success<*>>(g.prepareNative(session.value, model, target))
+        assertIs<Outcome.Failure>(runner(g).start(session, request))
+        assertEquals(null, host.spec(session))
+        assertEquals(1, g.active())
+        g.abandonPreparation(session.value)
+        assertEquals(0, g.active())
+    }
+
     @Test fun appRestartKeepsRemoteRunReservedUntilConfirmedExit() {
         val r = runner()
         val session = ids.next(IdKinds.SESSION)
