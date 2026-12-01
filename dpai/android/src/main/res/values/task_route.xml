@@ -34,4 +34,6 @@
     <string name="task_route_reason_code">работа с кодом не подтверждена</string>
     <string name="task_route_reason_reasoning">рассуждение не подтверждено</string>
     <string name="task_route_reason_verification">последняя применимая проверка не прошла</string>
+    <string name="task_route_save_facts">Сохранить оценки в задаче</string>
+    <string name="task_route_facts_saved">Оценки будут сохранены при постановке задачи. Подтверждение предпросмотра не сохраняется.</string>
 </resources>
