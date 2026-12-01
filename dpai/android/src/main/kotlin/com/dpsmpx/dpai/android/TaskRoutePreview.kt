@@ -94,7 +94,7 @@ internal fun TaskRoutePreview(estimate: ProjectTaskEstimate, minimum: TaskDiffic
     Text(stringResource(R.string.task_route_candidates, selection.candidates.size), style = MaterialTheme.typography.titleSmall)
     val names = profiles.associateBy { it.id }
     for (candidate in selection.candidates) {
-        val p = names[candidate.ref.profile]
+        val p = candidate.ref.profile?.let(names::get)
         Text("${p?.name.orEmpty()} · ${candidate.ref.model}", style = MaterialTheme.typography.bodyMedium)
         Text(stringResource(R.string.task_route_candidate_detail,
             if (candidate.verifiedAtRequiredDifficulty) stringResource(R.string.task_route_verified) else stringResource(R.string.task_route_unverified),
@@ -102,7 +102,7 @@ internal fun TaskRoutePreview(estimate: ProjectTaskEstimate, minimum: TaskDiffic
             candidate.remainingCalls?.toString() ?: stringResource(R.string.task_difficulty_unknown)), style = MaterialTheme.typography.bodySmall)
     }
     for ((ref, reason) in selection.rejected) {
-        Text("${names[ref.profile]?.name.orEmpty()} · ${ref.model}: ${routeReason(reason)}", style = MaterialTheme.typography.bodySmall)
+        Text("${ref.profile?.let(names::get)?.name.orEmpty()} · ${ref.model}: ${routeReason(reason)}", style = MaterialTheme.typography.bodySmall)
     }
 }
 
