@@ -44,11 +44,8 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
         fun supportsImage(profile: ApiProfile, model: String): Boolean = when (profile.kind) {
             ProviderKind.ANTHROPIC -> anthropicSupportsAttachments(profile, model)
             ProviderKind.GEMINI -> geminiSupportsAttachments(profile, model)
-            ProviderKind.OPENAI_COMPATIBLE -> when (profile.baseUrl) {
-                ApiPresets.OPENAI_BASE_URL -> model.replace(datedSnapshot, "") in openAiImagePatchLimits
-                ApiPresets.XAI_BASE_URL -> model in grokImageModels
-                else -> false
-            }
+            ProviderKind.OPENAI_COMPATIBLE -> if (profile.baseUrl == ApiPresets.XAI_BASE_URL) model in grokImageModels
+                else openAiImagePatchLimit(profile, model) != null
         }
 
         fun supportsPdf(profile: ApiProfile, model: String): Boolean =
@@ -68,7 +65,9 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
             ProviderKind.GEMINI -> if (geminiSupportsAttachments(profile, model)) {
                 if (model.removePrefix("models/") == geminiTiledImageModel) 258L else 560L
             } else null
-            ProviderKind.OPENAI_COMPATIBLE -> null
+            // Локальный резерв на извлечённый текст и изображение страницы с detail=high.
+            // https://developers.openai.com/api/docs/guides/file-inputs#pdf-detail-levels
+            ProviderKind.OPENAI_COMPATIBLE -> openAiImagePatchLimit(profile, model)?.let { 3000L + openAiPatchTokens(it) }
         }
 
         /** Бюджет всех двоичных вложений до получения фактического расхода. */
@@ -93,9 +92,15 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
         private fun openAiImageTokens(model: String, image: ChatImage): Long {
             val limit = openAiImagePatchLimits.getValue(model.replace(datedSnapshot, ""))
             val patches = ((image.width + 31) / 32) * ((image.height + 31) / 32)
-            // Размеры после уменьшения могут дать меньше. Множитель этих моделей — 1.2.
-            return (minOf(patches, limit) * 6L + 4) / 5
+            // Размеры после уменьшения могут дать меньше.
+            return openAiPatchTokens(minOf(patches, limit))
         }
+
+        private fun openAiImagePatchLimit(profile: ApiProfile, model: String): Int? =
+            openAiImagePatchLimits[model.replace(datedSnapshot, "")].takeIf { profile.baseUrl == ApiPresets.OPENAI_BASE_URL }
+
+        /** Множитель визуальных блоков у этих моделей — 1.2. */
+        private fun openAiPatchTokens(patches: Int): Long = (patches * 6L + 4) / 5
 
         private fun geminiTiledTokens(image: ChatImage): Long {
             // https://ai.google.dev/gemini-api/docs/image-understanding#token-calculation

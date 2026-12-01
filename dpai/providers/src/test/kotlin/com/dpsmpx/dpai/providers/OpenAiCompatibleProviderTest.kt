@@ -74,6 +74,30 @@ class OpenAiCompatibleProviderTest {
     }
 
     @Test
+    fun openAiChatCompletionsSendsPdfInAFilePartAlongsideAnImage() {
+        val pdf = sampleChatPdf(pages = 1)
+        val image = sampleChatImage()
+        val t = FakeTransport { FakeReply(200, stream) }
+        val account = profile(ProviderKind.OPENAI_COMPATIBLE, ApiPresets.OPENAI_BASE_URL, "gpt-5.4-2026-03-05")
+        val p = Providers.of(account, Secret(keyText), t)
+        val visual = request.copy(model = account.model, pdf = pdf, image = image,
+            inputBudget = ContextInputBudget(2000, 8000))
+        assertIs<Outcome.Success<ChatReply>>(p.chat(visual, Cancel()) {})
+        assertEquals("${ApiPresets.OPENAI_BASE_URL}/chat/completions", t.last.url.toString())
+        val found = JsonParser().parse(t.bodyOf()).valueOrNull().obj()?.get("messages").arr()
+        assertEquals("Коротко", found.first().obj()?.get("content").str())
+        val parts = found.last().obj()?.get("content").arr()
+        assertEquals(listOf("file", "text", "image_url"), parts.map { it.obj()?.get("type").str() })
+        val file = parts.first().obj()?.get("file").obj()!!
+        assertEquals(setOf("file_data", "filename"), file.fields.keys)
+        assertEquals("data:application/pdf;base64,${pdf.base64}", file["file_data"].str())
+        assertEquals("document.pdf", file["filename"].str())
+        assertFalse(pdf.name in t.bodyOf())
+        assertIs<Outcome.Success<ChatReply>>(p.chat(visual.copy(pdf = null, image = null), Cancel()) {})
+        assertFalse(pdf.base64 in t.bodyOf())
+    }
+
+    @Test
     fun openAiImageBudgetAndEndpointAreCheckedBeforeTheNetwork() {
         val account = profile(ProviderKind.OPENAI_COMPATIBLE, ApiPresets.OPENAI_BASE_URL)
         val image = sampleChatImage(width = 1024, height = 1024)

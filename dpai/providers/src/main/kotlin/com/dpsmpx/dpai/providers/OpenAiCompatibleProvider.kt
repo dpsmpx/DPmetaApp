@@ -141,8 +141,8 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
     private fun messages(request: ChatRequest, format: MessageFormat): List<JsonValue> = buildList {
         systemMessage(request, format)?.let(::add)
         request.messages.forEachIndexed { index, entry ->
-            val image = request.image?.takeIf { index == request.messages.lastIndex }
-            add(message(entry, format, image, image?.base64.orEmpty()))
+            if (index == request.messages.lastIndex) add(message(entry, format, request.image, request.pdf))
+            else add(message(entry, format, null, null))
         }
     }
 
@@ -150,28 +150,39 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
         request.system?.takeIf { format == MessageFormat.CHAT && it.isNotBlank() }
             ?.let { JsonObject.of("role" to jstr("system"), "content" to jstr(it)) }
 
-    private fun message(message: ChatMessage, format: MessageFormat, image: ChatImage?, data: String): JsonObject {
-        val content = if (image == null) jstr(message.text) else JsonArray(buildList {
+    private fun message(message: ChatMessage, format: MessageFormat, image: ChatImage?, pdf: ChatPdf?,
+                        includeBytes: Boolean = true): JsonObject {
+        val content = if (image == null && pdf == null) jstr(message.text) else JsonArray(buildList {
+            pdf?.let { add(pdfBlock(format, dataUrl(ChatPdf.MEDIA_TYPE, if (includeBytes) it.base64 else ""))) }
             if (message.text.isNotBlank()) add(JsonObject.of("type" to jstr(format.textBlock), "text" to jstr(message.text)))
-            val url = jstr("data:${image.mediaType};base64,$data")
-            val detail = jstr("high")
-            add(when (format) {
-                MessageFormat.CHAT -> JsonObject.of("type" to jstr("image_url"),
-                    "image_url" to JsonObject.of("url" to url, "detail" to detail))
-                MessageFormat.RESPONSES -> JsonObject.of("type" to jstr("input_image"), "image_url" to url, "detail" to detail)
-            })
+            image?.let { add(imageBlock(format, dataUrl(it.mediaType, if (includeBytes) it.base64 else ""))) }
         })
         return JsonObject.of("role" to jstr(if (message.role == ChatRole.USER) "user" else "assistant"), "content" to content)
     }
 
+    private fun dataUrl(mediaType: String, data: String) = jstr("data:$mediaType;base64,$data")
+
+    private fun imageBlock(format: MessageFormat, url: JsonValue): JsonObject = when (format) {
+        MessageFormat.CHAT -> JsonObject.of("type" to jstr("image_url"),
+            "image_url" to JsonObject.of("url" to url, "detail" to jstr("high")))
+        MessageFormat.RESPONSES -> JsonObject.of("type" to jstr("input_image"), "image_url" to url, "detail" to jstr("high"))
+    }
+
+    private fun pdfBlock(format: MessageFormat, url: JsonValue): JsonObject {
+        val file = mapOf("filename" to jstr("document.pdf"), "file_data" to url)
+        return when (format) {
+            MessageFormat.CHAT -> JsonObject.of("type" to jstr("file"), "file" to JsonObject(file))
+            MessageFormat.RESPONSES -> JsonObject(file + ("type" to jstr("input_file")) + ("detail" to jstr("high")))
+        }
+    }
+
     private fun checkContext(request: ChatRequest, body: Map<String, JsonValue>, messages: List<JsonValue>, format: MessageFormat,
-                             visualTokens: Long = ApiChatOptions.estimatedImageTokens(profile, request.model, request.image)): Outcome<Unit> {
-        val image = request.image
-        if (image == null || request.inputBudget == null) return request.checkContext(JsonObject(body))
+                             attachmentTokens: Long = ApiChatOptions.estimatedAttachmentTokens(profile, request.model, request.image, request.pdf)): Outcome<Unit> {
+        if (request.inputBudget == null || request.image == null && request.pdf == null) return request.checkContext(JsonObject(body))
         val normalized = messages.toMutableList()
         val offset = if (systemMessage(request, format) == null) 0 else 1
-        normalized[request.messages.lastIndex + offset] = message(request.messages.last(), format, image, "")
-        return request.checkContext(JsonObject(body + (format.field to JsonArray(normalized))), visualTokens)
+        normalized[request.messages.lastIndex + offset] = message(request.messages.last(), format, request.image, request.pdf, includeBytes = false)
+        return request.checkContext(JsonObject(body + (format.field to JsonArray(normalized))), attachmentTokens)
     }
 
     private fun outputTokens(usage: JsonObject): Long? {

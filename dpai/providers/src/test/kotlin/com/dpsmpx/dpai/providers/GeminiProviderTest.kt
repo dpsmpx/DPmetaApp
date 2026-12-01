@@ -123,8 +123,8 @@ class GeminiProviderTest {
         val t = FakeTransport { error("PDF не должен попасть в сеть") }
         val visual = request.copy(model = "gemini-3.8-live", pdf = pdf)
         assertEquals(DiagCode.UNSUPPORTED, provider(t).chat(visual, Cancel()) {}.errors.single().code)
-        val compatible = Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.openai.com/v1"), key, t)
-        assertEquals(DiagCode.UNSUPPORTED, compatible.chat(visual.copy(model = "gpt-5.5"), Cancel()) {}.errors.single().code)
+        val compatible = Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.x.ai/v1"), key, t)
+        assertEquals(DiagCode.UNSUPPORTED, compatible.chat(visual.copy(model = "grok-4.7"), Cancel()) {}.errors.single().code)
         assertTrue(t.calls.isEmpty())
     }
 

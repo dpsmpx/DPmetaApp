@@ -98,6 +98,35 @@ class ProjectToolsProviderTest {
         assertTrue(t.bodyOf().contains("\"store\":false"))
     }
 
+    @Test fun openAiResponsesKeepsPdfInToolRoundsAndReservesThePageBudget() {
+        val pdf = sampleChatPdf(pages = 2)
+        val account = profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.openai.com/v1", model = "gpt-5.5")
+        val reserve = ApiChatOptions.estimatedAttachmentTokens(account, account.model, null, pdf)
+        assertEquals(12000L, reserve)
+        assertEquals(20746L, ApiChatOptions.estimatedAttachmentTokens(account, "gpt-5.2", null, pdf))
+        val first = """{"status":"completed","output":[{"type":"function_call","call_id":"c1","name":"read_file","arguments":"{}"}]}"""
+        val last = """{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Готово"}]}]}"""
+        var round = 0
+        val t = FakeTransport { FakeReply(200, if (round++ == 0) first else last) }
+        val provider = Providers.of(account, Secret(sampleKey("api")), t) as ToolChat
+        val visual = request.copy(model = account.model, pdf = pdf, inputBudget = ContextInputBudget(2000, reserve + 2500))
+        val reply = provider.chatWithTools(visual, tools, Cancel(), {}) { ToolResult("прочитан файл") }
+        assertEquals("Готово", reply.valueOrNull()?.text)
+        assertEquals(2, t.calls.size)
+        val bodies = t.calls.map { JsonParser().parse(t.bodyOf(it)).valueOrNull().obj()!! }
+        val user = bodies.first()["input"].arr().single()
+        assertEquals(user, bodies.last()["input"].arr().first())
+        val file = user.obj()?.get("content").arr().first().obj()!!
+        assertEquals("input_file", file["type"].str())
+        assertEquals("high", file["detail"].str())
+        assertEquals("data:application/pdf;base64,${pdf.base64}", file["file_data"].str())
+        assertTrue("\"store\":false" in t.bodyOf())
+        val restricted = visual.copy(inputBudget = ContextInputBudget(2000, reserve))
+        val failed = provider.chatWithTools(restricted, tools, Cancel(), {}) { error("Нет доступного контекста") }
+        assertEquals(com.dpsmpx.dpai.core.diagnostics.DiagCode.CONTEXT_BUDGET_EXCEEDED, failed.errors.single().code)
+        assertEquals(2, t.calls.size)
+    }
+
     @Test fun grokKeepsTheImageAndAppliesObservedImageTokensBetweenToolRounds() {
         val image = sampleChatImage(bytes = 5000)
         val visual = request.copy(model = "grok-4.7", system = "Правила проекта", image = image,
