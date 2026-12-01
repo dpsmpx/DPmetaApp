@@ -616,6 +616,17 @@ class DemoModel(
     /** Слот, выбранный человеком для следующего хода задачи (D-66) — без замка. */
     fun pinned(task: TaskId): com.dpsmpx.dpai.core.ids.ExecutionTargetId? = runCatching { built?.orchestrator?.pinned(task) }.getOrNull()
 
+    /** Диагностика API-очереди только для текущего живого проекта, без ожидания занятого такта. */
+    internal fun apiQueueRoute(task: TaskId): Outcome<com.dpsmpx.dpai.tasks.ApiQueueRoute?> {
+        if (!lock.tryLock()) return Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.STATE_CONFLICT, "контур занят")
+        return try {
+            val o = (built as? LiveSystem)?.orchestrator
+                ?: return Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.STATE_CONFLICT, "контур проекта недоступен")
+            if (task !in o.tasks.tasks) return Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.ENTITY_NOT_FOUND, "задача не в текущем проекте")
+            o.apiQueueRoutes(ModelsStore.profiles.value).map { routes -> routes.firstOrNull { it.task == task } }
+        } finally { lock.unlock() }
+    }
+
     /** Лист задачи (D-42): состояние и доступные действия — из неизменяемого состояния контура, без замка. */
     fun taskDetail(task: TaskId): com.dpsmpx.dpai.ui.TaskDetail? = runCatching {
         val o = built?.orchestrator ?: return null
