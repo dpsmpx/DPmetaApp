@@ -179,6 +179,7 @@ fun TaskSheet(
                 }
                 if (d.reviews.isNotEmpty()) ReviewsSection(d.reviews)
                 d.waiting?.let { Text("Ждёт: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                if (d.state == com.dpsmpx.dpai.core.state.TaskState.READY.name && !d.held) ApiQueueRouteSection(model, task)
                 // Ждущий запрос задачи — с его вариантами здесь же (AI:A-7), а не только «Повторить».
                 model.published?.requests.orEmpty().filter { it.task == task }.forEach { RequestItem(model, it) }
                 // Одно-два действия по состоянию — заливными (AI:A-9); остальные — в ⋮ сверху.
