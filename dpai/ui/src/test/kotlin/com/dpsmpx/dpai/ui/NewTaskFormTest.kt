@@ -45,6 +45,18 @@ class NewTaskFormTest {
     }
 
     @Test
+    fun routingFactsSurviveCommandAndUnknownFieldsAreRefused() {
+        val facts = com.dpsmpx.dpai.tasks.TaskFactsDraft(changedLines = 40, securitySensitive = false)
+        val command = NewTaskForm.command("t", "o", "k", routingFacts = facts).valueOrNull()!!
+        val codec = com.dpsmpx.dpai.orchestrator.control.CommandCodec
+        val encoded = codec.encode(command)
+        assertEquals(command, codec.decode(encoded, "test").valueOrNull()!!.command)
+        val obj = com.dpsmpx.dpai.core.serialization.JsonObject(encoded.fields + ("routingFacts" to
+            com.dpsmpx.dpai.core.serialization.JsonObject.of("confirmed" to com.dpsmpx.dpai.core.serialization.JsonBool(true))))
+        kotlin.test.assertIs<Outcome.Failure>(codec.decode(obj, "test"))
+    }
+
+    @Test
     fun emptyFieldsAreDefaultsAndBadOnesAreRefused() {
         val c = NewTaskForm.command("t", "o", "k").valueOrNull()!!
         assertNull(c.policy.model)
