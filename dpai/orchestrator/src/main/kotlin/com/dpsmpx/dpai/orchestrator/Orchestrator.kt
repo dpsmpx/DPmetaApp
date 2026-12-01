@@ -826,6 +826,20 @@ class Orchestrator(
     }
 
     /** Почему задача ждёт, если известно (лист задачи). */
+    /** Диагностический снимок существующей очереди, вызывается под замком контура.
+     * API-исполнитель ещё не подключён: план не создаёт сессий и не меняет READY.
+     */
+    fun apiQueueRoutes(profiles: List<com.dpsmpx.dpai.accounts.ApiProfile>,
+        fresh: (TaskRecord) -> com.dpsmpx.dpai.tasks.TaskFacts = { com.dpsmpx.dpai.tasks.TaskFacts() },
+    ): Outcome<List<com.dpsmpx.dpai.tasks.ApiQueueRoute>> {
+        if (journal.isBroken || externalPause()) return Outcome.failure(DiagCode.STATE_CONFLICT, "контур приостановлен или журнал недоступен")
+        aiAdmission.failure()?.let { return Outcome.failure(DiagCode.STATE_CONFLICT, "режим ИИ не прочитан: $it") }
+        val policy = aiAdmission.snapshot().policy ?: return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "общий режим ИИ не настроен")
+        return Outcome.success(com.dpsmpx.dpai.tasks.ApiQueueRouting.plan(tasksLogic, tasks, clock.now(), profiles, policy, fresh,
+            eligible = { t -> openSessions(t.id).isEmpty() && pinned(t.id) == null &&
+                t.lastReason != DiagCode.CHAT_POLL_WAITING && overlapAllows(t.id) }))
+    }
+
     fun waitingReason(task: TaskId): String? = lastWaiting[task]
 
     /**
