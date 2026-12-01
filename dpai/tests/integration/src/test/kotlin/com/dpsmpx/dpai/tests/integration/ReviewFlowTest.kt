@@ -2,6 +2,11 @@ package com.dpsmpx.dpai.tests.integration
 
 import com.dpsmpx.dpai.accounts.Accounts
 import com.dpsmpx.dpai.accounts.AccountsState
+import com.dpsmpx.dpai.accounts.AiAdmission
+import com.dpsmpx.dpai.accounts.AiMode
+import com.dpsmpx.dpai.accounts.AiModePolicy
+import com.dpsmpx.dpai.accounts.AiModelRef
+import com.dpsmpx.dpai.accounts.AiBackend
 import com.dpsmpx.dpai.accounts.AuthStatus
 import com.dpsmpx.dpai.core.clock.ManualClock
 import com.dpsmpx.dpai.core.clock.RandomSource
@@ -88,7 +93,7 @@ class ReviewFlowTest {
     }
 
     /** [codex] — ещё слот Codex с входом аккаунтом (D-100); переход разрешён, как у подписок приложения (D-56). */
-    private fun setUp(codex: Boolean = false) {
+    private fun setUp(codex: Boolean = false, admission: AiAdmission = AiAdmission()) {
         val root = dir.resolve("repo").toFile().apply { mkdirs() }.path
         sh("init", "-q", "-b", "main", root)
         sh("-C", root, "config", "user.email", "dpai-test@example.org")
@@ -126,14 +131,15 @@ class ReviewFlowTest {
                 clock, ids, RandomSource.seeded(161), journal, ReviewRecording(runner, started),
                 ProjectConfig(profile.project, repo, dir.resolve("trees").toString(), profile),
                 listOf(TargetSlot(target, emptySet(), 2)), GitService(host, GitCommands(ApprovalLedger()), clock), Verifier(ProcessStepRunner(host), clock), accountsAtStart,
+                aiAdmission = admission,
             )
         }
         boot()
     }
 
     /** Задача с ревью; «Claude» её первой попытки правит файл в своём дереве. */
-    private fun reviewedTask(vararg roles: ReviewRole, reviewer: Executor? = null): TaskId {
-        val t = orchestrator.addTask("фича", "цель: фича", policy = TaskPolicy(retryBackoff = 0.minutes, reviews = roles.toSet(), reviewExecutor = reviewer)).valueOrNull()!!
+    private fun reviewedTask(vararg roles: ReviewRole, reviewer: Executor? = null, model: String? = null): TaskId {
+        val t = orchestrator.addTask("фича", "цель: фича", policy = TaskPolicy(retryBackoff = 0.minutes, reviews = roles.toSet(), reviewExecutor = reviewer, model = model)).valueOrNull()!!
         orchestrator.tick()
         val tree = orchestrator.worktrees.worktrees.values.single { it.owner != null }
         File(tree.path, "feature.txt").writeText("новая возможность\n")
@@ -156,6 +162,28 @@ class ReviewFlowTest {
     private fun Orchestrator.run(c: Command) = submit(c).also { runCommands() }.get()
 
     private fun reviewRequests() = started.filter { (s, _) -> orchestrator.sessions.sessions[s]?.review != null }
+
+    @Test
+    fun occupiedAdmissionDoesNotConsumeReviewAttempt() {
+        val gate = AiAdmission()
+        val native = AiModelRef.native(Executor.CLAUDE, "opus")
+        val api = AiModelRef(AiBackend.OPENAI_API, "api-model", ids.next(IdKinds.ACCOUNT), "https://api.example.org/v1")
+        assertTrue(gate.configure("unconfigured", AiModePolicy(AiMode.MULTI_SEQUENTIAL, listOf(native, api)), true).isSuccess)
+        setUp(admission = gate)
+        work += MockScenario.SLOW_OUTPUT
+        val t = reviewedTask(ReviewRole.CODE, model = "opus")
+        val competing = gate.acquire("api-chat", api).valueOrNull()!!
+        runUntilQuiet()
+        assertEquals(TaskState.VERIFIED, task(t).state)
+        assertTrue(task(t).reviews.isEmpty())
+        assertTrue(orchestrator.sessions.sessions.values.none { it.task == t && it.review != null })
+        assertTrue(reviewRequests().isEmpty())
+        competing.release()
+        runUntilQuiet()
+        assertEquals(TaskState.DONE, task(t).state)
+        assertEquals(1, task(t).reviews.getValue(ReviewRole.CODE).attempt)
+        assertEquals(0, gate.active())
+    }
 
     @Test
     fun rolesRunOneByOneReadOnlyAndTaskIsDoneAfterThem() {
