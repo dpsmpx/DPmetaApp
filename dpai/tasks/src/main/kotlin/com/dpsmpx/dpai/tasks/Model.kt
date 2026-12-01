@@ -49,6 +49,8 @@ data class TaskPolicy(
     val reviews: Set<ReviewRole> = emptySet(),
     val executor: Executor = Executor.CLAUDE,
     val reviewExecutor: Executor? = null,
+    /** Явный нижний предел для Model Task Router; старые записи читаются как TRIVIAL. */
+    val minimumDifficulty: TaskDifficulty = TaskDifficulty.TRIVIAL,
 ) {
     /** Исполнитель ревью этой задачи (D-100). */
     val reviewer: Executor get() = reviewExecutor ?: executor
