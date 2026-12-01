@@ -226,6 +226,7 @@ class Orchestrator(
     /** Сессии соседних контуров на общих target (D-179): места делятся между проектами. */
     private val neighbours: NeighbourLoad = NeighbourLoad.NONE,
     private val automationGate: com.dpsmpx.dpai.automation.AutomationGate = com.dpsmpx.dpai.automation.AutomationGate.NONE,
+    private val aiAdmission: AiAdmission = AiAdmission.global,
 ) {
     private val recorder = EventRecorder(ids, clock)
 
@@ -847,7 +848,7 @@ class Orchestrator(
     }
 
     private fun modelAdmissionWaiting(task: TaskId): Boolean {
-        val gate = com.dpsmpx.dpai.accounts.AiAdmission.global
+        val gate = aiAdmission
         val reason = gate.failure()?.let { "настройка ИИ не прочитана: $it" } ?: gate.snapshot().policy?.let { p ->
             when {
                 gate.active() != 0 -> "ждёт завершения или сверки общего ИИ-вызова"
@@ -870,7 +871,7 @@ class Orchestrator(
                 waiting(task, "исходный слот опроса недоступен", DiagCode.CHAT_POLL_WAITING)
                 return
             }
-            val admitted = AiAdmission.global.check(AiModelRef.native(saved.executor, pollOrigin.usage.lastPrompt?.model))
+            val admitted = aiAdmission.check(AiModelRef.native(saved.executor, pollOrigin.usage.lastPrompt?.model))
             if (admitted is Outcome.Failure) {
                 waiting(task, admitted.errors.first().message, DiagCode.CHAT_POLL_WAITING)
                 return
@@ -964,7 +965,7 @@ class Orchestrator(
         }
         // Резерв до записи аренды, сессии и подготовки дерева. В раннере он
         // атомарно становится долговечным намерением до внешнего запуска.
-        val gate = AiAdmission.global
+        val gate = aiAdmission
         when (val admitted = TaskLaunchAdmission.prepare(gate, session, target, slotExec, route)) {
             is Outcome.Failure -> {
                 waiting(task, admitted.errors.first().message, if (poll != null) DiagCode.CHAT_POLL_WAITING else DiagCode.OPERATION_NOT_ALLOWED)
@@ -1492,7 +1493,7 @@ class Orchestrator(
                 model = t.policy.model.takeIf { t.policy.executor == reviewer }, effort = null, fallbackModel = null, subagents = true, route = "executor:${reviewer.key}",
             )
         }
-        val gate = AiAdmission.global
+        val gate = aiAdmission
         when (val admitted = TaskLaunchAdmission.prepare(gate, session, target, reviewer, route)) {
             is Outcome.Failure -> return waiting(task, "${Review.label(role)} ждёт: ${admitted.errors.first().message}", DiagCode.OPERATION_NOT_ALLOWED)
             is Outcome.Success -> Unit
