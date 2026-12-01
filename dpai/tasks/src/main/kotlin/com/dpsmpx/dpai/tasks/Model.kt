@@ -51,9 +51,15 @@ data class TaskPolicy(
     val reviewExecutor: Executor? = null,
     /** Явный нижний предел для Model Task Router; старые записи читаются как TRIVIAL. */
     val minimumDifficulty: TaskDifficulty = TaskDifficulty.TRIVIAL,
+    /** Ручные оценки, не доказательства и не разрешение на выполнение. */
+    val routingFacts: TaskFactsDraft = TaskFactsDraft(),
 ) {
     /** Исполнитель ревью этой задачи (D-100). */
     val reviewer: Executor get() = reviewExecutor ?: executor
+
+    /** Для планировщика: применять оценки к свежим фактам, не сохраняя разрешение из предпросмотра. */
+    fun routingAssessment(fresh: TaskFacts = TaskFacts()): DifficultyAssessment =
+        TaskDifficultyClassifier.assess(routingFacts.applyTo(fresh), minimumDifficulty, taskClass)
 
     init {
         require(reviews.isEmpty() || taskClass != TaskClass.TRIVIAL) { "у простых задач ревью нет: смените класс или снимите роли" }
