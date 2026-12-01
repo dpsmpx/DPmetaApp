@@ -41,6 +41,7 @@ import com.dpsmpx.dpai.sessions.SessionsState
 import com.dpsmpx.dpai.storage.document.DocumentStore
 import com.dpsmpx.dpai.storage.journal.EventJournal
 import com.dpsmpx.dpai.storage.vfs.NioVfs
+import com.dpsmpx.dpai.storage.vfs.Vfs
 import com.dpsmpx.dpai.tasks.Priority
 import com.dpsmpx.dpai.tasks.Tasks
 import com.dpsmpx.dpai.tasks.TasksState
@@ -75,6 +76,35 @@ class PerformanceTest {
     private data class Stat(val name: String, val avgMs: Double, val p99Ms: Double, val maxMs: Double, val n: Int)
 
     private val stats = mutableListOf<String>()
+
+    /** Измеряет полную долговечную запись: open, write, force и close. */
+    private class JournalTiming(private val disk: Vfs) : Vfs by disk {
+        private var count = 0
+        private var sumNs = 0L
+        private var maxNs = 0L
+
+        override fun appendDurably(path: String, bytes: ByteArray) {
+            val start = System.nanoTime()
+            try {
+                disk.appendDurably(path, bytes)
+            } finally {
+                val elapsed = System.nanoTime() - start
+                count++
+                sumNs += elapsed
+                maxNs = maxOf(maxNs, elapsed)
+            }
+        }
+
+        fun reset() {
+            count = 0
+            sumNs = 0L
+            maxNs = 0L
+        }
+
+        fun report(): String = String.format(Locale.ROOT,
+            "долговечных записей %d, всего %.1f мс, максимум %.1f мс", count, sumNs / 1e6, maxNs / 1e6)
+    }
+
 
     /** [warmup] прогонов без учёта, затем [n] замеров. */
     private fun measure(name: String, n: Int, warmup: Int = 20, body: (Int) -> Unit): Stat {
@@ -298,7 +328,8 @@ class PerformanceTest {
     private val launchBudgetMs = 20.0
 
     private fun load(name: String, tasks: Int, slots: Int, targets: Int, perTarget: Int) {
-        val j = journal("load")
+        val disk = JournalTiming(NioVfs(Files.createTempDirectory(dir, "load")))
+        val j = (EventJournal.open(disk, "journal.log") as Outcome.Success).value
         val o = orchestrator(slots, targets, perTarget, j)
         val all = List(tasks) { o.addTask("задача $it", "цель $it", Priority.entries[it % 5]).valueOrNull()!! }
         val rt = Runtime.getRuntime()
@@ -308,6 +339,7 @@ class PerformanceTest {
         var worstTick = 0.0
         var totalMs = 0.0
         var ticks = 0
+        disk.reset()
         while (all.any { o.tasks.tasks.getValue(it).state != TaskState.DONE } && ticks < 2000) {
             val t0 = real.monotonicNanos()
             o.tick()
@@ -321,10 +353,13 @@ class PerformanceTest {
         }
         System.gc()
         val heap1 = rt.totalMemory() - rt.freeMemory()
-        val journalBytes = Files.walk(dir).filter { it.fileName.toString() == "journal.log" }.mapToLong { Files.size(it) }.sum()
+        val journalBytes = Files.walk(dir).use { paths ->
+            paths.filter { it.fileName.toString() == "journal.log" }.mapToLong { Files.size(it) }.sum()
+        }
         val launched = o.sessions.sessions.size
         val perLaunch = totalMs / launched
         note(String.format(Locale.ROOT, "$name: задач $tasks, слотов $slots, targets $targets; тактов $ticks, худший такт %.1f мс, на запуск сессии %.2f мс, параллельно до $maxParallel сессий, событий ${j.records().size}, журнал ${journalBytes / 1024} КиБ, прирост кучи ${(heap1 - heap0) / (1 shl 20)} МиБ", worstTick, perLaunch))
+        note("$name: ${disk.report()}")
         assertTrue(all.all { o.tasks.tasks.getValue(it).state == TaskState.DONE }, "$name: не все задачи DONE")
         assertTrue(maxParallel >= minOf(slots, targets * perTarget, 20), "$name: параллельно только $maxParallel")
         assertTrue(o.problems.isEmpty(), o.problems.toString())
