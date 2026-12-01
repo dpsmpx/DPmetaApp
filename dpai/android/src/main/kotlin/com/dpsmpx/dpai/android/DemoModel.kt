@@ -623,7 +623,10 @@ class DemoModel(
             val o = (built as? LiveSystem)?.orchestrator
                 ?: return Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.STATE_CONFLICT, "контур проекта недоступен")
             if (task !in o.tasks.tasks) return Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.ENTITY_NOT_FOUND, "задача не в текущем проекте")
-            o.apiQueueRoutes(ModelsStore.profiles.value).map { routes -> routes.firstOrNull { it.task == task } }
+            when (val routes = o.apiQueueRoutes(ModelsStore.profiles.value)) {
+                is Outcome.Failure -> routes
+                is Outcome.Success -> Outcome.success(routes.value.firstOrNull { it.task == task }, routes.diagnostics)
+            }
         } finally { lock.unlock() }
     }
 
