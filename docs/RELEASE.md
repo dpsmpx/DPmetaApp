@@ -30,6 +30,10 @@ D-104 разрешает выкладку APK в GitHub Releases
 workflow `.github/workflows/apk.yml` выполняет `full --strict`, тестовые APK,
 а затем отдельное задание `signed-release`. То же задание можно запустить
 вручную через `workflow_dispatch` с `publish_release=true` на `main`.
+Маркер `[prepare-release]` или `prepare_release=true` запускает те же
+сборку и проверку подписи и сохраняет результат как черновик для
+участников с правом записи. Владелец может опубликовать готовый черновик
+из GitHub Releases после проверки его видимости.
 Оно берёт `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`
 только из Secrets GitHub Actions, записывает файл ключа и временный
 `gradle.properties` на runner с режимом 0600 (пароли не передаются через argv).

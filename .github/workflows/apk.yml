@@ -7,6 +7,11 @@ on:
       - 'build/**'
   workflow_dispatch:
     inputs:
+      prepare_release:
+        description: 'Prepare a signed draft prerelease from main after strict checks'
+        type: boolean
+        required: false
+        default: false
       publish_release:
         description: 'Publish a signed prerelease from main after strict checks'
         type: boolean
@@ -187,12 +192,13 @@ jobs:
           exit 1
 
   signed-release:
-    name: Build, verify and publish author-signed prerelease
+    name: Build and verify author-signed prerelease
     needs: apk
     if: >-
       ${{ needs.apk.result == 'success' && github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'push' && contains(github.event.head_commit.message, '[release]')) ||
-       (github.event_name == 'workflow_dispatch' && inputs.publish_release)) }}
+      ((github.event_name == 'push' && (contains(github.event.head_commit.message, '[release]') ||
+                                       contains(github.event.head_commit.message, '[prepare-release]'))) ||
+       (github.event_name == 'workflow_dispatch' && (inputs.prepare_release || inputs.publish_release))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -319,7 +325,7 @@ jobs:
           grep -F "versionName='${RELEASE_VERSION}'" <<< "$badging"
           (cd build/release && sha256sum -- *.apk > SHA256SUMS.txt)
           printf '%s\n' "$cert" > build/release/SIGNING_CERT_SHA256.txt
-      - name: Publish verified assets to GitHub Releases
+      - name: Save verified assets as a draft prerelease
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -345,6 +351,18 @@ jobs:
           for asset in "$(basename "$apk")" SHA256SUMS.txt SIGNING_CERT_SHA256.txt; do
             grep -Fxq "$asset" <<< "$assets" || { echo "Missing uploaded asset: $asset"; exit 1; }
           done
+          gh release view "$tag" --json isDraft,isPrerelease,targetCommitish \
+            | jq -e --arg revision "$GITHUB_SHA" '.isDraft and .isPrerelease and .targetCommitish == $revision'
+      - name: Publish verified draft
+        if: >-
+          ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[release]')) ||
+              (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v${RELEASE_VERSION}"
           gh release edit "$tag" --draft=false --prerelease
           gh release view "$tag" --json url,isDraft,isPrerelease,tagName \
             --jq 'if (.isDraft == false and .isPrerelease == true) then .url else error("Release state incorrect") end'
