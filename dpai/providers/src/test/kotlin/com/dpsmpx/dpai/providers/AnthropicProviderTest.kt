@@ -5,6 +5,7 @@ import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.Secret
 import com.dpsmpx.dpai.core.measure.Measure
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.serialization.JsonParser
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -82,6 +83,39 @@ class AnthropicProviderTest {
         assertFalse(image.name in body)
         assertIs<Outcome.Success<ChatReply>>(provider(t).chat(request, Cancel()) {})
         assertFalse(image.base64 in t.bodyOf())
+    }
+
+    @Test
+    fun pdfAndImageAreSentAsSeparateBlocksInTheLatestUserMessage() {
+        val pdf = sampleChatPdf()
+        val image = sampleChatImage()
+        val t = FakeTransport { FakeReply(200, okStream) }
+        val p = provider(t)
+        val attached = request.copy(pdf = pdf, image = image)
+        assertIs<Outcome.Success<ChatReply>>(p.chat(attached, Cancel()) {})
+        val messages = JsonParser().parse(t.bodyOf()).valueOrNull().obj()?.get("messages").arr()
+        assertEquals(listOf("Привет", "Здравствуйте"), messages.dropLast(1).map { it.obj()?.get("content").str() })
+        val blocks = messages.last().obj()?.get("content").arr()
+        assertEquals(listOf("document", "image", "text"), blocks.map { it.obj()?.get("type").str() })
+        val source = blocks.first().obj()?.get("source").obj()
+        assertEquals("base64", source?.get("type").str())
+        assertEquals(ChatPdf.MEDIA_TYPE, source?.get("media_type").str())
+        assertEquals(pdf.base64, source?.get("data").str())
+        assertFalse(pdf.name in t.bodyOf())
+        assertIs<Outcome.Success<ChatReply>>(p.chat(request, Cancel()) {})
+        assertFalse(pdf.base64 in t.bodyOf())
+    }
+
+    @Test
+    fun unknownClaudeModelAndAssistantMessageRejectPdfBeforeSending() {
+        val pdf = sampleChatPdf()
+        val t = FakeTransport { error("Запрос должен быть отклонён до обращения к API") }
+        val p = provider(t)
+        val unknown = p.chat(request.copy(model = "claude-unknown", pdf = pdf), Cancel()) {}
+        assertEquals(DiagCode.UNSUPPORTED, unknown.errors.single().code)
+        val noUser = p.chat(request.copy(messages = request.messages.dropLast(1), pdf = pdf), Cancel()) {}
+        assertEquals(DiagCode.VALUE_INVALID, noUser.errors.single().code)
+        assertTrue(t.calls.isEmpty())
     }
 
     @Test

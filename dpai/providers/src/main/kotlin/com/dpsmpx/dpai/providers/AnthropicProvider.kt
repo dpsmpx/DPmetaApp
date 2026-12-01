@@ -133,16 +133,22 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
         JsonObject.of("role" to jstr(if (role == ChatRole.USER) "user" else "assistant"), "content" to content)
 
     private fun messages(request: ChatRequest): List<JsonValue> = request.messages.mapIndexed { index, m ->
-        val image = request.image?.takeIf { index == request.messages.lastIndex }
-        message(m.role, if (image == null) jstr(m.text) else imageContent(m.text, image, image.base64))
+        val content = if (index == request.messages.lastIndex && (request.image != null || request.pdf != null)) {
+            attachmentContent(m.text, request.image, request.pdf)
+        } else jstr(m.text)
+        message(m.role, content)
     }
 
-    private fun imageContent(text: String, image: ChatImage, data: String) =
+    private fun attachmentContent(text: String, image: ChatImage?, pdf: ChatPdf?, includeBytes: Boolean = true) =
         JsonArray(buildList {
-            add(JsonObject.of("type" to jstr("image"), "source" to JsonObject.of(
-                "type" to jstr("base64"), "media_type" to jstr(image.mediaType), "data" to jstr(data))))
+            pdf?.let { add(base64Block("document", ChatPdf.MEDIA_TYPE, if (includeBytes) it.base64 else "")) }
+            image?.let { add(base64Block("image", it.mediaType, if (includeBytes) it.base64 else "")) }
             if (text.isNotBlank()) add(JsonObject.of("type" to jstr("text"), "text" to jstr(text)))
         })
+
+    private fun base64Block(type: String, mediaType: String, data: String) =
+        JsonObject.of("type" to jstr(type), "source" to JsonObject.of(
+            "type" to jstr("base64"), "media_type" to jstr(mediaType), "data" to jstr(data)))
 
     private fun sum(a: Long?, b: Long?): Long? = if (a == null) b else if (b == null) a else a + b
 
@@ -200,14 +206,15 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
             body["cache_control"] = JsonObject.of("type" to jstr("ephemeral"))
         }
         body["messages"] = messages
-        // Base64 ограничен собственным размером. Бюджет контекста считает текст и визуальные токены.
-        val contextBody = if (request.image != null && request.inputBudget != null) {
+        // Размер Base64 ограничен отдельно. Бюджет контекста считает текст и токены вложений.
+        val contextBody = if (request.inputBudget != null && (request.image != null || request.pdf != null)) {
             val normalized = messages.items.toMutableList()
-            normalized[request.messages.lastIndex] = message(ChatRole.USER, imageContent(request.messages.last().text, request.image, ""))
+            normalized[request.messages.lastIndex] = message(ChatRole.USER,
+                attachmentContent(request.messages.last().text, request.image, request.pdf, includeBytes = false))
             JsonObject(body + ("messages" to JsonArray(normalized)))
         } else JsonObject(body)
-        val visualTokens = ApiChatOptions.estimatedImageTokens(profile, request.model, request.image)
-        (request.checkContext(contextBody, visualTokens) as? Outcome.Failure)?.let { return it }
+        val attachmentTokens = ApiChatOptions.estimatedAttachmentTokens(profile, request.model, request.image, request.pdf)
+        (request.checkContext(contextBody, attachmentTokens) as? Outcome.Failure)?.let { return it }
         val call = HttpCall("POST", url("/messages"), headers(true), CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret())
         val blocks = sortedMapOf<Long, Block>()
         val text = StringBuilder()

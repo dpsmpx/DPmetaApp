@@ -194,7 +194,8 @@ internal object ApiProjectRuntime {
             val packetChars = contextProfile.maxChars - service.length - 2000
             val packetTokens = contextProfile.maxTokens - com.dpsmpx.dpai.contexts.TokenEstimate.of(service) - 1000 - visualTokens
             if (packetChars < 1000 || packetTokens < 500) return Outcome.failure(DiagCode.CONTEXT_BUDGET_EXCEEDED,
-                "обязательные инструкции, схемы и запрос человека превышают бюджет контекста")
+                if (visualTokens > 0) "запрос с вложениями и обязательный контекст не помещаются в бюджет проекта. Уменьшите вложения или увеличьте бюджет контекста"
+                else "обязательные инструкции, схемы и запрос человека превышают бюджет контекста")
             val budget = com.dpsmpx.dpai.contexts.ContextPolicy(maxChars = packetChars, maxTokens = packetTokens)
             val packet = when (val r = contextPacket(objective, emptyList(), budget = budget)) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
             observed.putAll(packet.stamps)

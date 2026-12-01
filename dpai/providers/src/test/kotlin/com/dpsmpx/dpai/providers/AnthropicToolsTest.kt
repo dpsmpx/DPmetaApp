@@ -78,6 +78,29 @@ class AnthropicToolsTest {
     }
 
     @Test
+    fun pdfStaysWithTheUserAcrossToolRoundsAndConsumesPageBudget() {
+        val pdf = sampleChatPdf()
+        val image = sampleChatImage()
+        val profile = profile(ProviderKind.ANTHROPIC, model = request.model)
+        val reserve = ApiChatOptions.estimatedAttachmentTokens(profile, request.model, image, pdf)
+        assertEquals(pdf.pages * 4568L + image.anthropicTokens, reserve)
+        var round = 0
+        val t = FakeTransport { FakeReply(200, if (round++ == 0) toolTurn(listOf("{}")) else answer) }
+        val toolChat = Providers.of(profile, key, t) as ToolChat
+        val input = request.copy(pdf = pdf, image = image, inputBudget = ContextInputBudget(2000, reserve + 2000))
+        assertIs<Outcome.Success<ChatReply>>(toolChat.chatWithTools(input, tools, Cancel(), {}) { ToolResult("готово") })
+        assertEquals(2, t.calls.size)
+        val first = (body(t, 0)["messages"] as JsonArray).items.single()
+        val next = (body(t, 1)["messages"] as JsonArray).items.first()
+        assertEquals(first, next)
+        assertTrue(pdf.base64 in t.bodyOf(t.calls[1]))
+        val restricted = input.copy(inputBudget = ContextInputBudget(2000, reserve))
+        val failure = toolChat.chatWithTools(restricted, tools, Cancel(), {}) { error("Нет доступного контекста") }
+        assertEquals(DiagCode.CONTEXT_BUDGET_EXCEEDED, failure.errors.single().code)
+        assertEquals(2, t.calls.size)
+    }
+
+    @Test
     fun duplicateToolIdsRejectTheWholeBatchBeforeExecution() {
         val turn = sse(
             "message_start" to """{"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":1}}}""",

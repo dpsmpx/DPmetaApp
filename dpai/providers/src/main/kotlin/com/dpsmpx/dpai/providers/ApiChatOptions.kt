@@ -19,7 +19,7 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
         private val gemini25FlashBudgets = mapOf("none" to 0) + gemini25ProBudgets
         private val datedSnapshot = Regex("-20[0-9]{2}-[0-9]{2}-[0-9]{2}$")
         // Claude API IDs из https://platform.claude.com/docs/en/about-claude/models/overview
-        private val anthropicImageModels = setOf("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
+        private val anthropicMultimodalModels = setOf("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
         // Image and PDF input, text output: https://ai.google.dev/gemini-api/docs/models
         private const val geminiTiledImageModel = "gemini-2.5-flash-lite"
         private val geminiMultimodalModels = setOf(
@@ -42,7 +42,7 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
         )
 
         fun supportsImage(profile: ApiProfile, model: String): Boolean = when (profile.kind) {
-            ProviderKind.ANTHROPIC -> profile.baseUrl == ProviderKind.ANTHROPIC.fixedBaseUrl && model in anthropicImageModels
+            ProviderKind.ANTHROPIC -> anthropicSupportsAttachments(profile, model)
             ProviderKind.GEMINI -> geminiSupportsAttachments(profile, model)
             ProviderKind.OPENAI_COMPATIBLE -> when (profile.baseUrl) {
                 ApiPresets.OPENAI_BASE_URL -> model.replace(datedSnapshot, "") in openAiImagePatchLimits
@@ -52,17 +52,28 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
         }
 
         fun supportsPdf(profile: ApiProfile, model: String): Boolean =
-            profile.kind == ProviderKind.GEMINI && geminiSupportsAttachments(profile, model)
+            estimatedPdfPageTokens(profile, model) != null
+
+        private fun anthropicSupportsAttachments(profile: ApiProfile, model: String): Boolean =
+            profile.baseUrl == ProviderKind.ANTHROPIC.fixedBaseUrl && model in anthropicMultimodalModels
 
         private fun geminiSupportsAttachments(profile: ApiProfile, model: String): Boolean =
             profile.baseUrl == ProviderKind.GEMINI.fixedBaseUrl && model.removePrefix("models/") in geminiMultimodalModels
 
+        private fun estimatedPdfPageTokens(profile: ApiProfile, model: String): Long? = when (profile.kind) {
+            // Верх типичного диапазона текста + максимум изображения страницы:
+            // https://platform.claude.com/docs/en/build-with-claude/pdf-support#estimate-your-costs
+            ProviderKind.ANTHROPIC -> (3000L + 1568L).takeIf { anthropicSupportsAttachments(profile, model) }
+            // PDF по умолчанию: https://ai.google.dev/gemini-api/docs/document-processing#tokens-and-billing
+            ProviderKind.GEMINI -> if (geminiSupportsAttachments(profile, model)) {
+                if (model.removePrefix("models/") == geminiTiledImageModel) 258L else 560L
+            } else null
+            ProviderKind.OPENAI_COMPATIBLE -> null
+        }
+
         /** Бюджет всех двоичных вложений до получения фактического расхода. */
         fun estimatedAttachmentTokens(profile: ApiProfile, model: String, image: ChatImage?, pdf: ChatPdf?): Long {
-            // PDF с настройками по умолчанию: https://ai.google.dev/gemini-api/docs/document-processing#tokens-and-billing
-            val pdfTokens = if (pdf != null && supportsPdf(profile, model)) {
-                pdf.pages * (if (model.removePrefix("models/") == geminiTiledImageModel) 258L else 560L)
-            } else 0L
+            val pdfTokens = pdf?.let { it.pages * (estimatedPdfPageTokens(profile, model) ?: 0L) } ?: 0L
             return estimatedImageTokens(profile, model, image) + pdfTokens
         }
 
