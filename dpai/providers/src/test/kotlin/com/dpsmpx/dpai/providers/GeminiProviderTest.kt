@@ -5,6 +5,7 @@ import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.Secret
 import com.dpsmpx.dpai.core.measure.Measure
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonParser
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -143,17 +144,41 @@ class GeminiProviderTest {
     }
 
     @Test
-    fun gemini25UsesThinkingBudgetAndKeepsSpaceForTheReply() {
+    fun redirectedAliasesRequireExplicitSelectionBeforeAnyRequest() {
         val t = FakeTransport { FakeReply(200, stream) }
-        val pro = profile(ProviderKind.GEMINI, model = "gemini-2.5-pro", max = 4096)
-        val flash = profile(ProviderKind.GEMINI, model = "gemini-2.5-flash-lite", max = 2048)
-        assertEquals(listOf("low"), ApiChatOptions.efforts(pro, pro.model))
-        assertEquals(listOf("none", "low"), ApiChatOptions.efforts(flash, flash.model))
-        assertIs<Outcome.Failure>(ApiChatOptions.select(pro, null, "none"))
-        assertIs<Outcome.Failure>(ApiChatOptions.select(pro, null, "medium"))
+        val p = GeminiProvider(profile(ProviderKind.GEMINI), key, t)
+        for ((alias, replacement) in mapOf("models/gemini-2.5-pro" to "gemini-3.8-flash", "gemini-2.5-flash" to "gemini-3.5-flash-lite")) {
+            val saved = profile(ProviderKind.GEMINI, model = alias)
+            assertEquals(replacement, ApiChatOptions.replacementModel(saved, alias))
+            val old = request.copy(model = alias, effort = "low")
+            val tool = ToolSpec("read_file", "Read", JsonObject.of())
+            for (outcome in listOf(
+                ApiChatOptions.select(saved, null, null),
+                p.chat(old, Cancel()) {},
+                p.chatWithTools(old, listOf(tool), Cancel(), {}) { error("alias cannot start tools") },
+            )) {
+                val error = assertIs<Outcome.Failure>(outcome).errors.single()
+                assertEquals(DiagCode.PROVIDER_REQUEST_REJECTED, error.code)
+                assertTrue(replacement in error.message)
+            }
+            assertEquals(alias, saved.model)
+            assertEquals(listOf("low", "medium", "high"),
+                ApiChatOptions.efforts(saved, replacement).filterNot { it == "minimal" })
+        }
+        assertTrue(t.calls.isEmpty())
+        val saved = profile(ProviderKind.GEMINI, model = "gemini-2.5-pro")
+        val selected = ApiChatOptions.select(saved, "gemini-3.8-flash", "high").valueOrNull()!!
+        p.chat(request.copy(model = selected.model, effort = selected.effort), Cancel()) {}.valueOrNull()!!
+        assertTrue(t.last.url.toString().contains("/models/gemini-3.8-flash:streamGenerateContent"))
+        assertTrue("\"thinkingLevel\":\"HIGH\"" in t.bodyOf())
+    }
 
-        provider(t).chat(request.copy(model = "models/gemini-2.5-pro", maxOutputTokens = 32_768, effort = "high"), Cancel()) {}.valueOrNull()!!
-        assertTrue("\"generationConfig\":{\"maxOutputTokens\":32768,\"thinkingConfig\":{\"thinkingBudget\":16384}}" in t.bodyOf())
+    @Test
+    fun gemini25FlashLiteUsesThinkingBudgetAndKeepsSpaceForTheReply() {
+        val t = FakeTransport { FakeReply(200, stream) }
+        val flash = profile(ProviderKind.GEMINI, model = "gemini-2.5-flash-lite", max = 2048)
+        assertEquals(listOf("none", "low"), ApiChatOptions.efforts(flash, flash.model))
+
         provider(t).chat(request.copy(model = flash.model, effort = "none"), Cancel()) {}.valueOrNull()!!
         assertTrue("\"thinkingConfig\":{\"thinkingBudget\":0}" in t.bodyOf())
         assertFalse("thinkingLevel" in t.bodyOf())

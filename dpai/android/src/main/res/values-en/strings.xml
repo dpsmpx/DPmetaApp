@@ -342,6 +342,7 @@
     <string name="chat_models_no_alternatives">No other models in the catalog</string>
     <string name="chat_effort_label">Model effort</string>
     <string name="chat_effort_default">Default</string>
+    <string name="chat_model_gemini_migration">Google changed the model and pricing for %1$s. Choose the replacement or another allowed model.</string>
     <string name="chat_effort_unavailable">This model uses its default effort</string>
     <string name="chat_model_revoke_access">Full access for this chat will be revoked before sending to another model.</string>
     <string name="chat_model_apply">Apply to chat</string>

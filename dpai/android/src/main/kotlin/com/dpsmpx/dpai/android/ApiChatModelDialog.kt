@@ -65,13 +65,17 @@ internal fun ApiChatModelDialog(
     val revision = policy?.revision
     var autoHandover by remember(profile, revision) { mutableStateOf(handoverRevision != null && handoverRevision == revision) }
     fun allowed(id: String): Boolean = id.isNotBlank() && ApiProfiles.validModel(id) &&
+        ApiChatOptions.replacementModel(profile, id) == null &&
         (policy == null || AiModelRef.api(profile, id) in policy.allowed)
     val current = model ?: profile.model
+    val replacement = ApiChatOptions.replacementModel(profile, current)
     val hasAlternative = allowed(current) && policy?.apiHandoverCandidates(AiModelRef.api(profile, current))?.isNotEmpty() == true
     val canHandover = hasAlternative && !fullAccess
 
     val models = (catalog as? Outcome.Success)?.value.orEmpty()
-        .filter { it.id != profile.model && it.id.isNotBlank() && ApiProfiles.validModel(it.id) }.distinctBy { it.id }
+        .filter { it.id != profile.model && it.id != replacement && it.id.isNotBlank() &&
+            ApiProfiles.validModel(it.id) && ApiChatOptions.replacementModel(profile, it.id) == null }
+        .distinctBy { it.id }
     val visible = models.filter { query.isBlank() || it.id.contains(query.trim(), ignoreCase = true) || it.name?.contains(query.trim(), ignoreCase = true) == true }
     val efforts = ApiChatOptions.efforts(profile, current)
     val alternative = model != null && model != profile.model
@@ -88,6 +92,14 @@ internal fun ApiChatModelDialog(
                         onClick = { if (model != null) depth = null; model = null },
                         label = { Text(stringResource(R.string.chat_model_profile_default, profile.model)) },
                     )
+                    if (replacement != null) {
+                        Text(stringResource(R.string.chat_model_gemini_migration, current), style = MaterialTheme.typography.bodySmall)
+                        FilterChip(
+                            selected = false, enabled = allowed(replacement),
+                            onClick = { depth = null; model = replacement },
+                            label = { Text(replacement) },
+                        )
+                    }
                     when (val result = catalog) {
                         null -> Text(stringResource(R.string.chat_models_loading))
                         is Outcome.Failure -> {

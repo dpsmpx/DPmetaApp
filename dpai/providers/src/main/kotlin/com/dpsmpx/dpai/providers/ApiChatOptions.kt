@@ -15,8 +15,7 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
         private val throughMax = throughXHigh + "max"
         private val fromNone = listOf("none") + throughXHigh
         private val fromMinimal = listOf("minimal") + lowToHigh
-        private val gemini25ProBudgets = mapOf("low" to 1024, "medium" to 4096, "high" to 16_384)
-        private val gemini25FlashBudgets = mapOf("none" to 0) + gemini25ProBudgets
+        private val gemini25FlashLiteBudgets = mapOf("none" to 0, "low" to 1024, "medium" to 4096, "high" to 16_384)
         private val datedSnapshot = Regex("-20[0-9]{2}-[0-9]{2}-[0-9]{2}$")
         // Claude API IDs из https://platform.claude.com/docs/en/about-claude/models/overview
         private val anthropicMultimodalModels = setOf("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
@@ -132,6 +131,22 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
                 Outcome.failure(DiagCode.VALUE_INVALID, "вложение должно относиться к последнему сообщению человека")
             } else null
 
+        /** Google перенаправляет эти API-идентификаторы с 1 декабря 2026 и меняет тариф. */
+        fun replacementModel(profile: ApiProfile, model: String): String? {
+            if (profile.kind != ProviderKind.GEMINI || profile.baseUrl != ProviderKind.GEMINI.fixedBaseUrl) return null
+            return when (model.removePrefix("models/")) {
+                "gemini-2.5-pro" -> "gemini-3.8-flash"
+                "gemini-2.5-flash" -> "gemini-3.5-flash-lite"
+                else -> null
+            }
+        }
+
+        internal fun replacementFailure(profile: ApiProfile, model: String): Outcome.Failure? =
+            replacementModel(profile, model)?.let {
+                Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED,
+                    "Google изменил модель и тариф для $model. Выберите $it или другую разрешённую модель для нового хода.")
+            }
+
         fun efforts(profile: ApiProfile, model: String, outputLimit: Int? = profile.maxOutputTokens): List<String> = when (profile.kind) {
             ProviderKind.ANTHROPIC -> EFFORT_LEVELS
             ProviderKind.GEMINI -> geminiEfforts(model.removePrefix("models/"), outputLimit)
@@ -170,8 +185,7 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
         }
 
         private fun geminiThinkingBudgets(model: String): Map<String, Int> = when (model) {
-            "gemini-2.5-pro" -> gemini25ProBudgets
-            "gemini-2.5-flash", "gemini-2.5-flash-lite" -> gemini25FlashBudgets
+            "gemini-2.5-flash-lite" -> gemini25FlashLiteBudgets
             else -> emptyMap()
         }
 
@@ -190,6 +204,7 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
             if (selected.isBlank() || !ApiProfiles.validModel(selected)) {
                 return Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "выберите допустимую модель ответа")
             }
+            replacementFailure(profile, selected)?.let { return it }
             effortFailure(profile, selected, effort)?.let { return it }
             return Outcome.success(ApiChatOptions(selected, effort))
         }

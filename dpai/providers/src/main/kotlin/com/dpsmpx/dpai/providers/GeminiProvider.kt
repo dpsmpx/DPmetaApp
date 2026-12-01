@@ -52,6 +52,7 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
         if (!MODEL.matches(model)) {
             return Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "имя модели Gemini — латиница, цифры и ._-", subject)
         }
+        ApiChatOptions.replacementFailure(profile, model)?.let { return it }
         ApiChatOptions.effortFailure(profile, model, request.effort, request.maxOutputTokens)?.let { return it }
         ApiChatOptions.attachmentFailure(profile, request)?.let { return it }
         val messages = contents(request)
@@ -100,6 +101,7 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
         keyMissing()?.let { return it }
         val model = request.model.removePrefix("models/")
         if (!MODEL.matches(model)) return Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "недопустимое имя модели Gemini")
+        ApiChatOptions.replacementFailure(profile, model)?.let { return it }
         ApiChatOptions.effortFailure(profile, model, request.effort, request.maxOutputTokens)?.let { return it }
         ApiChatOptions.attachmentFailure(profile, request)?.let { return it }
         val generation = generationConfig(model, request)

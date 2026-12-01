@@ -329,6 +329,7 @@
     <string name="chat_models_no_alternatives">Других моделей в каталоге нет</string>
     <string name="chat_effort_label">Усилие модели</string>
     <string name="chat_effort_default">По умолчанию</string>
+    <string name="chat_model_gemini_migration">Для %1$s Google изменил модель и тариф. Выберите замену или другую разрешённую модель.</string>
     <string name="chat_effort_unavailable">Для этой модели используется усилие по умолчанию</string>
     <string name="chat_model_revoke_access">Перед отправкой другой модели полный доступ этого чата будет отозван.</string>
     <string name="chat_model_apply">Применить к чату</string>

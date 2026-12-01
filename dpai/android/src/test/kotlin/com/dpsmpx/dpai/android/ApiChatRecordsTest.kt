@@ -69,6 +69,18 @@ class ApiChatRecordsTest {
         assertFalse(file.name in disk)
     }
 
+    @Test fun aRedirectedGeminiModelStaysBoundToTheQueuedMessage() {
+        val oldModel = "gemini-2.5-pro"
+        val gemini = profile.copy(kind = ProviderKind.GEMINI, baseUrl = ProviderKind.GEMINI.fixedBaseUrl!!, model = oldModel)
+        val pending = message.copy(profile = gemini, model = oldModel)
+        val encrypted = store().seal(chat.id, pending).valueOrNull()!!
+        assertIs<Outcome.Success<Unit>>(store().write(listOf(chat), mapOf(chat.id to encrypted)))
+
+        val restarted = store()
+        val saved = restarted.read().valueOrNull()!!.queued.getValue(chat.id)
+        assertEquals(pending, restarted.open(chat.id, saved).valueOrNull())
+    }
+
     @Test fun entryMovesFromQueueToHistoryInOneWriteAndFailedWritesKeepTheQueue() {
         val encrypted = store().seal(chat.id, message).valueOrNull()!!
         val pending = mapOf(chat.id to encrypted)

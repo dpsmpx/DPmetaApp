@@ -227,7 +227,7 @@ class ProjectToolsProviderTest {
     @Test fun geminiPreservesThoughtSignatureAndRealIdIncludingLocalLookingPrefix() {
         val first = """{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"gemini-native","name":"read_file","args":{}},"thoughtSignature":"opaque"}]},"finishReason":"STOP"}]}"""
         val last = """{"candidates":[{"content":{"role":"model","parts":[{"text":"Готово"}]},"finishReason":"STOP"}]}"""
-        for ((model, setting) in mapOf("gemini-3-flash-preview" to "\"thinkingLevel\":\"LOW\"", "gemini-2.5-flash" to "\"thinkingBudget\":1024")) {
+        for ((model, setting) in mapOf("gemini-3-flash-preview" to "\"thinkingLevel\":\"LOW\"", "gemini-2.5-flash-lite" to "\"thinkingBudget\":1024")) {
             var n = 0
             val t = FakeTransport { FakeReply(200, if (n++ == 0) first else last) }
             val p = Providers.of(profile(ProviderKind.GEMINI), Secret(sampleKey("api")), t) as ToolChat
