@@ -962,103 +962,110 @@ class Orchestrator(
                 fallbackModel = null, subagents = true, route = "executor:${slotExec.key}",
             )
         }
-        // Точный маршрут проверяется до записи аренды, сессии и подготовки дерева.
-        // Это предварительный допуск: окончательный резерв остаётся у AdmittedRunner.
-        when (val admitted = TaskLaunchAdmission.check(AiAdmission.global, slotExec, route)) {
+        // Резерв до записи аренды, сессии и подготовки дерева. В раннере он
+        // атомарно становится долговечным намерением до внешнего запуска.
+        val gate = AiAdmission.global
+        when (val admitted = TaskLaunchAdmission.prepare(gate, session, target, slotExec, route)) {
             is Outcome.Failure -> {
                 waiting(task, admitted.errors.first().message, if (poll != null) DiagCode.CHAT_POLL_WAITING else DiagCode.OPERATION_NOT_ALLOWED)
                 return
             }
             is Outcome.Success -> Unit
         }
-        if (pin != null && poll == null) setPin(task, null)
-        lastWaiting.remove(task)
-        // Продолжение — прерванная сессия той же задачи или сессия, чья работа не прошла проверку (D-40).
-        // Последняя сессия задачи: продолжение создаётся в ту же миллисекунду, что и handoff, — при равном
-        // времени решает id (монотонен), а не порядок обхода (разница при `--resume` теряла бы версию).
-        // Сессии ревью (D-73) не продолжаются работой: у них свой prompt и только чтение.
-        val previous = pollOrigin ?: lastWork(task)
-        val handoff = handoffs.latest(task)
-        val continues = previous?.takeIf {
-            poll != null || (it.state == SessionState.CANCELLED && it.lastReason == DiagCode.SESSION_HANDED_OFF) ||
-                // Запрос человека в эту сессию (D-42): новый ход той же сессии провайдера или свежая с handoff.
-                (handoff?.session == it.id && (handoff.reason == HandoffReason.MANUAL || handoff.reason == HandoffReason.TURN_FINISHED)) ||
-                (efficiency.feedVerification && it.state == SessionState.COMPLETED && handoff?.session == it.id && handoff.reason == HandoffReason.VERIFICATION_FAILED)
-        }
-        val plan = if (poll != null) ContinuationPlan(PromptMode.FULL, true, "ответ на опрос исходной сессии")
-        else Continuation.plan(
-            continues, handoff?.takeIf { it.session == continues?.id }, sessions, slot, target, efficiency.resume, efficiency.context.defaultWindow,
-        )
-        val provider = continues?.provider?.takeIf { plan.reuseProvider } ?: ProviderSessionId.newUuid(random)
-        val attempt = sessions.sessions.values.count { it.task == task } + 1
-        // Пачка 1 — до вызова target: аренда и сессия с id провайдера (сверка после сбоя узнаёт поток).
-        batch {
-            commitAccounts(lease.valueOrNull()!!.events)
-            ok(sessionsLogic.create(sessions, accounts, session, "task:${task.value}:attempt:$attempt", task, slot, target, provider, clock.now(), continues?.id), "сессия задачи $task не создана")
-                ?.also { commitSessions(it.events) }
-        } ?: return releaseLease(session)
-        val workDir = prepareWorktree(task, session) ?: return failLaunch(task, session, DiagCode.WORKTREE_MISSING)
-        val window = sessions.sessions.values.filter { it.task == task && it.review == null }.mapNotNull { it.usage.contextWindow }.maxOrNull()
-        // Версия, которую видела продолжаемая сессия (а не последняя собранная); неизвестна — полный prompt.
-        val seen = if (plan.mode == PromptMode.DELTA) continues?.let { sentContext(task, it) } else null
-        val promptMode = if (plan.mode == PromptMode.DELTA && seen == null) PromptMode.FULL else plan.mode
-        val why = if (promptMode != plan.mode) "версия, которую видела сессия, неизвестна — полный prompt" else plan.why
-        val profile = when (val r = config.contextProfile()) {
-            is Outcome.Success -> r.value
-            is Outcome.Failure -> return contextFailed(task, session, r)
-        }
-        // Сессия провайдера продолжается — рабочий набор и итог хода она помнит сама (D-41).
-        val pollReply = poll?.answer?.let { poll.question.replyText(it) }
-        val bundle = when (val c = context(task, t.objective, efficiency.context.policy(window, budgetMode),
-            workingSet = !plan.reuseProvider, launchProfile = profile, pollReply = pollReply)) {
-            is Outcome.Success -> c.value
-            is Outcome.Failure -> return contextFailed(task, session, c)
-        }
-        val composed = PromptRenderer.compose(bundle, seen?.sources?.associate { it.key to it.hash }.orEmpty(),
-            artifactLinks = bindChatArtifacts(task, session, profile), chatPolls = documents != null)
-        sentOf[task] = bundle
-        val budget = t.policy.maxBudgetUsdCents?.let { BigDecimal(it).movePointLeft(2) }
-        val unknown = unsupportedFlags[target].orEmpty()
-        val local = if (slotExec != Executor.CLAUDE) {
-            ClaudeRequest(composed.text, model = route.model, effort = route.effort, workDir = workDir, timeout = t.policy.turnTimeout, executor = slotExec)
-        } else {
-            ClaudeRequest(
-                composed.text, model = route.model,
-                effort = route.effort.takeIf { "--effort" !in unknown },
-                fallbackModel = route.fallbackModel.takeIf { "--fallback-model" !in unknown },
-                shareSystemPromptCache = efficiency.shareSystemPromptCache && "--exclude-dynamic-system-prompt-sections" !in unknown,
-                permissionMode = ClaudeCodeCli.TURN_PERMISSION_MODE,
-                disallowedTools = if (route.subagents) emptyList() else listOf(ClaudeCodeCli.SUBAGENT_TOOL),
-                workDir = workDir, timeout = t.policy.turnTimeout, maxBudgetUsd = budget,
+        try {
+            if (pin != null && poll == null) setPin(task, null)
+            lastWaiting.remove(task)
+            // Продолжение — прерванная сессия той же задачи или сессия, чья работа не прошла проверку (D-40).
+            // Последняя сессия задачи: продолжение создаётся в ту же миллисекунду, что и handoff, — при равном
+            // времени решает id (монотонен), а не порядок обхода (разница при `--resume` теряла бы версию).
+            // Сессии ревью (D-73) не продолжаются работой: у них свой prompt и только чтение.
+            val previous = pollOrigin ?: lastWork(task)
+            val handoff = handoffs.latest(task)
+            val continues = previous?.takeIf {
+                poll != null || (it.state == SessionState.CANCELLED && it.lastReason == DiagCode.SESSION_HANDED_OFF) ||
+                    // Запрос человека в эту сессию (D-42): новый ход той же сессии провайдера или свежая с handoff.
+                    (handoff?.session == it.id && (handoff.reason == HandoffReason.MANUAL || handoff.reason == HandoffReason.TURN_FINISHED)) ||
+                    (efficiency.feedVerification && it.state == SessionState.COMPLETED && handoff?.session == it.id && handoff.reason == HandoffReason.VERIFICATION_FAILED)
+            }
+            val plan = if (poll != null) ContinuationPlan(PromptMode.FULL, true, "ответ на опрос исходной сессии")
+            else Continuation.plan(
+                continues, handoff?.takeIf { it.session == continues?.id }, sessions, slot, target, efficiency.resume, efficiency.context.defaultWindow,
             )
-        }
-        // Дерево на target проекта, ход — на target слота: файлы и команды — через MCP-сервер дерева (D-50).
-        val request = config.remote?.let { r -> ok(r.apply(local, workDir), "ход с деревом на другом target") ?: return failLaunch(task, session, DiagCode.SESSION_FAILED) } ?: local
-        val facts = PromptFacts(
-            promptMode, composed.text.length.toLong(), composed.estimatedTokens, composed.sources, composed.omitted, composed.omittedTokens,
-            composed.reusedTokens, tag(bundle), t.policy.taskClass.name, route.model, route.effort, route.route, why,
-        )
-        commitSessions(listOf(SessionEvent.PromptPrepared(session, facts, clock.now())))
-        if (route.downgraded) {
-            taskNotify(task, "budget", NotificationCategory.WARNING, "Задача удешевлена", "подписка у предела: ${Words.taskClass(t.policy.taskClass.name)} — ${route.model ?: "модель аккаунта"}, усилие ${route.effort ?: "по умолчанию"}")
-        }
-        val step = ok(driver.launch(sessions, accounts, session, request), "сессия $session не запущена") ?: return failLaunch(task, session, DiagCode.SESSION_FAILED)
-        // Пачка 2 — после вызова: состояние сессии, факты аккаунтов, задача в работе.
-        batch {
-            commitSessions(step.events)
-            applyFacts(step.facts)
-            commitTasks(tasksLogic.start(tasks, task, clock.now()).valueOrNull().orEmpty())
-        }
-        // Сессия могла умереть уже при старте (target недоступен): задача не должна остаться
-        // RUNNING без живой сессии — реакция как при опросе (прогон выносливости 7 октября 2026).
-        val after = sessions.sessions.getValue(session)
-        if (after.state != SessionState.RUNNING && after.state != SessionState.STARTING) react(task, session, after.state)
-        else progress(task, NotificationCategory.PROGRESS, "Задача начата", "попытка $attempt · $slotName")
-        say(task, ChatRole.EVENT, "попытка $attempt · $slotName" + (switched?.let { " · передана с подписки у предела" } ?: ""), session)
-        switched?.let { sw ->
-            val from = accounts.subscriptions[sw.from]?.label ?: "прежняя подписка"
-            val other = if (slotExec != t.policy.executor) " (исполнитель ${slotExec.title} вместо ${t.policy.executor.title}, D-100)" else ""
-            notify("task:${task.value}:switch", NotificationCategory.WARNING, "Задача передана другой подписке: ${taskTitle(task)}", "«$from» у предела — продолжает «$slotName» с handoff$other")
+            val provider = continues?.provider?.takeIf { plan.reuseProvider } ?: ProviderSessionId.newUuid(random)
+            val attempt = sessions.sessions.values.count { it.task == task } + 1
+            // Пачка 1 — до вызова target: аренда и сессия с id провайдера (сверка после сбоя узнаёт поток).
+            batch {
+                commitAccounts(lease.valueOrNull()!!.events)
+                ok(sessionsLogic.create(sessions, accounts, session, "task:${task.value}:attempt:$attempt", task, slot, target, provider, clock.now(), continues?.id), "сессия задачи $task не создана")
+                    ?.also { commitSessions(it.events) }
+            } ?: return releaseLease(session)
+            val workDir = prepareWorktree(task, session) ?: return failLaunch(task, session, DiagCode.WORKTREE_MISSING)
+            val window = sessions.sessions.values.filter { it.task == task && it.review == null }.mapNotNull { it.usage.contextWindow }.maxOrNull()
+            // Версия, которую видела продолжаемая сессия (а не последняя собранная); неизвестна — полный prompt.
+            val seen = if (plan.mode == PromptMode.DELTA) continues?.let { sentContext(task, it) } else null
+            val promptMode = if (plan.mode == PromptMode.DELTA && seen == null) PromptMode.FULL else plan.mode
+            val why = if (promptMode != plan.mode) "версия, которую видела сессия, неизвестна — полный prompt" else plan.why
+            val profile = when (val r = config.contextProfile()) {
+                is Outcome.Success -> r.value
+                is Outcome.Failure -> return contextFailed(task, session, r)
+            }
+            // Сессия провайдера продолжается — рабочий набор и итог хода она помнит сама (D-41).
+            val pollReply = poll?.answer?.let { poll.question.replyText(it) }
+            val bundle = when (val c = context(task, t.objective, efficiency.context.policy(window, budgetMode),
+                workingSet = !plan.reuseProvider, launchProfile = profile, pollReply = pollReply)) {
+                is Outcome.Success -> c.value
+                is Outcome.Failure -> return contextFailed(task, session, c)
+            }
+            val composed = PromptRenderer.compose(bundle, seen?.sources?.associate { it.key to it.hash }.orEmpty(),
+                artifactLinks = bindChatArtifacts(task, session, profile), chatPolls = documents != null)
+            sentOf[task] = bundle
+            val budget = t.policy.maxBudgetUsdCents?.let { BigDecimal(it).movePointLeft(2) }
+            val unknown = unsupportedFlags[target].orEmpty()
+            val local = if (slotExec != Executor.CLAUDE) {
+                ClaudeRequest(composed.text, model = route.model, effort = route.effort, workDir = workDir, timeout = t.policy.turnTimeout, executor = slotExec)
+            } else {
+                ClaudeRequest(
+                    composed.text, model = route.model,
+                    effort = route.effort.takeIf { "--effort" !in unknown },
+                    fallbackModel = route.fallbackModel.takeIf { "--fallback-model" !in unknown },
+                    shareSystemPromptCache = efficiency.shareSystemPromptCache && "--exclude-dynamic-system-prompt-sections" !in unknown,
+                    permissionMode = ClaudeCodeCli.TURN_PERMISSION_MODE,
+                    disallowedTools = if (route.subagents) emptyList() else listOf(ClaudeCodeCli.SUBAGENT_TOOL),
+                    workDir = workDir, timeout = t.policy.turnTimeout, maxBudgetUsd = budget,
+                )
+            }
+            // Дерево на target проекта, ход — на target слота: файлы и команды — через MCP-сервер дерева (D-50).
+            val request = config.remote?.let { r -> ok(r.apply(local, workDir), "ход с деревом на другом target") ?: return failLaunch(task, session, DiagCode.SESSION_FAILED) } ?: local
+            val facts = PromptFacts(
+                promptMode, composed.text.length.toLong(), composed.estimatedTokens, composed.sources, composed.omitted, composed.omittedTokens,
+                composed.reusedTokens, tag(bundle), t.policy.taskClass.name, route.model, route.effort, route.route, why,
+            )
+            commitSessions(listOf(SessionEvent.PromptPrepared(session, facts, clock.now())))
+            if (route.downgraded) {
+                taskNotify(task, "budget", NotificationCategory.WARNING, "Задача удешевлена", "подписка у предела: ${Words.taskClass(t.policy.taskClass.name)} — ${route.model ?: "модель аккаунта"}, усилие ${route.effort ?: "по умолчанию"}")
+            }
+            val step = ok(driver.launch(sessions, accounts, session, request), "сессия $session не запущена") ?: return failLaunch(task, session, DiagCode.SESSION_FAILED)
+            // Пачка 2 — после вызова: состояние сессии, факты аккаунтов, задача в работе.
+            batch {
+                commitSessions(step.events)
+                applyFacts(step.facts)
+                commitTasks(tasksLogic.start(tasks, task, clock.now()).valueOrNull().orEmpty())
+            }
+            // Сессия могла умереть уже при старте (target недоступен): задача не должна остаться
+            // RUNNING без живой сессии — реакция как при опросе (прогон выносливости 7 октября 2026).
+            val after = sessions.sessions.getValue(session)
+            if (after.state != SessionState.RUNNING && after.state != SessionState.STARTING) react(task, session, after.state)
+            else progress(task, NotificationCategory.PROGRESS, "Задача начата", "попытка $attempt · $slotName")
+            say(task, ChatRole.EVENT, "попытка $attempt · $slotName" + (switched?.let { " · передана с подписки у предела" } ?: ""), session)
+            switched?.let { sw ->
+                val from = accounts.subscriptions[sw.from]?.label ?: "прежняя подписка"
+                val other = if (slotExec != t.policy.executor) " (исполнитель ${slotExec.title} вместо ${t.policy.executor.title}, D-100)" else ""
+                notify("task:${task.value}:switch", NotificationCategory.WARNING, "Задача передана другой подписке: ${taskTitle(task)}", "«$from» у предела — продолжает «$slotName» с handoff$other")
+            }
+        } finally {
+            // Ошибка подготовки не удерживает допуск; внешний запуск уже
+            // передал резерв раннеру и здесь его освободить невозможно.
+            gate.abandonPreparation(session.value)
         }
     }
 
