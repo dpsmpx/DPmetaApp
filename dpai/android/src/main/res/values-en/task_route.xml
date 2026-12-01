@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="task_route_title">Refine facts and find API models</string>
+    <string name="task_route_intro">Manual inputs are estimates. Blank fields mean unknown. Candidates for IMPLEMENTER do not change the CLI executor, grant permission or start a model.</string>
+    <string name="task_route_lines">Estimated changed lines</string>
+    <string name="task_route_dependencies">Estimated affected dependencies</string>
+    <string name="task_route_architecture">Architectural change</string>
+    <string name="task_route_security">Security-sensitive</string>
+    <string name="task_route_irreversible">Hard to reverse</string>
+    <string name="task_route_novel">Novel solution needed</string>
+    <string name="task_route_checks">Automated checks available</string>
+    <string name="task_route_spec">Specification complete</string>
+    <string name="task_route_regression">Regression risk</string>
+    <string name="task_route_invalid">Enter a nonnegative integer or leave the field blank.</string>
+    <string name="task_route_audit">Independent audit required. This list does not establish auditor availability.</string>
+    <string name="task_route_confirm_preview">Use incomplete evidence for preview only</string>
+    <string name="task_route_loading">Loading model profiles…</string>
+    <string name="task_route_policy_error">Admission policy could not be read. Selection unavailable.</string>
+    <string name="task_route_no_policy">Configure the studio AI mode and allowed models first.</string>
+    <string name="task_route_candidates">Preliminary candidates: %1$d</string>
+    <string name="task_route_candidate_detail">%1$s · relative cost: %2$s · remaining calls: %3$s</string>
+    <string name="task_route_verified">Verified result available</string>
+    <string name="task_route_unverified">Verification unconfirmed</string>
+    <string name="task_route_reason_confirmation">confirmation required</string>
+    <string name="task_route_reason_independence">independence unproven</string>
+    <string name="task_route_reason_policy">not allowed by policy</string>
+    <string name="task_route_reason_profile">capabilities missing or stale</string>
+    <string name="task_route_reason_role">role unsupported</string>
+    <string name="task_route_reason_difficulty">difficulty unsupported or unknown</string>
+    <string name="task_route_reason_availability">availability unconfirmed</string>
+    <string name="task_route_reason_quota">quota exhausted</string>
+    <string name="task_route_reason_tools">required tools unsupported</string>
+    <string name="task_route_reason_context">context insufficient or unknown</string>
+    <string name="task_route_reason_code">code capability unconfirmed</string>
+    <string name="task_route_reason_reasoning">reasoning capability unconfirmed</string>
+    <string name="task_route_reason_verification">last applicable verification failed</string>
+</resources>
