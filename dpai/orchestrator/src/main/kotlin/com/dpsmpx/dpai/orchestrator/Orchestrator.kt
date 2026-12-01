@@ -1481,10 +1481,6 @@ class Orchestrator(
         val reviewer = t.policy.reviewer
         if (config.remote != null && reviewer != Executor.CLAUDE) return waiting(task, "${Review.label(role)} с деревом на другом target ведёт только Claude Code")
         if (reviewer == Executor.CLAUDE && "--json-schema" in unsupportedFlags[target].orEmpty()) return recordReviewFailure(task, role, attempt, null, "Claude Code на target $target не знает --json-schema: ответ ревью по схеме невозможен")
-        val diff = when (val d = taskDiff(task, Review.MAX_PATCH_CHARS)) {
-            is Outcome.Failure -> return recordReviewFailure(task, role, attempt, null, "изменения задачи не получены: ${d.errors.first().message}")
-            is Outcome.Success -> d.value
-        }
         val session = ids.next(IdKinds.SESSION)
         val lease = accountsLogic.lease(accounts, session, task, clock.now(), target, urgent = t.priority.ordinal <= Priority.HIGH.ordinal, executor = reviewer)
         if (lease is Outcome.Failure) return waiting(task, "${Review.label(role)} ждёт слот ${reviewer.title}: ${lease.errors.first().message}")
@@ -1496,45 +1492,58 @@ class Orchestrator(
                 model = t.policy.model.takeIf { t.policy.executor == reviewer }, effort = null, fallbackModel = null, subagents = true, route = "executor:${reviewer.key}",
             )
         }
-        batch {
-            commitAccounts(lease.valueOrNull()!!.events)
-            ok(sessionsLogic.create(sessions, accounts, session, "task:${task.value}:review:${role.name}:${t.retries}:$attempt", task, slot, target, ProviderSessionId.newUuid(random), clock.now(), review = role.name), "сессия ревью $task не создана")
-                ?.also { commitSessions(it.events) }
-        } ?: return releaseLease(session)
-        val workDir = treePath(task) ?: config.worktreeRoot
-        val prompt = Review.prompt(role, t.title, t.objective, diff, jsonInText = reviewer != Executor.CLAUDE)
-        val unknown = unsupportedFlags[target].orEmpty()
-        val local = if (reviewer != Executor.CLAUDE) {
-            // Только чтение (D-73): песочница read-only у Codex, режим plan у Gemini; вердикт — JSON в ответе (D-100).
-            ClaudeRequest(prompt, model = route.model, workDir = workDir, timeout = t.policy.turnTimeout, executor = reviewer, readOnly = true)
-        } else ClaudeRequest(
-            prompt, model = route.model,
-            effort = route.effort.takeIf { "--effort" !in unknown },
-            fallbackModel = route.fallbackModel.takeIf { "--fallback-model" !in unknown },
-            permissionMode = ClaudeCodeCli.TURN_PERMISSION_MODE,
-            tools = Review.TOOLS, disallowedTools = listOf(ClaudeCodeCli.SUBAGENT_TOOL), jsonSchema = Review.SCHEMA,
-            workDir = workDir, timeout = t.policy.turnTimeout, maxBudgetUsd = t.policy.maxBudgetUsdCents?.let { BigDecimal(it).movePointLeft(2) },
-        )
-        // Дерево на другом target (D-50): его MCP-сервер умеет и писать — у ревью эти инструменты запрещены.
-        val request = config.remote?.let { r ->
-            ok(r.apply(local, workDir ?: "."), "ревью с деревом на другом target")?.let { it.copy(disallowedTools = it.disallowedTools + Review.remoteWriteTools()) }
-                ?: return failReviewLaunch(task, role, attempt, session, "маршрут к дереву на другом target не собран")
-        } ?: local
-        val facts = PromptFacts(
-            PromptMode.FULL, prompt.length.toLong(), com.dpsmpx.dpai.contexts.TokenEstimate.of(prompt), 1,
-            context = "review:${role.name}", taskClass = t.policy.taskClass.name, model = route.model, effort = route.effort, route = route.route,
-            why = "${Review.label(role)}, попытка $attempt",
-        )
-        commitSessions(listOf(SessionEvent.PromptPrepared(session, facts, clock.now())))
-        val step = ok(driver.launch(sessions, accounts, session, request), "ревью $session не запущено") ?: return failReviewLaunch(task, role, attempt, session, "сессия ревью не запущена")
-        batch {
-            commitSessions(step.events)
-            applyFacts(step.facts)
+        val gate = AiAdmission.global
+        when (val admitted = TaskLaunchAdmission.prepare(gate, session, target, reviewer, route)) {
+            is Outcome.Failure -> return waiting(task, "${Review.label(role)} ждёт: ${admitted.errors.first().message}", DiagCode.OPERATION_NOT_ALLOWED)
+            is Outcome.Success -> Unit
         }
-        lastWaiting.remove(task)
-        val after = sessions.sessions.getValue(session)
-        if (after.state != SessionState.RUNNING && after.state != SessionState.STARTING) react(task, session, after.state)
-        else progress(task, NotificationCategory.PROGRESS, "Ревью начато", "${Review.label(role)}, попытка $attempt")
+        try {
+            val diff = when (val d = taskDiff(task, Review.MAX_PATCH_CHARS)) {
+                is Outcome.Failure -> return recordReviewFailure(task, role, attempt, null, "изменения задачи не получены: ${d.errors.first().message}")
+                is Outcome.Success -> d.value
+            }
+            batch {
+                commitAccounts(lease.valueOrNull()!!.events)
+                ok(sessionsLogic.create(sessions, accounts, session, "task:${task.value}:review:${role.name}:${t.retries}:$attempt", task, slot, target, ProviderSessionId.newUuid(random), clock.now(), review = role.name), "сессия ревью $task не создана")
+                    ?.also { commitSessions(it.events) }
+            } ?: return releaseLease(session)
+            val workDir = treePath(task) ?: config.worktreeRoot
+            val prompt = Review.prompt(role, t.title, t.objective, diff, jsonInText = reviewer != Executor.CLAUDE)
+            val unknown = unsupportedFlags[target].orEmpty()
+            val local = if (reviewer != Executor.CLAUDE) {
+                // Только чтение (D-73): песочница read-only у Codex, режим plan у Gemini; вердикт — JSON в ответе (D-100).
+                ClaudeRequest(prompt, model = route.model, workDir = workDir, timeout = t.policy.turnTimeout, executor = reviewer, readOnly = true)
+            } else ClaudeRequest(
+                prompt, model = route.model,
+                effort = route.effort.takeIf { "--effort" !in unknown },
+                fallbackModel = route.fallbackModel.takeIf { "--fallback-model" !in unknown },
+                permissionMode = ClaudeCodeCli.TURN_PERMISSION_MODE,
+                tools = Review.TOOLS, disallowedTools = listOf(ClaudeCodeCli.SUBAGENT_TOOL), jsonSchema = Review.SCHEMA,
+                workDir = workDir, timeout = t.policy.turnTimeout, maxBudgetUsd = t.policy.maxBudgetUsdCents?.let { BigDecimal(it).movePointLeft(2) },
+            )
+            // Дерево на другом target (D-50): его MCP-сервер умеет и писать — у ревью эти инструменты запрещены.
+            val request = config.remote?.let { r ->
+                ok(r.apply(local, workDir ?: "."), "ревью с деревом на другом target")?.let { it.copy(disallowedTools = it.disallowedTools + Review.remoteWriteTools()) }
+                    ?: return failReviewLaunch(task, role, attempt, session, "маршрут к дереву на другом target не собран")
+            } ?: local
+            val facts = PromptFacts(
+                PromptMode.FULL, prompt.length.toLong(), com.dpsmpx.dpai.contexts.TokenEstimate.of(prompt), 1,
+                context = "review:${role.name}", taskClass = t.policy.taskClass.name, model = route.model, effort = route.effort, route = route.route,
+                why = "${Review.label(role)}, попытка $attempt",
+            )
+            commitSessions(listOf(SessionEvent.PromptPrepared(session, facts, clock.now())))
+            val step = ok(driver.launch(sessions, accounts, session, request), "ревью $session не запущено") ?: return failReviewLaunch(task, role, attempt, session, "сессия ревью не запущена")
+            batch {
+                commitSessions(step.events)
+                applyFacts(step.facts)
+            }
+            lastWaiting.remove(task)
+            val after = sessions.sessions.getValue(session)
+            if (after.state != SessionState.RUNNING && after.state != SessionState.STARTING) react(task, session, after.state)
+            else progress(task, NotificationCategory.PROGRESS, "Ревью начато", "${Review.label(role)}, попытка $attempt")
+        } finally {
+            gate.abandonPreparation(session.value)
+        }
     }
 
     /** Ревью не запустилось после создания сессии: сессия снята, итог — без ревью с причиной. */
