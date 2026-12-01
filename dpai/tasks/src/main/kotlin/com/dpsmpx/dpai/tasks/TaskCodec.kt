@@ -29,6 +29,7 @@ import kotlin.time.Duration.Companion.milliseconds
 object TaskCodec {
     const val STATE_FORMAT = "dpai.tasks-state"
     /**
+     * v9 — явный нижний предел сложности для маршрутизации (D-198);
      * v8 — исполнитель задачи и ревью в политике (`executor`,
      * `reviewExecutor`, D-100; пишутся, только если не Claude и если
      * заданы); v7 — слот, с которого задачу перенесли (`excludedSlot`, D-77; пишется,
@@ -40,7 +41,7 @@ object TaskCodec {
      * если заданы); v2 — заявленная область задачи (`scope`); v1 читается,
      * область неизвестна.
      */
-    const val STATE_VERSION = 8
+    const val STATE_VERSION = 9
 
     fun type(e: TaskEvent): EventType = when (e) {
         is TaskEvent.Created -> EventType.TASK_CREATED
@@ -181,7 +182,7 @@ object TaskCodec {
     // ---- снимок ----
 
     fun encodeState(s: TasksState): JsonObject = JsonObject(
-        linkedMapOf(*FormatHeader.write(STATE_FORMAT, STATE_VERSION), "tasks" to JsonArray(s.tasks.values.sortedBy { it.id.value }.map(::encodeRecord))),
+        linkedMapOf(*FormatHeader.write(STATE_FORMAT, if (s.tasks.values.any { it.policy.minimumDifficulty != TaskDifficulty.TRIVIAL }) STATE_VERSION else 8), "tasks" to JsonArray(s.tasks.values.sortedBy { it.id.value }.map(::encodeRecord))),
     )
 
     private fun encodeRecord(t: TaskRecord): JsonObject = obj(
