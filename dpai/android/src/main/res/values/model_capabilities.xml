@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="model_caps_title">Возможности модели</string>
+    <string name="model_caps_intro">Ручные значения — оценки, а не наблюдения. Пустое число означает неизвестное. Стоимость относительная: используйте одну шкалу для всех моделей. Подтверждённые результаты только для чтения.</string>
+    <string name="model_caps_roles">Роли исполнителя</string>
+    <string name="model_caps_tools_known">Инструменты известны</string>
+    <string name="model_caps_tools">Имена инструментов через запятую</string>
+    <string name="model_caps_context">Контекст, токенов</string>
+    <string name="model_caps_complexity">Максимальная сложность (1–5)</string>
+    <string name="model_caps_cost">Относительная стоимость (1–1000000)</string>
+    <string name="model_caps_remaining">Остаток запросов</string>
+    <string name="model_caps_code">Работа с кодом</string>
+    <string name="model_caps_reasoning">Рассуждение</string>
+    <string name="model_caps_availability">Доступность</string>
+    <string name="model_caps_evidence">Результаты проверок: %1$d</string>
+    <string name="model_caps_result">Сложность %1$d · %2$s</string>
+    <string name="model_caps_unknown">Неизвестно</string>
+    <string name="model_caps_yes">Да</string>
+    <string name="model_caps_no">Нет</string>
+    <string name="model_caps_save">Сохранить</string>
+    <string name="model_caps_invalid">Проверьте диапазоны чисел и имена инструментов.</string>
+</resources>
