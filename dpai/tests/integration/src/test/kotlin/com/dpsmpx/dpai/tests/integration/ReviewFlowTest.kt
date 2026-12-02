@@ -197,7 +197,9 @@ class ReviewFlowTest {
         assertTrue(orchestrator.prepareApiLaunch(plan, profiles, facts) is Outcome.Failure)
         assertTrue(orchestrator.sessions.sessions.isEmpty())
         other.release()
-        orchestrator.prepareApiLaunch(plan, profiles, facts).valueOrNull()!!.use { ready ->
+        val prepared = orchestrator.prepareApiLaunch(plan, profiles, facts).valueOrNull()!!
+        val bindingHash = "a".repeat(64)
+        prepared.use { ready ->
             assertEquals(1, gate.active())
             assertTrue(orchestrator.checkPreparedApiTask(ready, profiles).isSuccess)
             assertTrue(orchestrator.checkPreparedApiTask(ready, emptyList()) is Outcome.Failure)
@@ -205,6 +207,14 @@ class ReviewFlowTest {
             assertTrue(orchestrator.checkPreparedApiTask(ready.copy(tree = ready.tree.copy(path = "/wrong")), profiles) is Outcome.Failure)
             assertEquals(ready.session, ready.tree.owner)
             assertTrue(File(ready.tree.path, "README.md").isFile)
+            assertTrue(orchestrator.checkPreparedApiBaseline(ready).isSuccess)
+            val identity = com.dpsmpx.dpai.orchestrator.ApiTaskRunIdentity(plan.project, task, ready.session,
+                ready.tree.id, plan.target, ref, bindingHash, ready.baseHead)
+            assertTrue(ready.journal.begin(identity).isSuccess)
+            File(ready.tree.path, "README.md").appendText("API change\n")
+            assertTrue(orchestrator.checkPreparedApiBaseline(ready) is Outcome.Failure)
+            assertTrue(ready.journal.settle(identity, null).isSuccess)
+            assertTrue(orchestrator.inspectReportedApiTask(ready.session, bindingHash) is Outcome.Failure, "резерв ещё занят")
             val record = orchestrator.sessions.sessions.getValue(ready.session)
             assertEquals(ref, record.apiModel)
             assertEquals(null, record.slot)
@@ -215,8 +225,14 @@ class ReviewFlowTest {
             assertEquals(emptyList(), orchestrator.invariants())
         }
         assertEquals(0, gate.active())
+        assertEquals(listOf("README.md"), orchestrator.inspectReportedApiTask(prepared.session, bindingHash).valueOrNull()!!.observedPaths)
+        assertTrue(orchestrator.inspectReportedApiTask(prepared.session, "b".repeat(64)) is Outcome.Failure)
+        val outside = File(prepared.tree.path, "outside.txt").apply { writeText("outside") }
+        assertTrue(orchestrator.inspectReportedApiTask(prepared.session, bindingHash) is Outcome.Failure)
+        assertTrue(outside.delete())
         boot()
         orchestrator.recover { null }
+        assertEquals(listOf("README.md"), orchestrator.inspectReportedApiTask(prepared.session, bindingHash).valueOrNull()!!.observedPaths)
         assertEquals(TaskState.RUNNING, task(task).state)
         assertEquals(com.dpsmpx.dpai.core.state.SessionState.RECOVERY_PENDING, orchestrator.sessions.sessions.values.single().state)
         assertEquals(emptyList(), orchestrator.invariants())
