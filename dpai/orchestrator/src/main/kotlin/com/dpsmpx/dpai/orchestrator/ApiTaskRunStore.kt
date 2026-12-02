@@ -51,32 +51,63 @@ data class ApiTaskRunRecord(val identity: ApiTaskRunIdentity, val phase: ApiTask
 class ApiTaskRunStore(private val documents: DocumentStore) {
     fun read(session: SessionId): Outcome<ApiTaskRunRecord?> = synchronized(lock) { readLocked(session) }
 
+    /** Маркер задачи записывается первым: новый SessionId не обходит незавершённый ход. */
+    fun readTask(task: TaskId): Outcome<ApiTaskRunRecord?> = synchronized(lock) { readTaskLocked(task) }
+
     fun begin(identity: ApiTaskRunIdentity): Outcome<Unit> = synchronized(lock) {
         when (val previous = readLocked(identity.session)) {
-            is Outcome.Failure -> previous
-            is Outcome.Success -> if (previous.value != null) conflict()
-                else save(ApiTaskRunRecord(identity, ApiTaskRunPhase.STARTED))
+            is Outcome.Failure -> return@synchronized previous
+            is Outcome.Success -> if (previous.value != null) return@synchronized conflict()
+        }
+        when (val previous = readTaskLocked(identity.task)) {
+            is Outcome.Failure -> return@synchronized previous
+            is Outcome.Success -> if (previous.value != null) return@synchronized conflict()
+        }
+        val record = ApiTaskRunRecord(identity, ApiTaskRunPhase.STARTED)
+        // Две записи не являются общей транзакцией. Отказ второй оставляет
+        // маркер задачи и блокирует повтор, но не разрешает сетевой вызов.
+        when (val fenced = save(taskKey(identity.task), record)) {
+            is Outcome.Failure -> fenced
+            is Outcome.Success -> save(key(identity.session), record)
         }
     }
 
     fun settle(identity: ApiTaskRunIdentity, reason: DiagCode?): Outcome<Unit> = synchronized(lock) {
-        when (val previous = readLocked(identity.session)) {
+        when (val previous = readTaskLocked(identity.task)) {
             is Outcome.Failure -> previous
             is Outcome.Success -> {
                 val record = previous.value
                 if (record == null || record.identity != identity || record.phase != ApiTaskRunPhase.STARTED) conflict()
-                else save(ApiTaskRunRecord(identity, if (reason == null) ApiTaskRunPhase.REPORTED else ApiTaskRunPhase.RECONCILE, reason))
+                else save(key(identity.session), ApiTaskRunRecord(identity, if (reason == null) ApiTaskRunPhase.REPORTED else ApiTaskRunPhase.RECONCILE, reason))
             }
         }
     }
 
-    private fun save(record: ApiTaskRunRecord): Outcome<Unit> = when (val saved = documents.write(key(record.identity.session), encode(record))) {
+    private fun save(key: String, record: ApiTaskRunRecord): Outcome<Unit> = when (val saved = documents.write(key, encode(record))) {
         is Outcome.Failure -> saved
         is Outcome.Success -> Outcome.success(Unit, saved.diagnostics)
     }
 
-    private fun readLocked(session: SessionId): Outcome<ApiTaskRunRecord?> {
-        val document = when (val result = documents.read(key(session))) {
+    private fun readTaskLocked(task: TaskId): Outcome<ApiTaskRunRecord?> {
+        val marker = when (val result = readRecord(taskKey(task))) {
+            is Outcome.Failure -> return result
+            is Outcome.Success -> result.value ?: return Outcome.success(null)
+        }
+        if (marker.identity.task != task || marker.phase != ApiTaskRunPhase.STARTED) return conflict()
+        return when (val run = readLocked(marker.identity.session)) {
+            is Outcome.Failure -> run
+            is Outcome.Success -> if (run.value?.identity == marker.identity) run
+                else Outcome.failure(DiagCode.STATE_CONFLICT, "маркер задачи записан, но намерение сессии отсутствует или не совпадает; требуется сверка")
+        }
+    }
+
+    private fun readLocked(session: SessionId): Outcome<ApiTaskRunRecord?> = when (val result = readRecord(key(session))) {
+        is Outcome.Failure -> result
+        is Outcome.Success -> if (result.value?.identity?.session.let { it == null || it == session }) result else conflict()
+    }
+
+    private fun readRecord(key: String): Outcome<ApiTaskRunRecord?> {
+        val document = when (val result = documents.read(key)) {
             is Outcome.Failure -> return result
             is Outcome.Success -> {
                 if (result.diagnostics.any { it.code == DiagCode.STORAGE_RECOVERED_LKG } || result.value?.fromLastKnownGood == true)
@@ -85,8 +116,7 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
             }
         }
         return try {
-            val record = decode(document.content)
-            if (record.identity.session != session) conflict() else Outcome.success(record)
+            Outcome.success(decode(document.content))
         } catch (_: RuntimeException) { Outcome.failure(DiagCode.STORAGE_CORRUPTED, "неверный документ намерения API-хода") }
     }
 
@@ -111,6 +141,7 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
 
     private fun <T> conflict(): Outcome<T> = Outcome.failure(DiagCode.STATE_CONFLICT, "намерение API-сессии уже существует или не соответствует ходу")
     private fun key(session: SessionId) = "api-run-" + session.value.lowercase()
+    private fun taskKey(task: TaskId) = "api-task-" + task.value.lowercase()
 
     companion object { private val lock = Any() }
 }
