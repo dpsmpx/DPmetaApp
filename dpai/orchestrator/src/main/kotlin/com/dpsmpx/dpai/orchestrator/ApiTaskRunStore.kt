@@ -89,7 +89,7 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
     }
 
     /** Свидетельство проверочного прогона, не разрешение на снятие маркера. */
-    fun recordVerification(identity: ApiTaskRunIdentity, report: com.dpsmpx.dpai.verification.VerificationReport): Outcome<Unit> = synchronized(lock) {
+    fun recordVerification(identity: ApiTaskRunIdentity, report: com.dpsmpx.dpai.verification.VerificationReport, fingerprint: String): Outcome<Unit> = synchronized(lock) {
         when (val run = readTaskLocked(identity.task)) {
             is Outcome.Failure -> return@synchronized run
             is Outcome.Success -> {
@@ -97,12 +97,12 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
                 if (record.identity != identity || record.phase != ApiTaskRunPhase.REPORTED) return@synchronized conflict()
             }
         }
-        if (identity.baseHead == null || report.commit != identity.baseHead || report.project != identity.project)
+        if (identity.baseHead == null || report.commit != identity.baseHead || report.project != identity.project || !fingerprint.matches(Regex("[a-f0-9]{64}")))
             return@synchronized conflict()
-        val document = JsonObject.of("format" to JsonString("dpai.api-task-verification"), "version" to JsonNumber.of(1),
+        val document = JsonObject.of("format" to JsonString("dpai.api-task-verification"), "version" to JsonNumber.of(2),
             "run" to encode(ApiTaskRunRecord(identity, ApiTaskRunPhase.REPORTED)),
             "level" to JsonString(report.level.name), "verdict" to JsonString(report.verdict.name),
-            "reportHash" to JsonString(report.hash.hex))
+            "reportHash" to JsonString(report.hash.hex), "fingerprint" to JsonString(fingerprint))
         when (val saved = documents.write("api-verify-" + identity.session.value.lowercase(), document)) {
             is Outcome.Failure -> saved
             is Outcome.Success -> Outcome.success(Unit, saved.diagnostics)
