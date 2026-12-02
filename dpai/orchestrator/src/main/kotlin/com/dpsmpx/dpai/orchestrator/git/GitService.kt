@@ -74,7 +74,7 @@ class GitService(private val host: ProcessHost, private val commands: GitCommand
      * Отпечаток наблюдаемого Git-вывода, не снимок всей ФС. Не пишет индекс.
      * Ограничение объёма и числа файлов: неполный вывод не принимается.
      */
-    fun apiFingerprint(path: String, scope: Set<String>): Outcome<Pair<GitStatus, String>> {
+    fun apiFingerprint(path: String, scope: Set<String>, requireStaged: Boolean = false): Outcome<Pair<GitStatus, String>> {
         fun denied(message: String): Outcome<Pair<GitStatus, String>> = Outcome.failure(DiagCode.GIT_OUTPUT_INVALID, message)
         val first = when (val r = run(GitOp.API_STATUS, path)) {
             is Outcome.Failure -> return r
@@ -87,6 +87,11 @@ class GitService(private val host: ProcessHost, private val commands: GitCommand
                         fields.subList(3, 6).any { mode -> mode !in setOf("000000", "100644", "100755") }
                 } })
             return denied("неоднозначный статус дерева API-задачи")
+        // Для будущего commit разрешён только полностью подготовленный индекс:
+        // staged A/M/D, ни одного unstaged или нового неотслеживаемого файла.
+        if (requireStaged && first.any { it.startsWith("? ") ||
+                it.startsWith("1 ") && it.split(' ', limit = 3).getOrNull(1)?.matches(Regex("[AMD][.]")) != true })
+            return denied("индекс API-задачи не полностью подготовлен")
         val status = when (val r = GitStatus.parse(first)) {
             is Outcome.Failure -> return r
             is Outcome.Success -> r.value

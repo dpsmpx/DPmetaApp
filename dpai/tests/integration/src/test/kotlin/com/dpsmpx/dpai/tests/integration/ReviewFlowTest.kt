@@ -263,6 +263,19 @@ class ReviewFlowTest {
         // И успешный повтор заменяет старое свидетельство актуальным.
         val rerun = orchestrator.verifyReportedApiTask(orchestrator.inspectReportedApiTask(prepared.session, bindingHash).valueOrNull()!!).valueOrNull()!!
         assertEquals(rerun.hash.hex, orchestrator.inspectVerifiedApiTask(prepared.session, bindingHash).valueOrNull()!!.reportHash)
+        assertTrue(orchestrator.inspectVerifiedApiTask(prepared.session, bindingHash, requireStaged = true) is Outcome.Failure)
+        val beforeStage = orchestrator.inspectReportedApiTask(prepared.session, bindingHash).valueOrNull()!!
+        assertTrue(orchestrator.stageReportedApiTask(beforeStage.copy(observedPaths = emptyList())) is Outcome.Failure)
+        val staged = orchestrator.stageReportedApiTask(beforeStage).valueOrNull()!!
+        assertEquals(beforeStage.observedPaths, staged.observedPaths)
+        assertTrue(beforeStage.fingerprint != staged.fingerprint)
+        assertEquals(staged, orchestrator.inspectReportedApiTask(prepared.session, bindingHash, requireStaged = true).valueOrNull())
+        assertTrue(orchestrator.inspectVerifiedApiTask(prepared.session, bindingHash) is Outcome.Failure)
+        assertTrue(orchestrator.verifyReportedApiTask(beforeStage) is Outcome.Failure)
+        val stagedReport = orchestrator.verifyReportedApiTask(staged).valueOrNull()!!
+        assertEquals(stagedReport.hash.hex, orchestrator.inspectVerifiedApiTask(prepared.session, bindingHash, requireStaged = true).valueOrNull()!!.reportHash)
+        assertEquals(prepared.baseHead, staged.head)
+        assertEquals(original, readme.readText())
         assertEquals(listOf("README.md"), orchestrator.inspectReportedApiTask(prepared.session, bindingHash).valueOrNull()!!.observedPaths)
         assertEquals(TaskState.RUNNING, task(task).state)
         assertEquals(com.dpsmpx.dpai.core.state.SessionState.RECOVERY_PENDING, orchestrator.sessions.sessions.values.single().state)

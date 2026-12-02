@@ -69,6 +69,18 @@ class GitLogicTest {
         assertIs<Outcome.Failure>(c.argv(GitOp.API_UNTRACKED_DIFF, "/project", listOf("./a", "./b"), clock.now()))
     }
 
+    @Test fun apiAddUsesLiteralRelativePathsAndRequiresExplicitFiles() {
+        val c = GitCommands(ApprovalLedger())
+        val argv = c.argv(GitOp.API_ADD, "/project", listOf("a[1].txt", ":(glob)*"), clock.now()).valueOrNull()!!
+        assertTrue("--literal-pathspecs" in argv)
+        assertTrue("--no-optional-locks" !in argv)
+        assertEquals(listOf("add", "--", "a[1].txt", ":(glob)*"), argv.takeLast(4))
+        assertEquals(ActionLevel.REVERSIBLE, GitOp.API_ADD.level)
+        for (paths in listOf(emptyList(), listOf("/absolute"), listOf("../other"), listOf("dir/"), listOf("."), listOf("--all"))) {
+            assertIs<Outcome.Failure>(c.argv(GitOp.API_ADD, "/project", paths, clock.now()))
+        }
+    }
+
     @Test
     fun porcelainV2IsParsedStrictly() {
         val lines = listOf(
@@ -140,7 +152,7 @@ class GitLogicTest {
         // Без разрушительных флагов в обычных операциях.
         for (op in GitOp.entries.filter { !it.destructive }) {
             val args = when (op) {
-                GitOp.COMMIT, GitOp.WORKTREE_REMOVE, GitOp.MERGE, GitOp.BRANCH_CREATE, GitOp.ADD, GitOp.PUSH, GitOp.GREP -> listOf("x")
+                GitOp.COMMIT, GitOp.WORKTREE_REMOVE, GitOp.MERGE, GitOp.BRANCH_CREATE, GitOp.ADD, GitOp.API_ADD, GitOp.PUSH, GitOp.GREP -> listOf("x")
                 GitOp.WORKTREE_ADD -> listOf("/p", "b")
                 GitOp.MERGE_BASE, GitOp.MERGES_BETWEEN -> listOf("main", "HEAD")
                 GitOp.DIFF_FROM, GitOp.DIFF_STAT_FROM, GitOp.REV_PARSE -> listOf("main")

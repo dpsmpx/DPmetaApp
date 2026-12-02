@@ -52,6 +52,8 @@ enum class GitOp(val level: ActionLevel) {
     DIFF_FILES(ActionLevel.READ),
     /** Строгие наблюдения для API-задачи: без записи индекса. */
     API_STATUS(ActionLevel.READ), API_DIFF(ActionLevel.READ), API_INDEX_DIFF(ActionLevel.READ), API_UNTRACKED_DIFF(ActionLevel.READ),
+    /** Индекс API-задачи — только явно названные буквальные пути. */
+    API_ADD(ActionLevel.REVERSIBLE),
     ;
 
     /** Прежние признаки для вызывающего кода, вычисляются из единого уровня. */
@@ -86,6 +88,9 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
         if (args.size !in need) return Outcome.failure(DiagCode.VALUE_INVALID, "у ${op.name} аргументов ${need.first}…${need.last}, дано ${args.size}", worktree)
         if (op == GitOp.DIFF_FILES && !args.first().matches(Regex("[a-fA-F0-9]{40}|[a-fA-F0-9]{64}")))
             return Outcome.failure(DiagCode.VALUE_INVALID, "diff требует точный хеш коммита")
+        if (op == GitOp.API_ADD && args.any { p ->
+            p.any { it == '\\' || it == '"' } || p.split('/').any { it.isEmpty() || it == "." || it == ".." }
+        }) return Outcome.failure(DiagCode.VALUE_INVALID, "API add требует однозначные относительные пути")
         val tail: List<String> = when (op) {
             GitOp.STATUS -> listOf("status", "--porcelain=v2", "--branch")
             GitOp.API_STATUS -> listOf("status", "--porcelain=v2", "--branch", "--no-renames", "--untracked-files=all", "--ignore-submodules=none")
@@ -105,7 +110,7 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
             GitOp.REV_PARSE -> listOf("rev-parse", "--verify", "--quiet", "${args.single()}^{commit}")
             GitOp.GREP -> listOf("grep", "-n", "-I", "--no-color", "--full-name", "-w", "-E", "-e", args[0], "--") + args.drop(1)
             GitOp.FETCH -> listOf("fetch", "--no-recurse-submodules", "--") + args
-            GitOp.ADD -> listOf("add", "--") + args
+            GitOp.ADD, GitOp.API_ADD -> listOf("add", "--") + args
             // Сообщение передаёт GitService через stdin: Windows shell не раскрывает текст задачи (O-06).
             GitOp.COMMIT -> listOf("commit", "--no-verify", "-F", "-")
             GitOp.BRANCH_CREATE -> listOf("branch", "--") + args
@@ -120,7 +125,7 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
             GitOp.BRANCH_DELETE_FORCE -> listOf("branch", "-D", "--") + args
             GitOp.WORKTREE_REMOVE_FORCE -> listOf("worktree", "remove", "--force", "--", args.single())
         }
-        val read = (if (op in READ_ONLY) READ_OPTIONS else emptyList()) + if (op == GitOp.DIFF_FILES) listOf("--literal-pathspecs") else emptyList()
+        val read = (if (op in READ_ONLY) READ_OPTIONS else emptyList()) + if (op in setOf(GitOp.DIFF_FILES, GitOp.API_ADD)) listOf("--literal-pathspecs") else emptyList()
         val paths = if (op in PATH_OUTPUT) UNQUOTED_PATHS else emptyList()
         return Outcome.success(listOf(git) + read + HARDENING + paths + listOf("-C", worktree) + tail)
     }
@@ -158,7 +163,7 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
          */
         private val ARITY: Map<GitOp, IntRange> = mapOf(
             GitOp.DIFF_FILES to 2..51,
-            GitOp.API_STATUS to 0..0, GitOp.API_DIFF to 0..0, GitOp.API_INDEX_DIFF to 0..0, GitOp.API_UNTRACKED_DIFF to 1..1,
+            GitOp.API_STATUS to 0..0, GitOp.API_DIFF to 0..0, GitOp.API_INDEX_DIFF to 0..0, GitOp.API_UNTRACKED_DIFF to 1..1, GitOp.API_ADD to 1..500,
             GitOp.STATUS to 0..0, GitOp.DIFF to 0..50, GitOp.LOG to 0..0, GitOp.HEAD to 0..0, GitOp.MERGE_BASE to 2..2, GitOp.DIFF_FROM to 1..2, GitOp.DIFF_STAT_FROM to 1..2, GitOp.MERGES_BETWEEN to 2..2, GitOp.WORKTREE_LIST to 0..0, GitOp.REV_PARSE to 1..1, GitOp.GREP to 1..51, GitOp.FETCH to 0..2,
             GitOp.ADD to 1..1000, GitOp.COMMIT to 1..1, GitOp.BRANCH_CREATE to 1..2, GitOp.WORKTREE_ADD to 2..3,
             GitOp.WORKTREE_REMOVE to 1..1, GitOp.MERGE to 1..1, GitOp.MERGE_ABORT to 0..0, GitOp.PUSH to 1..2, GitOp.RESET_HARD to 0..1,

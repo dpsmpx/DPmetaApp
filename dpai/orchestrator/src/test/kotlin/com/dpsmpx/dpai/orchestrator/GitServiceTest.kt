@@ -128,6 +128,29 @@ class GitServiceTest {
     }
 
     @Test
+    fun apiStageRequiresOwnerAndDoesNotExpandPathspec() {
+        val r = repo()
+        val session = ids.next(IdKinds.SESSION)
+        val wt = worktree(r, "api", session)
+        val path = state.worktrees.getValue(wt).path
+        File(path, "a[1].txt").writeText("literal\n")
+        val other = File(path, "a1.txt").apply { writeText("other\n") }
+        val scope = setOf("a[1].txt", "a1.txt")
+        assertIs<Outcome.Failure>(git.apiFingerprint(path, scope, requireStaged = true))
+        assertIs<Outcome.Failure>(git.write(state, wt, ids.next(IdKinds.SESSION), GitOp.API_ADD, listOf("a[1].txt")))
+        assertTrue(git.write(state, wt, session, GitOp.API_ADD, listOf("a[1].txt")).isSuccess)
+        val observed = git.apiFingerprint(path, scope).valueOrNull()!!.first
+        assertEquals(listOf("a[1].txt"), observed.changed)
+        assertEquals(listOf("a1.txt"), observed.untracked)
+        assertIs<Outcome.Failure>(git.apiFingerprint(path, scope, requireStaged = true))
+        assertTrue(other.delete())
+        val staged = git.apiFingerprint(path, scope, requireStaged = true).valueOrNull()!!
+        File(path, "a[1].txt").appendText("unstaged\n")
+        assertIs<Outcome.Failure>(git.apiFingerprint(path, scope, requireStaged = true))
+        assertTrue(staged.second != git.apiFingerprint(path, scope).valueOrNull()!!.second)
+    }
+
+    @Test
     fun parallelSessionsDoNotCorruptEachOthersWorktrees() {
         val r = repo()
         val sessions = List(4) { ids.next(IdKinds.SESSION) }

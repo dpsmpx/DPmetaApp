@@ -1029,7 +1029,7 @@ class Orchestrator(
      * не запускает проверочные команды и не меняет RUNNING.
      * expectedBindingHash собирает доверенный адаптер из свежей привязки места.
      */
-    fun inspectReportedApiTask(session: SessionId, expectedBindingHash: String): Outcome<ApiTaskResultEvidence> {
+    fun inspectReportedApiTask(session: SessionId, expectedBindingHash: String, requireStaged: Boolean = false): Outcome<ApiTaskResultEvidence> {
         fun denied(message: String): Outcome<ApiTaskResultEvidence> = Outcome.failure(DiagCode.STATE_CONFLICT, message)
         if (journal.isBroken || pending != null || externalPause() || aiAdmission.active() != 0)
             return denied("контур или модель ещё заняты")
@@ -1058,11 +1058,46 @@ class Orchestrator(
         val scope = task.scope ?: return denied("нет области записи")
         val g = git ?: return denied("Git недоступен")
         if (run.phase != ApiTaskRunPhase.REPORTED) return denied("нормальный ответ API не подтверждён")
-        val (status, fingerprint) = when (val observed = g.apiFingerprint(tree.path, scope)) {
+        val (status, fingerprint) = when (val observed = g.apiFingerprint(tree.path, scope, requireStaged)) {
             is Outcome.Failure -> return observed
             is Outcome.Success -> observed.value
         }
         return ApiTaskResultEvidence.inspect(run, tree.branch, scope, status, fingerprint)
+    }
+
+    /**
+     * Отдельный этап подготовки индекса перед принятием результата.
+     * Не делает commit, не снимает маркер и не меняет lifecycle. Старое
+     * свидетельство отзывается до первой записи индекса; даже при сбое
+     * или изменении набора файлов нужно заново сверить и проверить дерево.
+     * Внешний Git/ФС не под нашим замком: это не атомарный снимок.
+     */
+    fun stageReportedApiTask(expected: ApiTaskResultEvidence): Outcome<ApiTaskResultEvidence> {
+        val identity = expected.run.identity
+        val current = when (val checked = inspectReportedApiTask(identity.session, identity.bindingHash)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value
+        }
+        if (current != expected || current.fingerprint == null || current.observedPaths.isEmpty() || aiAdmission.failure() != null)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "нет актуального набора изменений для индекса API-задачи")
+        val tree = taskWorktree(identity.task) ?: return Outcome.failure(DiagCode.WORKTREE_MISSING, "нет дерева API-задачи")
+        val g = git ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "Git недоступен")
+        val store = documents ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет хранилища намерений")
+        when (val invalidated = ApiTaskRunStore(store).invalidateVerification(identity)) {
+            is Outcome.Failure -> return invalidated
+            is Outcome.Success -> Unit
+        }
+        when (val staged = g.write(worktrees, tree.id, identity.session, GitOp.API_ADD, current.observedPaths)) {
+            is Outcome.Failure -> return staged
+            is Outcome.Success -> Unit
+        }
+        val after = when (val checked = inspectReportedApiTask(identity.session, identity.bindingHash, requireStaged = true)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value
+        }
+        if (after.observedPaths != current.observedPaths)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "набор изменений при подготовке индекса изменился; требуется сверка")
+        return Outcome.success(after)
     }
 
     /**
@@ -1114,8 +1149,8 @@ class Orchestrator(
      * Повторная сверка подтверждённого отчёта, в том числе после перезапуска.
      * Не меняет lifecycle: перед commit ещё нужна отдельная граница принятия.
      */
-    fun inspectVerifiedApiTask(session: SessionId, expectedBindingHash: String): Outcome<ApiTaskVerificationReceipt> {
-        val evidence = when (val checked = inspectReportedApiTask(session, expectedBindingHash)) {
+    fun inspectVerifiedApiTask(session: SessionId, expectedBindingHash: String, requireStaged: Boolean = false): Outcome<ApiTaskVerificationReceipt> {
+        val evidence = when (val checked = inspectReportedApiTask(session, expectedBindingHash, requireStaged)) {
             is Outcome.Failure -> return checked
             is Outcome.Success -> checked.value
         }
