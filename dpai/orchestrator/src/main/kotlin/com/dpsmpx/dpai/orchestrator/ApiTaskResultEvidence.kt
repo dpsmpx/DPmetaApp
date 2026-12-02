@@ -14,9 +14,10 @@ data class ApiTaskResultEvidence(
     val branch: String,
     val head: String,
     val observedPaths: List<String>,
+    val fingerprint: String? = null,
 ) {
     companion object {
-        fun inspect(run: ApiTaskRunRecord, branch: String, scope: Set<String>, status: GitStatus): Outcome<ApiTaskResultEvidence> {
+        fun inspect(run: ApiTaskRunRecord, branch: String, scope: Set<String>, status: GitStatus, fingerprint: String? = null): Outcome<ApiTaskResultEvidence> {
             fun denied(message: String): Outcome<ApiTaskResultEvidence> =
                 Outcome.failure(DiagCode.STATE_CONFLICT, message)
             if (run.phase != ApiTaskRunPhase.REPORTED) return denied("API-ответ не подтверждён")
@@ -27,7 +28,7 @@ data class ApiTaskResultEvidence(
             val paths = (status.changed + status.untracked).distinct().sorted()
             if (scope.isEmpty() || paths.any { it !in scope })
                 return denied("наблюдаемые изменения выходят за заявленную область")
-            return Outcome.success(ApiTaskResultEvidence(run, branch, base, paths))
+            return Outcome.success(ApiTaskResultEvidence(run, branch, base, paths, fingerprint))
         }
     }
 }
