@@ -658,6 +658,8 @@ class DemoModel(
                 ?: return@use Outcome.failure(DiagCode.STATE_CONFLICT, "контур недоступен")
             val checked = o.checkPreparedApiTask(prepared, ModelsStore.profiles.value)
             if (checked is Outcome.Failure) return@use checked
+            val baseline = o.checkPreparedApiBaseline(prepared)
+            if (baseline is Outcome.Failure) return@use baseline
             val profile = ModelsStore.profiles.value.singleOrNull { it.model.isNotBlank() &&
                 com.dpsmpx.dpai.accounts.AiModelRef.api(it) == prepared.plan.model }
                 ?: return@use Outcome.failure(DiagCode.STATE_CONFLICT, "API-профиль отсутствует")
