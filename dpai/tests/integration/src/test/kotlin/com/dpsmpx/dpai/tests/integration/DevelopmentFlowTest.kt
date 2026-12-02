@@ -67,6 +67,38 @@ class DevelopmentFlowTest {
         }
     }
 
+    @Test fun apiFingerprintDistinguishesIndexAndNewFileBytesWithoutChangingIndex() {
+        val root = dir.resolve("api-git").toFile().apply { mkdirs() }
+        val host = LocalProcessHost()
+        fun git(vararg args: String): String {
+            val done = host.run(ProcessSpec(listOf("git", "-C", root.path) + args), 10.seconds).valueOrNull()!!
+            assertEquals(0, done.exitCode, done.stderr.joinToString("\n"))
+            return done.stdout.joinToString("\n").trim()
+        }
+        git("init")
+        git("config", "user.email", "fixture@example.invalid"); git("config", "user.name", "Fixture")
+        val tracked = root.resolve("tracked.txt").apply { writeText("base\n") }
+        git("add", "--all"); git("commit", "-m", "fixture")
+        tracked.writeText("staged-a\n"); git("add", "--", "tracked.txt")
+        tracked.writeText("working\n")
+        val fresh = root.resolve("fresh.txt").apply { writeText("new-a\n") }
+        val service = GitService(host, GitCommands(ApprovalLedger()), Clock.SYSTEM)
+        val scope = setOf("tracked.txt", "fresh.txt")
+        fun fingerprint() = service.apiFingerprint(root.path, scope).valueOrNull()!!.second
+        val before = git("ls-files", "--stage")
+        val a = fingerprint()
+        assertEquals(a, fingerprint())
+        assertEquals(before, git("ls-files", "--stage"))
+        fresh.writeText("new-b\n")
+        assertTrue(a != fingerprint())
+        fresh.writeText("new-a\n")
+        assertEquals(a, fingerprint())
+        tracked.writeText("staged-b\n"); git("add", "--", "tracked.txt")
+        tracked.writeText("working\n")
+        assertTrue(a != fingerprint(), "staged отличается при том же рабочем файле")
+        assertTrue(service.apiFingerprint(root.path, setOf("tracked.txt")) is Outcome.Failure)
+    }
+
     @Test fun actualGitDiffIncludesStagedChangesAndDoesNotExpandGlobOrRunExternalDrivers() {
         val root = dir.resolve("git").toFile().apply { mkdirs() }
         val host = LocalProcessHost()
