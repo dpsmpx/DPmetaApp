@@ -1,6 +1,7 @@
 package com.dpsmpx.dpai.sessions
 
 import com.dpsmpx.dpai.core.clock.Timestamp
+import com.dpsmpx.dpai.accounts.AiModelRef
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.AccountId
 import com.dpsmpx.dpai.core.ids.ExecutionTargetId
@@ -25,11 +26,11 @@ data class SessionRecord(
     val id: SessionId,
     val key: String,
     val task: TaskId,
-    val slot: AccountId,
-    val subscription: SubscriptionId,
+    val slot: AccountId?,
+    val subscription: SubscriptionId?,
     val target: ExecutionTargetId,
-    val configDir: String,
-    val provider: ProviderSessionId,
+    val configDir: String?,
+    val provider: ProviderSessionId?,
     val continues: SessionId?,
     val state: SessionState = SessionLifecycle.table.initial,
     val createdAt: Timestamp,
@@ -47,9 +48,17 @@ data class SessionRecord(
      * отвечает находками.
      */
     val review: String? = null,
+    val apiModel: AiModelRef? = null,
 ) {
+    init { require(validSessionBinding(slot, subscription, configDir, provider, apiModel)) }
     val terminal: Boolean get() = state in SessionLifecycle.table.terminal
 }
+
+/** API-профиль не является CLI-слотом или подпиской; смешанный формат запрещён. */
+internal fun validSessionBinding(slot: AccountId?, subscription: SubscriptionId?, configDir: String?,
+    provider: ProviderSessionId?, apiModel: AiModelRef?): Boolean =
+    if (apiModel == null) slot != null && subscription != null && configDir != null && provider != null
+    else apiModel.api && apiModel.model != null && slot == null && subscription == null && configDir == null && provider == null
 
 /** Все сессии: производное от событий (D-12). */
 data class SessionsState(val sessions: Map<SessionId, SessionRecord> = emptyMap()) {
@@ -88,16 +97,19 @@ sealed interface SessionEvent {
         override val session: SessionId,
         val key: String,
         val task: TaskId,
-        val slot: AccountId,
-        val subscription: SubscriptionId,
+        val slot: AccountId?,
+        val subscription: SubscriptionId?,
         val target: ExecutionTargetId,
-        val configDir: String,
-        val provider: ProviderSessionId,
+        val configDir: String?,
+        val provider: ProviderSessionId?,
         val continues: SessionId?,
         override val at: Timestamp,
         /** Роль ревью (D-73); `null` — рабочая сессия. */
         val review: String? = null,
-    ) : SessionEvent
+        val apiModel: AiModelRef? = null,
+    ) : SessionEvent {
+        init { require(validSessionBinding(slot, subscription, configDir, provider, apiModel)) }
+    }
 
     data class StateChanged(
         override val session: SessionId,
