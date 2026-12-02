@@ -88,6 +88,27 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
         }
     }
 
+    /** Свидетельство проверочного прогона, не разрешение на снятие маркера. */
+    fun recordVerification(identity: ApiTaskRunIdentity, report: com.dpsmpx.dpai.verification.VerificationReport): Outcome<Unit> = synchronized(lock) {
+        when (val run = readTaskLocked(identity.task)) {
+            is Outcome.Failure -> return@synchronized run
+            is Outcome.Success -> {
+                val record = run.value ?: return@synchronized conflict()
+                if (record.identity != identity || record.phase != ApiTaskRunPhase.REPORTED) return@synchronized conflict()
+            }
+        }
+        if (identity.baseHead == null || report.commit != identity.baseHead || report.project != identity.project)
+            return@synchronized conflict()
+        val document = JsonObject.of("format" to JsonString("dpai.api-task-verification"), "version" to JsonNumber.of(1),
+            "run" to encode(ApiTaskRunRecord(identity, ApiTaskRunPhase.REPORTED)),
+            "level" to JsonString(report.level.name), "verdict" to JsonString(report.verdict.name),
+            "reportHash" to JsonString(report.hash.hex))
+        when (val saved = documents.write("api-verify-" + identity.session.value.lowercase(), document)) {
+            is Outcome.Failure -> saved
+            is Outcome.Success -> Outcome.success(Unit, saved.diagnostics)
+        }
+    }
+
     private fun save(key: String, record: ApiTaskRunRecord): Outcome<Unit> = when (val saved = documents.write(key, encode(record))) {
         is Outcome.Failure -> saved
         is Outcome.Success -> Outcome.success(Unit, saved.diagnostics)
