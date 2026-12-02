@@ -138,6 +138,22 @@ class ApiTaskRunStoreTest {
         kotlin.test.assertNotEquals(original, hash(steps, VerifyLevel.NORMAL))
     }
 
+    @Test fun unsentCancellationFencesLateBeginWithoutOverwritingExistingIntent() {
+        val run = identity.copy(baseHead = "c".repeat(40))
+        assertIs<Outcome.Failure>(store().recordUnsentCancellation(identity))
+        assertIs<Outcome.Success<*>>(store().recordUnsentCancellation(run))
+        val expected = ApiTaskRunRecord(run, ApiTaskRunPhase.RECONCILE, DiagCode.CANCELLED_BY_USER)
+        assertEquals(expected, store().readTask(run.task).valueOrNull())
+        assertIs<Outcome.Failure>(store().begin(run))
+        assertIs<Outcome.Failure>(store().recordUnsentCancellation(run))
+        assertIs<Outcome.Success<*>>(store().clearCancelledTaskFence(run))
+        assertIs<Outcome.Failure>(store().begin(run))
+        val next = run.copy(session = ids.next(IdKinds.SESSION))
+        assertIs<Outcome.Success<*>>(store().begin(next))
+        assertIs<Outcome.Failure>(store().recordUnsentCancellation(next))
+        assertEquals(ApiTaskRunPhase.STARTED, store().readTask(next.task).valueOrNull()!!.phase)
+    }
+
     @Test fun onlyConfirmedCancellationCanClearTaskFenceAndSessionIsNeverReplayed() {
         assertIs<Outcome.Success<*>>(store().begin(identity))
         assertIs<Outcome.Failure>(store().clearCancelledTaskFence(identity))

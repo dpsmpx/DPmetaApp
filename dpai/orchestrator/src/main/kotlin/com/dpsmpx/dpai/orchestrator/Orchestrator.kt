@@ -1135,6 +1135,50 @@ class Orchestrator(
     }
 
     /**
+     * Отмена до записи сетевого намерения. Только с исходной подготовкой,
+     * после её закрытия и выхода исполнителя; не выводится из отсутствия
+     * документа при восстановлении. Под замком основного контура.
+     */
+    fun cancelUnsentPreparedApiTask(prepared: PreparedApiTask, expectedBindingHash: String): Outcome<TaskState> {
+        fun denied(message: String): Outcome<TaskState> = Outcome.failure(DiagCode.STATE_CONFLICT, message)
+        if (journal.isBroken || pending != null || externalPause() || aiAdmission.active() != 0 || aiAdmission.failure() != null)
+            return denied("подготовка или контур ещё заняты либо не сверены")
+        val plan = prepared.plan
+        if (config.project != plan.project || !expectedBindingHash.matches(Regex("[a-f0-9]{64}")) ||
+            prepared.preparation.owner != "task:" + prepared.session.value || prepared.preparation.model != plan.model)
+            return denied("исходная подготовка не соответствует контуру")
+        val task = tasks.tasks[plan.task.id] ?: return denied("задача отсутствует")
+        val record = sessions.sessions[prepared.session] ?: return denied("API-сессия отсутствует")
+        val repository = config.repository ?: return denied("репозиторий отсутствует")
+        val tree = taskWorktree(task.id) ?: return denied("дерево отсутствует")
+        if (task.state != TaskState.RUNNING || task.archived || task.scope != plan.task.scope ||
+            record.state != SessionState.RUNNING || record.review != null || record.task != task.id ||
+            record.target != plan.target || record.apiModel != plan.model ||
+            openSessions(task.id).any { it.id != record.id } || tree != prepared.tree ||
+            tree.owner != record.id || tree.repository != repository.id || record.target != repository.target ||
+            tree.path == repository.root || tree.branch == config.integrationBranch)
+            return denied("состояние задачи или исходное дерево изменены")
+        val scope = task.scope ?: return denied("нет области записи")
+        val g = git ?: return denied("Git недоступен")
+        val status = when (val checked = g.apiFingerprint(tree.path, scope)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value.first
+        }
+        if (!status.clean || status.head != prepared.baseHead || status.branch != tree.branch)
+            return denied("исходное чистое дерево не подтверждено")
+        val store = documents ?: return denied("нет хранилища намерений")
+        val identity = ApiTaskRunIdentity(plan.project, task.id, record.id, tree.id, record.target, plan.model,
+            expectedBindingHash, prepared.baseHead)
+        // Проверка отсутствия намерения и запись запрета позднего begin
+        // атомарны относительно других операций ApiTaskRunStore.
+        when (val saved = ApiTaskRunStore(store).recordUnsentCancellation(identity)) {
+            is Outcome.Failure -> return saved
+            is Outcome.Success -> Unit
+        }
+        return finalizeCancelledApiTask(record.id, expectedBindingHash)
+    }
+
+    /**
      * Явное завершение уже отменённого API-хода под замком контура.
      * Не отменяет сетевой запрос само по себе, не уничтожает правки, не
      * принимает STARTED/REPORTED или неизвестный исход. Маркер снимается

@@ -103,6 +103,29 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
         }
     }
 
+    /**
+     * Закрытая подготовка без сетевого намерения. Под тем же lock, что begin:
+     * либо поздний begin уже записал намерение (отказ), либо этот маркер
+     * запрещает ему запуск. Сессия остаётся в истории и после снятия маркера.
+     */
+    internal fun recordUnsentCancellation(identity: ApiTaskRunIdentity): Outcome<Unit> = synchronized(lock) {
+        if (identity.baseHead == null) return@synchronized conflict()
+        when (val previous = readLocked(identity.session)) {
+            is Outcome.Failure -> return@synchronized previous
+            is Outcome.Success -> if (previous.value != null) return@synchronized conflict()
+        }
+        when (val previous = readTaskLocked(identity.task)) {
+            is Outcome.Failure -> return@synchronized previous
+            is Outcome.Success -> if (previous.value != null) return@synchronized conflict()
+        }
+        val fence = ApiTaskRunRecord(identity, ApiTaskRunPhase.STARTED)
+        when (val saved = save(taskKey(identity.task), fence)) {
+            is Outcome.Failure -> saved
+            is Outcome.Success -> save(key(identity.session), ApiTaskRunRecord(identity,
+                ApiTaskRunPhase.RECONCILE, DiagCode.CANCELLED_BY_USER))
+        }
+    }
+
     fun settle(identity: ApiTaskRunIdentity, reason: DiagCode?): Outcome<Unit> = synchronized(lock) {
         when (val previous = readTaskLocked(identity.task)) {
             is Outcome.Failure -> previous
