@@ -7,6 +7,8 @@ import com.dpsmpx.dpai.core.clock.Timestamp
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.Diagnostic
 import com.dpsmpx.dpai.core.ids.SessionId
+import com.dpsmpx.dpai.core.ids.TaskId
+import com.dpsmpx.dpai.core.ids.WorktreeId
 import com.dpsmpx.dpai.core.state.TaskState
 import com.dpsmpx.dpai.git.WorktreeEvent
 import com.dpsmpx.dpai.git.Worktrees
@@ -45,6 +47,8 @@ class OrphanScan(private val accounts: Accounts, private val tasks: Tasks) {
         worktrees: WorktreesState,
         agentRuns: Set<SessionId>,
         now: Timestamp,
+        protectedTasks: Set<TaskId> = emptySet(),
+        protectedTrees: Set<WorktreeId> = emptySet(),
     ): OrphanReport {
         fun live(s: SessionId) = sessions.sessions[s]?.let { !it.terminal } ?: false
         val accountFixes = mutableListOf<AccountEvent>()
@@ -58,12 +62,12 @@ class OrphanScan(private val accounts: Accounts, private val tasks: Tasks) {
                 }
             }
         }
-        val worktreeFixes = worktrees.worktrees.values.filter { w -> w.owner?.let { !w.removed && !live(it) } ?: false }.sortedBy { it.id.value }
+        val worktreeFixes = worktrees.worktrees.values.filter { w -> w.owner?.let { !w.removed && w.id !in protectedTrees && !live(it) } ?: false }.sortedBy { it.id.value }
             .flatMap { Worktrees.release(worktrees, it.id, it.owner!!, now).valueOrNull().orEmpty() }
         val taskFixes = mutableListOf<TaskEvent>()
         var ts = tasksState
         val tasksWithLiveSession = sessions.sessions.values.filter { !it.terminal }.map { it.task }.toSet()
-        for (t in tasksState.tasks.values.filter { it.state == TaskState.RUNNING && it.id !in tasksWithLiveSession }.sortedBy { it.id.value }) {
+        for (t in tasksState.tasks.values.filter { it.state == TaskState.RUNNING && it.id !in protectedTasks && it.id !in tasksWithLiveSession }.sortedBy { it.id.value }) {
             val es = tasks.continueLater(ts, t.id, now).valueOrNull().orEmpty()
             taskFixes += es
             ts = Tasks.applyAll(ts, es)
