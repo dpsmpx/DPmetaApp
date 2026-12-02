@@ -64,7 +64,7 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
             is Outcome.Failure -> previous
             is Outcome.Success -> {
                 val record = previous.value
-                if (record?.identity != identity || record.phase != ApiTaskRunPhase.STARTED) conflict()
+                if (record == null || record.identity != identity || record.phase != ApiTaskRunPhase.STARTED) conflict()
                 else save(ApiTaskRunRecord(identity, if (reason == null) ApiTaskRunPhase.REPORTED else ApiTaskRunPhase.RECONCILE, reason))
             }
         }
