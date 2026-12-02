@@ -238,7 +238,7 @@ class V1ScenariosTest {
         assertEquals(TaskState.DONE, state(t))
         val sessions = orchestrator.sessions.sessions.values.filter { it.task == t }.sortedBy { it.id.value }
         assertEquals(2, sessions.size, sessions.toString())
-        val subOf = { s: com.dpsmpx.dpai.sessions.SessionRecord -> orchestrator.accounts.slots.getValue(s.slot).subscriptionId }
+        val subOf = { s: com.dpsmpx.dpai.sessions.SessionRecord -> orchestrator.accounts.slots.getValue(requireNotNull(s.slot)).subscriptionId }
         assertTrue(subOf(sessions[0]) != subOf(sessions[1]), "вторая сессия — на другой подписке")
         assertTrue(sessions[0].provider != sessions[1].provider, "другой аккаунт — свежая сессия, не --resume")
         assertTrue(orchestrator.handoffs.latest(t) != null, "контекст передан handoff")
