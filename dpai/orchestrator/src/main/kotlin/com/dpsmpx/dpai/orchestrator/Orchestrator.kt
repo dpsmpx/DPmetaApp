@@ -2483,6 +2483,8 @@ class Orchestrator(
      * сессии сняты, аренда и дерево свободны, задача `CANCELLED`.
      */
     private fun cancelTask(task: TaskId): Outcome<TaskState> {
+        if (openSessions(task).any { it.apiModel != null } || apiRecoveryReason(task) != null)
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "API-задача требует отдельной сверки жизненного цикла", "task $task")
         val t = tasks.tasks[task] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой задачи", "task $task")
         if (t.terminal) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "задача уже завершена: ${t.state}", "task $task")
         // До остановки ходов: отказ автомата (`VERIFIED` — проверенная, на ревью, D-73) не должен снимать идущее ревью.
@@ -2514,6 +2516,8 @@ class Orchestrator(
      * очередь; счётчики сброшены.
      */
     private fun retryTask(task: TaskId, text: String?): Outcome<TaskState> {
+        if (openSessions(task).any { it.apiModel != null } || apiRecoveryReason(task) != null)
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "API-задача требует отдельной сверки жизненного цикла", "task $task")
         val t = tasks.tasks[task] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой задачи", "task $task")
         if (t.state == TaskState.BLOCKED) {
             val clean = text?.trim()?.takeIf { it.isNotEmpty() }?.take(UserRequest.MAX_TEXT)
@@ -2533,6 +2537,8 @@ class Orchestrator(
      * (завершённая сессия дерево не держит, ТЗ, §118).
      */
     private fun verifyTask(task: TaskId): Outcome<TaskState> {
+        if (openSessions(task).any { it.apiModel != null } || apiRecoveryReason(task) != null)
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "API-задача требует отдельной сверки жизненного цикла", "task $task")
         val t = tasks.tasks[task] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой задачи", "task $task")
         if (t.state != TaskState.COMPLETION_UNVERIFIED) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "проверяют задачу без проверки: задача ${t.state}", "task $task")
         val session = lastWork(task)?.id
@@ -2864,6 +2870,8 @@ class Orchestrator(
     private fun openSessions(task: TaskId) = sessions.sessions.values.filter { it.task == task && !it.terminal }.sortedBy { it.id.value }
 
     private fun resolveBlocked(task: TaskId, option: String, text: String?): Outcome<String> {
+        if (openSessions(task).any { it.apiModel != null } || apiRecoveryReason(task) != null)
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "API-задача требует отдельной сверки жизненного цикла", "task $task")
         val t = tasks.tasks[task] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой задачи", "task $task")
         if (t.state != TaskState.BLOCKED) return Outcome.failure(DiagCode.REQUEST_NOT_PENDING, "задача уже не BLOCKED: ${t.state}", "task $task")
         val open = openSessions(task)
@@ -3123,6 +3131,7 @@ class Orchestrator(
             if (state in setOf(TaskState.RUNNING, TaskState.IMPLEMENTED, TaskState.VERIFYING, TaskState.VERIFIED)) continue
             // Последняя рабочая сессия: сессия ревью (D-73) запросов не принимает.
             val last = lastWork(task) ?: continue
+            if (last.apiModel != null || apiRecoveryReason(task) != null) continue
             if (last.state !in WAIT_STATES && !last.terminal) continue
             // Явный запрос уже приготовил следующий ход этой сессии. Очередь дождётся его конца.
             val handoff = handoffs.latest(task)
