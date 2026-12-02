@@ -50,6 +50,8 @@ enum class GitOp(val level: ActionLevel) {
     WORKTREE_REMOVE_FORCE(ActionLevel.DANGEROUS),
     /** D-223: diff от точного HEAD только для явно отобранных буквальных путей. */
     DIFF_FILES(ActionLevel.READ),
+    /** Строгие наблюдения для API-задачи: без записи индекса. */
+    API_STATUS(ActionLevel.READ), API_DIFF(ActionLevel.READ), API_INDEX_DIFF(ActionLevel.READ), API_UNTRACKED_DIFF(ActionLevel.READ),
     ;
 
     /** Прежние признаки для вызывающего кода, вычисляются из единого уровня. */
@@ -86,6 +88,10 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
             return Outcome.failure(DiagCode.VALUE_INVALID, "diff требует точный хеш коммита")
         val tail: List<String> = when (op) {
             GitOp.STATUS -> listOf("status", "--porcelain=v2", "--branch")
+            GitOp.API_STATUS -> listOf("status", "--porcelain=v2", "--branch", "--no-renames", "--untracked-files=all", "--ignore-submodules=none")
+            GitOp.API_DIFF -> listOf("diff", "--binary", "--full-index", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "HEAD", "--")
+            GitOp.API_INDEX_DIFF -> listOf("diff", "--cached", "--binary", "--full-index", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "HEAD", "--")
+            GitOp.API_UNTRACKED_DIFF -> listOf("diff", "--no-index", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--", "/dev/null", args.single())
             GitOp.DIFF -> listOf("diff", "--no-color", "--no-ext-diff") + (if (args.isEmpty()) emptyList() else listOf("--") + args)
             GitOp.DIFF_FILES -> listOf("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", args.first(), "--") + args.drop(1)
             GitOp.LOG -> listOf("log", "--no-color", "--format=%H %s", "-n", "50")
@@ -139,12 +145,12 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
         private val READ_ONLY = setOf(
             GitOp.STATUS, GitOp.DIFF, GitOp.LOG, GitOp.HEAD, GitOp.MERGE_BASE, GitOp.DIFF_FROM, GitOp.DIFF_STAT_FROM, GitOp.MERGES_BETWEEN, GitOp.WORKTREE_LIST,
             GitOp.REV_PARSE, GitOp.GREP,
-            GitOp.DIFF_FILES,
+            GitOp.DIFF_FILES, GitOp.API_STATUS, GitOp.API_DIFF, GitOp.API_INDEX_DIFF, GitOp.API_UNTRACKED_DIFF,
         )
 
         /** Пути — как есть, в UTF-8: при `core.quotePath=true` кириллица шла бы «\320\227…» в кавычках. */
         private val UNQUOTED_PATHS = listOf("-c", "core.quotePath=false")
-        private val PATH_OUTPUT = setOf(GitOp.STATUS, GitOp.DIFF, GitOp.DIFF_FROM, GitOp.DIFF_STAT_FROM, GitOp.GREP, GitOp.DIFF_FILES)
+        private val PATH_OUTPUT = setOf(GitOp.STATUS, GitOp.DIFF, GitOp.DIFF_FROM, GitOp.DIFF_STAT_FROM, GitOp.GREP, GitOp.DIFF_FILES, GitOp.API_STATUS)
 
         /**
          * Хуки проекта при коммите оркестратора не исполняются (`--no-verify`, T4):
@@ -152,6 +158,7 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
          */
         private val ARITY: Map<GitOp, IntRange> = mapOf(
             GitOp.DIFF_FILES to 2..51,
+            GitOp.API_STATUS to 0..0, GitOp.API_DIFF to 0..0, GitOp.API_INDEX_DIFF to 0..0, GitOp.API_UNTRACKED_DIFF to 1..1,
             GitOp.STATUS to 0..0, GitOp.DIFF to 0..50, GitOp.LOG to 0..0, GitOp.HEAD to 0..0, GitOp.MERGE_BASE to 2..2, GitOp.DIFF_FROM to 1..2, GitOp.DIFF_STAT_FROM to 1..2, GitOp.MERGES_BETWEEN to 2..2, GitOp.WORKTREE_LIST to 0..0, GitOp.REV_PARSE to 1..1, GitOp.GREP to 1..51, GitOp.FETCH to 0..2,
             GitOp.ADD to 1..1000, GitOp.COMMIT to 1..1, GitOp.BRANCH_CREATE to 1..2, GitOp.WORKTREE_ADD to 2..3,
             GitOp.WORKTREE_REMOVE to 1..1, GitOp.MERGE to 1..1, GitOp.MERGE_ABORT to 0..0, GitOp.PUSH to 1..2, GitOp.RESET_HARD to 0..1,
