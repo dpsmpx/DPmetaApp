@@ -43,6 +43,35 @@ import kotlin.time.Duration.Companion.seconds
  */
 class SessionsTest {
     @Test
+    fun apiSessionRoundTripsWithoutNativeLeaseAndCannotUseCliDriver() {
+        val id = ids.next(IdKinds.SESSION)
+        val task = ids.next(IdKinds.TASK)
+        val target = ids.next(IdKinds.TARGET)
+        val model = com.dpsmpx.dpai.accounts.AiModelRef(com.dpsmpx.dpai.accounts.AiBackend.OPENAI_API,
+            "model", ids.next(IdKinds.ACCOUNT), "https://api.example.org/v1")
+        val created = sessionsLogic.createApi(state, id, "api:1", task, target, model, clock.now()).valueOrNull()!!
+        val decoded = created.events.map { e -> SessionCodec.decode(SessionCodec.type(e), e.at, SessionCodec.payload(e))!!.valueOrNull()!! }
+        assertEquals(created.events, decoded)
+        apply(decoded)
+        val record = state.sessions.getValue(id)
+        assertEquals(model, record.apiModel)
+        assertEquals(null, record.slot)
+        assertEquals(null, record.subscription)
+        assertEquals(null, record.provider)
+        assertEquals(null, record.configDir)
+        assertEquals(SessionState.QUEUED, record.state)
+        assertEquals(JsonNumber.of(6), SessionCodec.encodeState(state)["version"])
+        assertEquals(state, SessionCodec.decodeState(SessionCodec.encodeState(state)).valueOrNull())
+        assertTrue(sessionsLogic.createApi(state, id, "api:1", task, target, model, clock.now()).valueOrNull()!!.events.isEmpty())
+        assertIs<Outcome.Failure>(sessionsLogic.createApi(state, ids.next(IdKinds.SESSION), "api:2", task, target, model, clock.now()))
+        assertIs<Outcome.Failure>(driver.launch(state, accounts, id, ClaudeRequest("task")))
+        assertIs<Outcome.Failure>(driver.poll(state, id))
+        assertIs<Outcome.Failure>(driver.cancel(state, id))
+        val mixed = JsonObject(SessionCodec.payload(created.events.first()).fields + ("slot" to com.dpsmpx.dpai.core.serialization.JsonString(ids.next(IdKinds.ACCOUNT).value)))
+        assertIs<Outcome.Failure>(SessionCodec.decode(EventType.SESSION_CREATED, clock.now(), mixed))
+    }
+
+    @Test
     fun batchProjectionKeepsEarlierStatesAndRejectsPartialMutation() {
         val id = ids.next(IdKinds.SESSION)
         val at = clock.now()
