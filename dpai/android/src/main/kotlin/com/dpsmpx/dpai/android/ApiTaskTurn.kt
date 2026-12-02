@@ -51,7 +51,7 @@ internal object ApiTaskTurn {
             return Outcome.failure(DiagCode.STATE_CONFLICT, "подготовленный API-ход не соответствует привязке рабочего дерева")
         }
         return run(binding, files, provider, prepared.preparation, request, cancel, prepared.journal,
-            checkRoute, beforeMutation, onText)
+            checkRoute, beforeMutation, onText, baseHead = prepared.baseHead)
     }
 
     fun run(
@@ -65,6 +65,7 @@ internal object ApiTaskTurn {
         checkRoute: () -> Outcome<Unit>,
         beforeMutation: (ToolCall) -> Outcome<Unit>,
         onText: (String) -> Unit = {},
+        baseHead: String? = null,
     ): Outcome<ChatReply> = preparation.use {
         if (!files.matches(binding) || preparation.owner != "task:" + binding.session.value ||
             !preparation.model.api || preparation.model.model != request.model ||
@@ -91,7 +92,7 @@ internal object ApiTaskTurn {
         val tree = binding.location.tree ?: return@use Outcome.failure(DiagCode.STATE_CONFLICT, "нет дерева задачи")
         val identity = ApiTaskRunIdentity(binding.project.project, task, binding.session, tree, binding.target.id, preparation.model,
             Hashing.sha256(binding.location.contextRevision(binding.project, binding.target, binding.profile.revision) +
-                "\u0000" + binding.scope.sorted().joinToString("\u0000")).hex)
+                "\u0000" + binding.scope.sorted().joinToString("\u0000")).hex, baseHead)
         // Намерение до любого обращения к провайдеру. Повтор той же сессии
         // после перезапуска не отправляет запрос автоматически.
         (journal.begin(identity) as? Outcome.Failure)?.let { return@use it }
