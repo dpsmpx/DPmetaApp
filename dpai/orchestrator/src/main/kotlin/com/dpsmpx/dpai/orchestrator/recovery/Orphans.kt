@@ -74,7 +74,7 @@ class OrphanScan(private val accounts: Accounts, private val tasks: Tasks) {
         }
         val leased = accountsState.slots.values.flatMap { it.sessions.keys }.toSet()
         val questions = buildList {
-            sessions.sessions.values.filter { !it.terminal && it.id !in leased }.sortedBy { it.id.value }.forEach {
+            sessions.sessions.values.filter { !it.terminal && it.apiModel == null && it.id !in leased }.sortedBy { it.id.value }.forEach {
                 add(Diagnostic.warning(DiagCode.ORPHAN_FOUND, "живая сессия без аренды слота: остановить или вернуть аренду — решение пользователя", "session ${it.id}"))
             }
             agentRuns.filter { it !in sessions.sessions }.sortedBy { it.value }.forEach {
