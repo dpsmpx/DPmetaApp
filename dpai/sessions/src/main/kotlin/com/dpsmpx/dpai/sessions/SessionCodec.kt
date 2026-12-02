@@ -236,7 +236,7 @@ object SessionCodec {
         kind.parse(v).valueOrNull() ?: null.also { diagnostics.error(DiagCode.ID_INVALID, "ожидался ${kind.typeName}", "$path.$name") }
     }
 
-    private fun JsonFields.apiModel(): AiModelRef? = optObj("apiModel")?.let { raw ->
+    private fun JsonFields.apiModel(): AiModelRef? = raw("apiModel", required = false)?.takeUnless { it == JsonNull }?.let { raw ->
         runCatching { AiModelRef.read(raw) }.getOrNull() ?: null.also {
             diagnostics.error(DiagCode.VALUE_INVALID, "неверная привязка API-сессии", "$path.apiModel")
         }
