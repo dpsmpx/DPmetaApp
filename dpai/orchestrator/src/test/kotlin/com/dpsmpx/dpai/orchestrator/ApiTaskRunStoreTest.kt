@@ -36,6 +36,32 @@ class ApiTaskRunStoreTest {
         assertIs<Outcome.Failure>(store().begin(identity))
     }
 
+    @Test fun anotherSessionCannotBypassTaskFenceAfterRestart() {
+        assertIs<Outcome.Success<*>>(store().begin(identity))
+        val next = identity.copy(session = ids.next(IdKinds.SESSION))
+        assertIs<Outcome.Failure>(store().begin(next))
+        assertEquals(ApiTaskRunRecord(identity, ApiTaskRunPhase.STARTED), store().readTask(identity.task).valueOrNull())
+        assertIs<Outcome.Success<*>>(store().settle(identity, null))
+        assertEquals(ApiTaskRunPhase.REPORTED, store().readTask(identity.task).valueOrNull()!!.phase)
+        assertIs<Outcome.Failure>(store().begin(next))
+        assertIs<Outcome.Success<*>>(store().begin(next.copy(task = ids.next(IdKinds.TASK))))
+    }
+
+    @Test fun failureBetweenTaskMarkerAndSessionWriteBlocksNewSession() {
+        val raw = NioVfs(dir)
+        val failing = object : com.dpsmpx.dpai.storage.vfs.Vfs by raw {
+            override fun write(path: String, bytes: ByteArray) {
+                if (path.contains("api-run-")) throw java.io.IOException("simulated failure")
+                raw.write(path, bytes)
+            }
+        }
+        val broken = ApiTaskRunStore(DocumentStore(failing, "runs"))
+        assertIs<Outcome.Failure>(broken.begin(identity))
+        assertEquals(null, store().read(identity.session).valueOrNull())
+        assertIs<Outcome.Failure>(store().readTask(identity.task))
+        assertIs<Outcome.Failure>(store().begin(identity.copy(session = ids.next(IdKinds.SESSION))))
+    }
+
     @Test fun recoveredOlderVersionNeverAuthorizesReplayOrCompletion() {
         assertIs<Outcome.Success<*>>(store().begin(identity))
         assertIs<Outcome.Success<*>>(store().settle(identity, null))
