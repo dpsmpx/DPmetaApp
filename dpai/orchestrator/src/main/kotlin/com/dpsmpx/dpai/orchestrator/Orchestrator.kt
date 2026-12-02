@@ -1200,12 +1200,23 @@ class Orchestrator(
         }
         if (before != after)
             return Outcome.failure(DiagCode.STATE_CONFLICT, "свидетельство изменилось при материализации индекса")
-        // Повторная материализация обнаруживает изменение индекса между наблюдениями.
-        return when (val repeated = g.apiWriteTree(worktrees, tree.id, session)) {
-            is Outcome.Failure -> repeated
-            is Outcome.Success -> if (repeated.value == hash) Outcome.success(hash)
-                else Outcome.failure(DiagCode.STATE_CONFLICT, "дерево индекса изменилось")
+        // Сверяем содержимое неизменяемого объекта с отпечатком отчёта.
+        // Повтор одного хеша write-tree сам по себе не доказывает эту связь.
+        val scope = tasks.tasks[before.identity.task]?.scope
+            ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет области записи")
+        val base = before.identity.baseHead
+            ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет исходного HEAD")
+        when (val matched = g.checkApiTree(tree.path, scope, base, hash, before.fingerprint)) {
+            is Outcome.Failure -> return matched
+            is Outcome.Success -> Unit
         }
+        val final = when (val checked = inspectVerifiedApiTask(session, expectedBindingHash, requireStaged = true)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value
+        }
+        if (final != before)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "свидетельство изменилось при проверке объекта")
+        return Outcome.success(hash)
     }
 
     /**

@@ -274,6 +274,10 @@ class ReviewFlowTest {
         assertTrue(orchestrator.verifyReportedApiTask(beforeStage) is Outcome.Failure)
         val stagedReport = orchestrator.verifyReportedApiTask(staged).valueOrNull()!!
         assertEquals(stagedReport.hash.hex, orchestrator.inspectVerifiedApiTask(prepared.session, bindingHash, requireStaged = true).valueOrNull()!!.reportHash)
+        val capturedTree = orchestrator.materializeVerifiedApiTree(prepared.session, bindingHash).valueOrNull()!!
+        assertTrue(capturedTree.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}")))
+        assertEquals(capturedTree, orchestrator.materializeVerifiedApiTree(prepared.session, bindingHash).valueOrNull())
+        assertEquals(staged, orchestrator.inspectReportedApiTask(prepared.session, bindingHash, requireStaged = true).valueOrNull())
         assertEquals(prepared.baseHead, staged.head)
         assertEquals(original, readme.readText())
         assertEquals(listOf("README.md"), orchestrator.inspectReportedApiTask(prepared.session, bindingHash).valueOrNull()!!.observedPaths)

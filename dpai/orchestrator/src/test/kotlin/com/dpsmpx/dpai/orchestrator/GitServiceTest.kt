@@ -149,8 +149,13 @@ class GitServiceTest {
         val treeHash = git.apiWriteTree(state, wt, session).valueOrNull()!!
         assertTrue(treeHash.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}")))
         assertEquals(treeHash, git.apiWriteTree(state, wt, session).valueOrNull())
+        val head = staged.first.head!!
+        assertTrue(git.checkApiTree(path, scope, head, treeHash, staged.second).isSuccess)
+        assertIs<Outcome.Failure>(git.checkApiTree(path, scope, head, head, staged.second))
+        assertIs<Outcome.Failure>(git.checkApiTree(path, scope, head, treeHash, "0".repeat(64)))
         assertEquals(staged, git.apiFingerprint(path, scope, requireStaged = true).valueOrNull())
         File(path, "a[1].txt").appendText("unstaged\n")
+        assertIs<Outcome.Failure>(git.checkApiTree(path, scope, head, treeHash, staged.second))
         assertIs<Outcome.Failure>(git.apiFingerprint(path, scope, requireStaged = true))
         assertTrue(staged.second != git.apiFingerprint(path, scope).valueOrNull()!!.second)
     }

@@ -55,7 +55,7 @@ enum class GitOp(val level: ActionLevel) {
     /** Индекс API-задачи — только явно названные буквальные пути. */
     API_ADD(ActionLevel.REVERSIBLE),
     /** Материализация точного индекса в объект Git без изменения ссылки. */
-    API_WRITE_TREE(ActionLevel.REVERSIBLE),
+    API_WRITE_TREE(ActionLevel.REVERSIBLE), API_TREE_DIFF(ActionLevel.READ),
     ;
 
     /** Прежние признаки для вызывающего кода, вычисляются из единого уровня. */
@@ -90,6 +90,8 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
         if (args.size !in need) return Outcome.failure(DiagCode.VALUE_INVALID, "у ${op.name} аргументов ${need.first}…${need.last}, дано ${args.size}", worktree)
         if (op == GitOp.DIFF_FILES && !args.first().matches(Regex("[a-fA-F0-9]{40}|[a-fA-F0-9]{64}")))
             return Outcome.failure(DiagCode.VALUE_INVALID, "diff требует точный хеш коммита")
+        if (op == GitOp.API_TREE_DIFF && args.any { !it.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}")) })
+            return Outcome.failure(DiagCode.VALUE_INVALID, "API tree diff требует два точных хеша объектов")
         if (op == GitOp.API_ADD && args.any { p ->
             p.any { it == '\\' || it == '"' } || p.split('/').any { it.isEmpty() || it == "." || it == ".." }
         }) return Outcome.failure(DiagCode.VALUE_INVALID, "API add требует однозначные относительные пути")
@@ -113,6 +115,7 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
             GitOp.GREP -> listOf("grep", "-n", "-I", "--no-color", "--full-name", "-w", "-E", "-e", args[0], "--") + args.drop(1)
             GitOp.FETCH -> listOf("fetch", "--no-recurse-submodules", "--") + args
             GitOp.API_WRITE_TREE -> listOf("write-tree")
+            GitOp.API_TREE_DIFF -> listOf("diff", "--binary", "--full-index", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none") + args + "--"
             GitOp.ADD, GitOp.API_ADD -> listOf("add", "--") + args
             // Сообщение передаёт GitService через stdin: Windows shell не раскрывает текст задачи (O-06).
             GitOp.COMMIT -> listOf("commit", "--no-verify", "-F", "-")
@@ -153,7 +156,7 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
         private val READ_ONLY = setOf(
             GitOp.STATUS, GitOp.DIFF, GitOp.LOG, GitOp.HEAD, GitOp.MERGE_BASE, GitOp.DIFF_FROM, GitOp.DIFF_STAT_FROM, GitOp.MERGES_BETWEEN, GitOp.WORKTREE_LIST,
             GitOp.REV_PARSE, GitOp.GREP,
-            GitOp.DIFF_FILES, GitOp.API_STATUS, GitOp.API_DIFF, GitOp.API_INDEX_DIFF, GitOp.API_UNTRACKED_DIFF,
+            GitOp.DIFF_FILES, GitOp.API_STATUS, GitOp.API_DIFF, GitOp.API_INDEX_DIFF, GitOp.API_UNTRACKED_DIFF, GitOp.API_TREE_DIFF,
         )
 
         /** Пути — как есть, в UTF-8: при `core.quotePath=true` кириллица шла бы «\320\227…» в кавычках. */
@@ -166,7 +169,7 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
          */
         private val ARITY: Map<GitOp, IntRange> = mapOf(
             GitOp.DIFF_FILES to 2..51,
-            GitOp.API_STATUS to 0..0, GitOp.API_DIFF to 0..0, GitOp.API_INDEX_DIFF to 0..0, GitOp.API_UNTRACKED_DIFF to 1..1, GitOp.API_ADD to 1..500, GitOp.API_WRITE_TREE to 0..0,
+            GitOp.API_STATUS to 0..0, GitOp.API_DIFF to 0..0, GitOp.API_INDEX_DIFF to 0..0, GitOp.API_UNTRACKED_DIFF to 1..1, GitOp.API_ADD to 1..500, GitOp.API_WRITE_TREE to 0..0, GitOp.API_TREE_DIFF to 2..2,
             GitOp.STATUS to 0..0, GitOp.DIFF to 0..50, GitOp.LOG to 0..0, GitOp.HEAD to 0..0, GitOp.MERGE_BASE to 2..2, GitOp.DIFF_FROM to 1..2, GitOp.DIFF_STAT_FROM to 1..2, GitOp.MERGES_BETWEEN to 2..2, GitOp.WORKTREE_LIST to 0..0, GitOp.REV_PARSE to 1..1, GitOp.GREP to 1..51, GitOp.FETCH to 0..2,
             GitOp.ADD to 1..1000, GitOp.COMMIT to 1..1, GitOp.BRANCH_CREATE to 1..2, GitOp.WORKTREE_ADD to 2..3,
             GitOp.WORKTREE_REMOVE to 1..1, GitOp.MERGE to 1..1, GitOp.MERGE_ABORT to 0..0, GitOp.PUSH to 1..2, GitOp.RESET_HARD to 0..1,

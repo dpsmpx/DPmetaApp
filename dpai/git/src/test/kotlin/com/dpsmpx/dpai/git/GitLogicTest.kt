@@ -69,6 +69,17 @@ class GitLogicTest {
         assertIs<Outcome.Failure>(c.argv(GitOp.API_UNTRACKED_DIFF, "/project", listOf("./a", "./b"), clock.now()))
     }
 
+    @Test fun apiTreeDiffRequiresExactObjectIds() {
+        val c = GitCommands(ApprovalLedger())
+        val head = "a".repeat(40)
+        val tree = "b".repeat(40)
+        val diff = c.argv(GitOp.API_TREE_DIFF, "/project", listOf(head, tree), clock.now()).valueOrNull()!!
+        assertEquals(listOf(head, tree, "--"), diff.takeLast(3))
+        assertTrue("--binary" in diff && "--full-index" in diff && "--no-optional-locks" in diff)
+        assertIs<Outcome.Failure>(c.argv(GitOp.API_TREE_DIFF, "/project", listOf("HEAD", tree), clock.now()))
+        assertIs<Outcome.Failure>(c.argv(GitOp.API_TREE_DIFF, "/project", listOf(head), clock.now()))
+    }
+
     @Test fun apiAddUsesLiteralRelativePathsAndRequiresExplicitFiles() {
         val c = GitCommands(ApprovalLedger())
         val argv = c.argv(GitOp.API_ADD, "/project", listOf("a[1].txt", ":(glob)*"), clock.now()).valueOrNull()!!
@@ -158,6 +169,7 @@ class GitLogicTest {
                 GitOp.DIFF_FROM, GitOp.DIFF_STAT_FROM, GitOp.REV_PARSE -> listOf("main")
                 GitOp.DIFF_FILES -> listOf("a".repeat(40), "./file")
                 GitOp.API_UNTRACKED_DIFF -> listOf("./file")
+                GitOp.API_TREE_DIFF -> listOf("a".repeat(40), "b".repeat(40))
                 else -> emptyList()
             }
             val argv = c.argv(op, "/w", args, clock.now()).valueOrNull() ?: error("$op")

@@ -103,12 +103,10 @@ class GitService(private val host: ProcessHost, private val commands: GitCommand
         }) return denied("неоднозначные пути, превышение предела или изменение вне области API-задачи")
         // Hash полного patch с границами строк, а не длины или списка путей.
         val hashes = mutableListOf<String>()
-        fun digest(lines: List<String>) = com.dpsmpx.dpai.core.hashing.Hashing.sha256(
-            com.dpsmpx.dpai.core.serialization.JsonArray(lines.map { com.dpsmpx.dpai.core.serialization.JsonString(it) })).hex
         for (op in listOf(GitOp.API_DIFF, GitOp.API_INDEX_DIFF)) {
             when (val r = run(op, path, maxStdoutChars = 4 * 1024 * 1024)) {
                 is Outcome.Failure -> return r
-                is Outcome.Success -> hashes += digest(r.value.stdout)
+                is Outcome.Success -> hashes += apiDigest(r.value.stdout)
             }
         }
         for (file in status.untracked.sorted()) {
@@ -118,7 +116,7 @@ class GitService(private val host: ProcessHost, private val commands: GitCommand
                     if (r.value.exitCode != 1 || r.value.stdout.none { it == "new file mode 100644" || it == "new file mode 100755" } ||
                         r.value.stdout.count { it.startsWith("diff --git ") } != 1)
                         return denied("новый файл не удалось однозначно сверить")
-                    hashes += digest(r.value.stdout)
+                    hashes += apiDigest(r.value.stdout)
                 }
             }
         }
@@ -127,7 +125,41 @@ class GitService(private val host: ProcessHost, private val commands: GitCommand
             is Outcome.Success -> r.value.stdout
         }
         if (first != after) return denied("статус дерева изменился во время получения отпечатка")
-        return Outcome.success(status to digest(listOf(digest(first)) + hashes))
+        return Outcome.success(status to apiDigest(listOf(apiDigest(first)) + hashes))
+    }
+
+    private fun apiDigest(lines: List<String>) = com.dpsmpx.dpai.core.hashing.Hashing.sha256(
+        com.dpsmpx.dpai.core.serialization.JsonArray(lines.map { com.dpsmpx.dpai.core.serialization.JsonString(it) })).hex
+
+    /**
+     * Доказательство содержимого самого объекта, а не повторяемости write-tree.
+     * Для полностью staged дерева оба patch-хеша должны совпасть с diff
+     * точных объектов base/tree, без обращения к текущему индексу в этом diff.
+     */
+    fun checkApiTree(path: String, scope: Set<String>, baseHead: String, treeHash: String, fingerprint: String): Outcome<Unit> {
+        fun denied(message: String): Outcome<Unit> = Outcome.failure(DiagCode.STATE_CONFLICT, message)
+        val before = when (val observed = apiFingerprint(path, scope, requireStaged = true)) {
+            is Outcome.Failure -> return observed
+            is Outcome.Success -> observed.value
+        }
+        if (before.first.head != baseHead || before.first.changed.isEmpty() || before.second != fingerprint)
+            return denied("индекс не соответствует проверенному API-результату")
+        val status = when (val observed = run(GitOp.API_STATUS, path)) {
+            is Outcome.Failure -> return observed
+            is Outcome.Success -> observed.value.stdout
+        }
+        val patch = when (val diff = run(GitOp.API_TREE_DIFF, path, listOf(baseHead, treeHash), maxStdoutChars = 4 * 1024 * 1024)) {
+            is Outcome.Failure -> return diff
+            is Outcome.Success -> apiDigest(diff.value.stdout)
+        }
+        if (apiDigest(listOf(apiDigest(status), patch, patch)) != fingerprint)
+            return denied("неизменяемое дерево не соответствует отпечатку проверенного индекса")
+        val after = when (val observed = apiFingerprint(path, scope, requireStaged = true)) {
+            is Outcome.Failure -> return observed
+            is Outcome.Success -> observed.value
+        }
+        if (after != before) return denied("индекс изменился во время проверки объекта")
+        return Outcome.success(Unit)
     }
 
     /** Материализует индекс, не меняя HEAD. Только владелец дерева. */
