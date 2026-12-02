@@ -87,7 +87,7 @@ class SessionDriver(private val sessions: Sessions, private val runner: ClaudeRu
         // id сессии провайдера — тот, что в журнале (D-08): по нему сверка после перезапуска узнаёт поток.
         val resume = r.continues?.let { prev -> state.sessions[prev]?.provider == r.provider } ?: false
         val req = request.copy(setEnv = request.setEnv + binding.setEnv, unsetEnv = (request.unsetEnv + binding.unsetEnv).distinct(), executor = binding.executor)
-        val started = runner.start(id, req, r.provider, resume)
+        val started = runner.start(id, req, requireNotNull(r.provider), resume)
         return when (started) {
             is Outcome.Success -> Outcome.success(Step(starting), started.diagnostics)
             is Outcome.Failure -> {
@@ -116,6 +116,7 @@ class SessionDriver(private val sessions: Sessions, private val runner: ClaudeRu
 
     /** Новое с прошлого опроса — в события сессии и факты аккаунтов. */
     fun poll(state: SessionsState, id: SessionId): Outcome<Step> {
+        if (state.sessions[id]?.apiModel != null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "API-сессия не опрашивается CLI-драйвером")
         val updates = when (val u = runner.stream(id)) {
             is Outcome.Failure -> return u
             is Outcome.Success -> u
@@ -230,13 +231,13 @@ class SessionDriver(private val sessions: Sessions, private val runner: ClaudeRu
 
     /** Приостановить: остановить ход; сессия провайдера остаётся для `resume`. */
     fun pause(state: SessionsState, id: SessionId): Outcome<Step> =
-        runner.pause(id).let { r ->
+        if (state.sessions[id]?.apiModel != null) Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "API-сессия требует своего механизма отмены") else runner.pause(id).let { r ->
             if (r is Outcome.Failure) r else sessions.transition(state, id, SessionState.PAUSED, clock.now()).let { t -> if (t is Outcome.Failure) t else Outcome.success(Step(t.valueOrNull()!!)) }
         }
 
     /** Отменить: остановка с уборкой процессов, `CANCELLED`, аренда возвращается. */
     fun cancel(state: SessionsState, id: SessionId): Outcome<Step> =
-        runner.terminate(id).let { r ->
+        if (state.sessions[id]?.apiModel != null) Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "API-сессия требует своего механизма отмены") else runner.terminate(id).let { r ->
             if (r is Outcome.Failure) {
                 r
             } else {
