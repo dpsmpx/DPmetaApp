@@ -267,6 +267,69 @@ class ReviewFlowTest {
     }
 
     @Test
+    fun cancelledApiTaskReconcilesAfterRestartWithoutDiscardingEdits() {
+        val gate = AiAdmission()
+        val p = com.dpsmpx.dpai.accounts.ApiProfiles.form(ids.next(IdKinds.ACCOUNT), "API",
+            com.dpsmpx.dpai.accounts.ProviderKind.ANTHROPIC, "", "model-a", null, false).valueOrNull()!!
+        val ref = AiModelRef.api(p)
+        val caps = com.dpsmpx.dpai.accounts.ModelCapabilities(com.dpsmpx.dpai.accounts.ModelCapabilities.binding(p),
+            roles = setOf(com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER),
+            tools = com.dpsmpx.dpai.core.measure.Measure.observed(setOf("list_files", "read_file", "write_file", "replace_text", "delete_file")),
+            contextTokens = com.dpsmpx.dpai.core.measure.Measure.observed(32000L),
+            code = com.dpsmpx.dpai.core.measure.Measure.observed(true), reasoning = com.dpsmpx.dpai.core.measure.Measure.observed(true),
+            maximumComplexity = com.dpsmpx.dpai.core.measure.Measure.observed(4L),
+            availability = com.dpsmpx.dpai.core.measure.Measure.observed(com.dpsmpx.dpai.accounts.ModelAvailability.AVAILABLE))
+        val profiles = listOf(p.copy(capabilities = caps))
+        assertTrue(gate.configure("unconfigured", AiModePolicy(AiMode.SINGLE, listOf(ref)), true).isSuccess)
+        setUp(admission = gate, apiProject = true)
+        val task = orchestrator.addTask("API feature", "Change README", scope = setOf("README.md")).valueOrNull()!!
+        orchestrator.tick()
+        assertEquals(TaskState.READY, task(task).state)
+        val facts = com.dpsmpx.dpai.tasks.TaskFacts(
+            files = com.dpsmpx.dpai.core.measure.Measure.observed(1), modules = com.dpsmpx.dpai.core.measure.Measure.observed(1),
+            changedLines = com.dpsmpx.dpai.core.measure.Measure.observed(10), dependencies = com.dpsmpx.dpai.core.measure.Measure.observed(0),
+            architectural = com.dpsmpx.dpai.core.measure.Measure.observed(false), securitySensitive = com.dpsmpx.dpai.core.measure.Measure.observed(false),
+            irreversible = com.dpsmpx.dpai.core.measure.Measure.observed(false), novelSolution = com.dpsmpx.dpai.core.measure.Measure.observed(false),
+            checksAvailable = com.dpsmpx.dpai.core.measure.Measure.observed(true), specificationComplete = com.dpsmpx.dpai.core.measure.Measure.observed(true),
+            regressionRisk = com.dpsmpx.dpai.core.measure.Measure.observed(false))
+        val plan = orchestrator.previewApiLaunch(task, ref, profiles, facts).valueOrNull()!!
+        val prepared = orchestrator.prepareApiLaunch(plan, profiles, facts).valueOrNull()!!
+        val bindingHash = "a".repeat(64)
+        val identity = com.dpsmpx.dpai.orchestrator.ApiTaskRunIdentity(plan.project, task, prepared.session,
+            prepared.tree.id, plan.target, ref, bindingHash, prepared.baseHead)
+        val readme = File(prepared.tree.path, "README.md")
+        prepared.use {
+            assertTrue(it.journal.begin(identity).isSuccess)
+            readme.appendText("partial edit\n")
+            assertTrue(orchestrator.finalizeCancelledApiTask(it.session, bindingHash) is Outcome.Failure)
+        }
+        assertTrue(orchestrator.finalizeCancelledApiTask(prepared.session, bindingHash) is Outcome.Failure)
+        assertTrue(prepared.journal.settle(identity, DiagCode.CANCELLED_BY_USER).isSuccess)
+        boot()
+        orchestrator.recover { null }
+        assertTrue(orchestrator.finalizeCancelledApiTask(prepared.session, "b".repeat(64)) is Outcome.Failure)
+        val outside = File(prepared.tree.path, "outside.txt").apply { writeText("outside") }
+        assertTrue(orchestrator.finalizeCancelledApiTask(prepared.session, bindingHash) is Outcome.Failure)
+        assertTrue(outside.delete())
+        assertEquals(TaskState.RUNNING, task(task).state)
+        assertEquals(prepared.session, orchestrator.taskWorktree(task)!!.owner)
+        assertEquals(TaskState.CANCELLED, orchestrator.finalizeCancelledApiTask(prepared.session, bindingHash).valueOrNull())
+        assertEquals(TaskState.CANCELLED, task(task).state)
+        assertEquals(com.dpsmpx.dpai.core.state.SessionState.CANCELLED, orchestrator.sessions.sessions.getValue(prepared.session).state)
+        assertEquals(null, orchestrator.taskWorktree(task)!!.owner)
+        assertTrue(readme.readText().endsWith("partial edit\n"))
+        assertEquals(null, prepared.journal.readTask(task).valueOrNull())
+        assertTrue(prepared.journal.begin(identity) is Outcome.Failure)
+        assertEquals(emptyList(), orchestrator.invariants())
+        boot()
+        orchestrator.recover { null }
+        assertEquals(TaskState.CANCELLED, orchestrator.finalizeCancelledApiTask(prepared.session, bindingHash).valueOrNull())
+        assertEquals(null, orchestrator.taskWorktree(task)!!.owner)
+        assertEquals(emptyList(), orchestrator.invariants())
+        assertTrue(started.isEmpty())
+    }
+
+    @Test
     fun occupiedAdmissionDoesNotConsumeReviewAttempt() {
         val gate = AiAdmission()
         val native = AiModelRef.native(Executor.CLAUDE, "opus")

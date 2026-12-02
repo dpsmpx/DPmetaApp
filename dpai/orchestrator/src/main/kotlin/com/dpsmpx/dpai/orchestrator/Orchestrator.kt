@@ -1134,6 +1134,86 @@ class Orchestrator(
         return Outcome.success(receipt)
     }
 
+    /**
+     * Явное завершение уже отменённого API-хода под замком контура.
+     * Не отменяет сетевой запрос само по себе, не уничтожает правки, не
+     * принимает STARTED/REPORTED или неизвестный исход. Маркер снимается
+     * только после записи состояний и освобождения владельца в журнале.
+     */
+    fun finalizeCancelledApiTask(session: SessionId, expectedBindingHash: String): Outcome<TaskState> {
+        fun denied(message: String): Outcome<TaskState> = Outcome.failure(DiagCode.STATE_CONFLICT, message)
+        if (journal.isBroken || pending != null || externalPause() || aiAdmission.active() != 0 || aiAdmission.failure() != null)
+            return denied("контур или модель ещё заняты либо не сверены")
+        val record = sessions.sessions[session] ?: return denied("API-сессия отсутствует")
+        val model = record.apiModel ?: return denied("сессия не API")
+        val task = tasks.tasks[record.task] ?: return denied("задача отсутствует")
+        val sessionCancelled = record.state == SessionState.CANCELLED && record.lastReason == DiagCode.CANCELLED_BY_USER
+        val taskCancelled = task.state == TaskState.CANCELLED && task.lastReason == DiagCode.CANCELLED_BY_USER
+        if ((!sessionCancelled && record.state !in setOf(SessionState.RUNNING, SessionState.RECOVERY_PENDING)) ||
+            (!taskCancelled && task.state != TaskState.RUNNING) || task.archived ||
+            openSessions(task.id).any { it.id != session })
+            return denied("состояние задачи не допускает завершение отмены")
+        val repository = config.repository ?: return denied("репозиторий отсутствует")
+        val tree = taskWorktree(task.id) ?: return denied("дерево отсутствует")
+        if ((tree.owner != session && !(tree.owner == null && sessionCancelled && taskCancelled)) ||
+            tree.repository != repository.id || record.target != repository.target ||
+            tree.path == repository.root || tree.branch == config.integrationBranch)
+            return denied("дерево не принадлежит исходной API-сессии")
+        val store = documents ?: return denied("нет хранилища намерений")
+        val runs = ApiTaskRunStore(store)
+        val run = when (val r = runs.read(session)) {
+            is Outcome.Failure -> return r
+            is Outcome.Success -> r.value ?: return denied("исход API-хода отсутствует")
+        }
+        val identity = run.identity
+        if (run.phase != ApiTaskRunPhase.RECONCILE || run.reason != DiagCode.CANCELLED_BY_USER ||
+            identity.project != config.project || identity.task != task.id || identity.session != session ||
+            identity.tree != tree.id || identity.target != record.target || identity.model != model ||
+            identity.bindingHash != expectedBindingHash || identity.baseHead == null)
+            return denied("отмена или исходная привязка API-хода не подтверждены")
+        val marker = when (val r = runs.readTask(task.id)) {
+            is Outcome.Failure -> return r
+            is Outcome.Success -> r.value
+        }
+        if (marker == null) {
+            return if (sessionCancelled && taskCancelled && tree.owner == null) Outcome.success(TaskState.CANCELLED)
+            else denied("маркер API-задачи отсутствует до завершения отмены")
+        }
+        if (marker != run) return denied("маркер принадлежит другому API-ходу")
+        val scope = task.scope ?: return denied("нет области записи")
+        val g = git ?: return denied("Git недоступен")
+        val status = when (val r = g.apiFingerprint(tree.path, scope)) {
+            is Outcome.Failure -> return r
+            is Outcome.Success -> r.value.first
+        }
+        if (status.head != identity.baseHead || status.branch != tree.branch || status.conflicted.isNotEmpty())
+            return denied("HEAD, ветка или конфликты требуют отдельной сверки")
+        val now = clock.now()
+        val sessionEvents = when (val r = sessionsLogic.transition(sessions, session, SessionState.CANCELLED, now, DiagCode.CANCELLED_BY_USER)) {
+            is Outcome.Failure -> return r
+            is Outcome.Success -> r.value
+        }
+        val taskEvents = when (val r = tasksLogic.move(tasks, task.id, TaskState.CANCELLED, now, DiagCode.CANCELLED_BY_USER)) {
+            is Outcome.Failure -> return r
+            is Outcome.Success -> r.value
+        }
+        val treeEvents = when (val r = Worktrees.release(worktrees, tree.id, session, now)) {
+            is Outcome.Failure -> return r
+            is Outcome.Success -> r.value
+        }
+        batch {
+            commitSessions(sessionEvents)
+            commitTasks(taskEvents)
+            commitWorktrees(treeEvents)
+        }
+        // При отказе записи batch не возвращается нормально; маркер остаётся.
+        // При отказе удаления повтор сверяет конечные состояния и тот же ход.
+        return when (val cleared = runs.clearCancelledTaskFence(identity)) {
+            is Outcome.Failure -> cleared
+            is Outcome.Success -> Outcome.success(TaskState.CANCELLED, cleared.diagnostics)
+        }
+    }
+
     private fun apiRouteOverlapAllows(task: TaskRecord): Boolean {
         val touched = task.scope ?: return true
         val others = sessions.sessions.values.filter { !it.terminal && it.state !in WAIT_STATES && it.task != task.id }

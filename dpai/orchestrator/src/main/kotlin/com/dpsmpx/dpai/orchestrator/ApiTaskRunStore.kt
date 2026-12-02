@@ -178,6 +178,26 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
         }
     }
 
+    /**
+     * Только после долговечной записи CANCELLED задачи/сессии и освобождения
+     * дерева основным контуром. История сессии остаётся: её ход не повторить.
+     */
+    internal fun clearCancelledTaskFence(identity: ApiTaskRunIdentity): Outcome<Unit> = synchronized(lock) {
+        val expected = ApiTaskRunRecord(identity, ApiTaskRunPhase.RECONCILE, DiagCode.CANCELLED_BY_USER)
+        when (val run = readLocked(identity.session)) {
+            is Outcome.Failure -> return@synchronized run
+            is Outcome.Success -> if (run.value != expected) return@synchronized conflict()
+        }
+        when (val marker = readTaskLocked(identity.task)) {
+            is Outcome.Failure -> marker
+            is Outcome.Success -> when (marker.value) {
+                null -> Outcome.success(Unit)
+                expected -> documents.delete(taskKey(identity.task))
+                else -> conflict()
+            }
+        }
+    }
+
     private fun save(key: String, record: ApiTaskRunRecord): Outcome<Unit> = when (val saved = documents.write(key, encode(record))) {
         is Outcome.Failure -> saved
         is Outcome.Success -> Outcome.success(Unit, saved.diagnostics)

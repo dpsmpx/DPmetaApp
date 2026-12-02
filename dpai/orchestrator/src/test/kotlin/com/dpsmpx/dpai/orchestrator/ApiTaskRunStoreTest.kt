@@ -138,6 +138,24 @@ class ApiTaskRunStoreTest {
         kotlin.test.assertNotEquals(original, hash(steps, VerifyLevel.NORMAL))
     }
 
+    @Test fun onlyConfirmedCancellationCanClearTaskFenceAndSessionIsNeverReplayed() {
+        assertIs<Outcome.Success<*>>(store().begin(identity))
+        assertIs<Outcome.Failure>(store().clearCancelledTaskFence(identity))
+        assertIs<Outcome.Success<*>>(store().settle(identity, DiagCode.CANCELLED_BY_USER))
+        assertIs<Outcome.Failure>(store().clearCancelledTaskFence(identity.copy(bindingHash = "b".repeat(64))))
+        assertIs<Outcome.Success<*>>(store().clearCancelledTaskFence(identity))
+        assertEquals(null, store().readTask(identity.task).valueOrNull())
+        assertEquals(ApiTaskRunRecord(identity, ApiTaskRunPhase.RECONCILE, DiagCode.CANCELLED_BY_USER),
+            store().read(identity.session).valueOrNull())
+        assertIs<Outcome.Success<*>>(store().clearCancelledTaskFence(identity))
+        assertIs<Outcome.Failure>(store().begin(identity))
+        val next = identity.copy(session = ids.next(IdKinds.SESSION))
+        assertIs<Outcome.Success<*>>(store().begin(next))
+        assertIs<Outcome.Success<*>>(store().settle(next, null))
+        assertIs<Outcome.Failure>(store().clearCancelledTaskFence(next))
+        assertIs<Outcome.Failure>(store().clearCancelledTaskFence(identity))
+    }
+
     @Test fun recoveredOlderVersionNeverAuthorizesReplayOrCompletion() {
         assertIs<Outcome.Success<*>>(store().begin(identity))
         assertIs<Outcome.Success<*>>(store().settle(identity, null))
