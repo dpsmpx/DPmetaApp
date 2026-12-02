@@ -891,7 +891,7 @@ class Orchestrator(
         val match = com.dpsmpx.dpai.tasks.ModelTaskRouter.select(profiles, policy, request)
         if (match.candidates.none { it.ref == selected }) return denied("API-модель не подходит для задачи: " +
             (match.blocked ?: match.rejected[selected])?.name.orEmpty())
-        val caps = profiles.singleOrNull { com.dpsmpx.dpai.accounts.AiModelRef.api(it) == selected }?.capabilities
+        val caps = profiles.singleOrNull { it.model.isNotBlank() && com.dpsmpx.dpai.accounts.AiModelRef.api(it) == selected }?.capabilities
             ?: return denied("профиль API-модели неоднозначен или отсутствует")
         return Outcome.success(ApiTaskLaunchPlan(config.project, t, target.id, selected, caps, context, fresh, assessment, mode.revision))
     }
