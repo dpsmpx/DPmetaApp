@@ -725,7 +725,7 @@ class Orchestrator(
         for (t in tasks.tasks.values.filter { it.state == TaskState.READY && !it.held && it.excludedSlot != null }.sortedBy { it.id.value }) {
             if (targets.none { elsewhere(t, it.id) }) waiting(t.id, "задача перенесена со слота ${t.excludedSlot}, а другого слота для неё нет — включите или добавьте слот")
         }
-        val observed = sessions.sessions.values.filter { it.state !in WAIT_STATES && !it.terminal }.map { it.id }.sorted().iterator()
+        val observed = sessions.sessions.values.filter { it.apiModel == null && it.state !in WAIT_STATES && !it.terminal }.map { it.id }.sorted().iterator()
         while (observed.hasNext()) {
             runCommands()
             val changed = arrayListOf<com.dpsmpx.dpai.sessions.SessionRecord>()
@@ -737,7 +737,7 @@ class Orchestrator(
                     if (reads > 0 && inbox.size > 0) break
                     val id = observed.next()
                     val record = sessions.sessions[id] ?: continue
-                    if (record.terminal || record.state in WAIT_STATES) continue
+                    if (record.apiModel != null || record.terminal || record.state in WAIT_STATES) continue
                     var barrier = false
                     poll(id) { after ->
                         changed += after
@@ -896,6 +896,10 @@ class Orchestrator(
 
     private fun modelAdmissionWaiting(task: TaskId): Boolean {
         if (apiRecoveryWaiting(task)) return true
+        if (openSessions(task).any { it.apiModel != null }) {
+            waiting(task, "API-сессия требует завершения или сверки", DiagCode.OPERATION_NOT_ALLOWED)
+            return true
+        }
         val gate = aiAdmission
         val reason = gate.failure()?.let { "настройка ИИ не прочитана: $it" } ?: gate.snapshot().policy?.let { p ->
             when {
@@ -2078,7 +2082,7 @@ class Orchestrator(
         commitSessions(Reconciler(sessionsLogic, clock).markPending(sessions))
         val out = reconcilePending(agentFor)
         // PAUSED без handoff: процесс умер между итогом хода и передачей (A-42) — передать сейчас.
-        for (r in sessions.sessions.values.filter { it.state == SessionState.PAUSED }.sortedBy { it.id.value }) react(r.task, r.id, SessionState.PAUSED)
+        for (r in sessions.sessions.values.filter { it.apiModel == null && it.state == SessionState.PAUSED }.sortedBy { it.id.value }) react(r.task, r.id, SessionState.PAUSED)
         resumeFinish()
         // Сироты (ТЗ, §119; `docs/RECOVERY.md`, §5): аренды и деревья завершённых сессий, задачи
         // RUNNING без живой сессии — безопасные починки сразу, остальное — вопросом.
@@ -2114,7 +2118,7 @@ class Orchestrator(
             if (apiRecoveryWaiting(t.id)) continue
             val last = sessions.sessions.values.filter { it.task == t.id }
                 .maxWithOrNull(compareBy<com.dpsmpx.dpai.sessions.SessionRecord>({ it.createdAt.epochMillis }, { it.turn }, { it.id.value }))
-            if (last?.state != SessionState.COMPLETED) continue
+            if (last?.state != SessionState.COMPLETED || last.apiModel != null) continue
             if (t.state == TaskState.RUNNING) {
                 if (!parkForPoll(t.id, last.id)) finish(t.id, last.id)
             } else {
@@ -2135,12 +2139,13 @@ class Orchestrator(
         val reconciler = Reconciler(sessionsLogic, clock)
         val out = mutableListOf<Reconciler.Result>()
         for (r in sessions.sessions.values.filter { it.state == SessionState.RECOVERY_PENDING }.sortedBy { it.id.value }) {
+            if (r.apiModel != null) { apiRecoveryWaiting(r.task); continue }
             val agent = agentFor(r.target) ?: continue
             val res = reconciler.reconcile(sessions, r.id, agent, accounts.slots[r.slot]?.executor ?: Executor.CLAUDE)
             out += res
             commitSessions(res.events)
             val after = sessions.sessions.getValue(r.id)
-            if (res.resolution == Resolution.RESOLVED_RUNNING) runner.adopt(r.id, r.provider, r.agentSequence, turnRunning = true, executor = accounts.slots[r.slot]?.executor ?: Executor.CLAUDE)
+            if (res.resolution == Resolution.RESOLVED_RUNNING) runner.adopt(r.id, requireNotNull(r.provider), r.agentSequence, turnRunning = true, executor = accounts.slots[r.slot]?.executor ?: Executor.CLAUDE)
             if (after.terminal) applyFacts(listOf(AccountFact.Release(r.id)))
             when {
                 after.state == SessionState.RECOVERY_PENDING -> Unit
@@ -2453,7 +2458,8 @@ class Orchestrator(
         if (t.state in setOf(TaskState.IMPLEMENTED, TaskState.VERIFYING, TaskState.VERIFIED)) {
             return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "задача на проверке: ${t.state} — переносить нечего", "task ${t.id}")
         }
-        val excluded = taskEdit(t.id) { tasksLogic.excludeSlot(tasks, t.id, s.slot, clock.now()) }
+        val nativeSlot = s.slot ?: return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "API-сессия не привязана к CLI-слоту")
+        val excluded = taskEdit(t.id) { tasksLogic.excludeSlot(tasks, t.id, nativeSlot, clock.now()) }
         if (excluded is Outcome.Failure) return excluded
         lastWaiting.remove(t.id)
         val failures = mutableListOf<Diagnostic>()
@@ -2562,6 +2568,7 @@ class Orchestrator(
     fun sendToSession(session: SessionId, text: String?, model: String?, effort: String?, fresh: Boolean, echo: Boolean = true,
                       afterCurrent: Boolean? = null): Outcome<TaskState> {
         val s = sessions.sessions[session] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой сессии", "session $session")
+        if (s.apiModel != null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "API-сессия требует своего механизма продолжения")
         val task = s.task
         val clean = text?.trim()?.takeIf { it.isNotEmpty() }?.let { if (echo) it.take(UserRequest.MAX_TEXT) else it }
         if (clean == null && !fresh) return Outcome.failure(DiagCode.VALUE_INVALID, "запрос без текста")
@@ -2903,6 +2910,7 @@ class Orchestrator(
 
     /** Сессия задачи снята человеком: `CANCELLED`, аренда и дерево свободны. */
     private fun closeSession(task: TaskId, session: SessionId) {
+        if (sessions.sessions[session]?.apiModel != null) return
         commitSessions(sessionsLogic.transition(sessions, session, SessionState.CANCELLED, clock.now(), DiagCode.CANCELLED_BY_USER).valueOrNull().orEmpty())
         releaseLease(session)
         releaseTree(task, session)
