@@ -2617,7 +2617,10 @@ class Orchestrator(
         val attempt = sessions.sessions[session]?.key?.substringAfterLast(':')?.toIntOrNull() ?: 1
         when (state) {
             SessionState.COMPLETED -> {
-                val record = Review.parse(role, attempt, session, reviewOutput.remove(session))
+                val parsed = Review.parse(role, attempt, session, reviewOutput.remove(session))
+                val record = if (tasks.tasks[task]?.policy?.routeApi == true && parsed.verdict == ReviewVerdict.PASSED && parsed.reason != null)
+                    ReviewRecord(role, ReviewVerdict.FAILED, attempt, session, reason = parsed.reason)
+                else parsed
                 if (record.verdict == ReviewVerdict.FAILED) problems += Diagnostic.warning(DiagCode.REVIEW_FAILED, "${Review.label(role)}: ${record.reason}", "task $task")
                 commitTasks(ok(tasksLogic.recordReview(tasks, task, record, clock.now()), "итог ревью").orEmpty())
                 settleReviews(task)

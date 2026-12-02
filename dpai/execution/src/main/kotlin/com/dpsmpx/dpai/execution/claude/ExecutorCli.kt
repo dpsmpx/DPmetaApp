@@ -113,7 +113,7 @@ object GeminiCli {
                 current = JSON.parse(fs.readFileSync(original, 'utf8').replace(/^\uFEFF/, ''));
                 if (!current || typeof current !== 'object' || Array.isArray(current)) throw new Error('Invalid Gemini system settings');
             } catch (error) {
-                if (error.code !== 'ENOENT') throw error;
+                if (error.code !== 'ENOENT') throw new Error('Cannot read Gemini system settings');
             }
             current.experimental = {...current.experimental, enableAgents: false, worktrees: false};
             fs.writeFileSync(settings, JSON.stringify(current), {mode: 0o600, flag: 'wx'});
