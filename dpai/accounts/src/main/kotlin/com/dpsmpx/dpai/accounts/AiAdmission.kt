@@ -213,8 +213,10 @@ class AiAdmission(private var installed: Boolean = true) {
      * Одноразовый резерв API-задачи. До передачи провайдеру внешних запросов нет.
      * Режим должен быть настроен; общий замок исключает конкурирующий вызов.
      */
-    @Synchronized fun prepareApi(owner: String, model: AiModelRef): Outcome<ApiPreparation> {
+    @Synchronized fun prepareApi(owner: String, model: AiModelRef, expectedRevision: String? = null): Outcome<ApiPreparation> {
         require(model.api && owner.length in 1..200 && owner.none(Char::isISOControl))
+        if (expectedRevision != null && state.revision != expectedRevision)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "режим ИИ изменился после выбора маршрута")
         if (!configured()) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "общий режим ИИ не настроен")
         when (val checked = check(model)) { is Outcome.Failure -> return checked; is Outcome.Success -> Unit }
         if (owner in api || owner in preparations || owner in apiPreparations || state.pending.any { it.owner == owner }) return busy()
