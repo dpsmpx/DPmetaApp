@@ -230,6 +230,17 @@ class ReviewFlowTest {
         val outside = File(prepared.tree.path, "outside.txt").apply { writeText("outside") }
         assertTrue(orchestrator.inspectReportedApiTask(prepared.session, bindingHash) is Outcome.Failure)
         assertTrue(outside.delete())
+        val evidence = orchestrator.inspectReportedApiTask(prepared.session, bindingHash).valueOrNull()!!
+        assertTrue(orchestrator.verifyReportedApiTask(evidence.copy(observedPaths = emptyList())) is Outcome.Failure)
+        val report = orchestrator.verifyReportedApiTask(evidence).valueOrNull()!!
+        assertEquals(com.dpsmpx.dpai.verification.Verdict.PASSED, report.verdict)
+        assertEquals(prepared.baseHead, report.commit)
+        val saved = com.dpsmpx.dpai.storage.document.DocumentStore(NioVfs(dir), "documents")
+            .read("api-verify-" + prepared.session.value.lowercase()).valueOrNull()!!.content
+        assertEquals(JsonString(report.hash.hex), saved["reportHash"])
+        assertEquals(JsonString("PASSED"), saved["verdict"])
+        assertEquals(TaskState.RUNNING, task(task).state, "отчёт не разрешает DONE")
+        assertEquals(prepared.session, orchestrator.taskWorktree(task)!!.owner)
         boot()
         orchestrator.recover { null }
         assertEquals(listOf("README.md"), orchestrator.inspectReportedApiTask(prepared.session, bindingHash).valueOrNull()!!.observedPaths)
