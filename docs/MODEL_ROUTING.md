@@ -246,7 +246,13 @@ prepareVerifiedApiCommit создаёт через commit-tree только об
 с точным tree и единственным родителем baseHead, без подписи и с сообщением
 через stdin. Хеш и форму коммита проверяет API_COMMIT_SHAPE; API-операции
 не используют replace refs. Свидетельство проверяется снова; ветка,
-индекс, маркер и lifecycle не меняются. Нужны automation gates и durable CAS.
+индекс, маркер и lifecycle не меняются. recordVerifiedApiAcceptance
+сверяет свежий PASSED и форму коммита с проверенным tree/base, затем
+записывает отдельный неизменяемый документ api-accept v1: идентичность,
+ветка, tree/commit, хеши отчёта, профиля и Git. Повтор только с тем же
+намерением; новый commit, staging и проверка блокируются. Ошибка чтения
+или записи не разрешает продолжение. HEAD не меняется; нужны automation
+gates, проверка и CAS продвижения refs, затем lifecycle.
 Для подтверждённой отмены (RECONCILE/CANCELLED_BY_USER) явный
 finalizeCancelledApiTask сверяет исходную привязку, отсутствие активного
 вызова, HEAD, ветку и область, сохраняет CANCELLED сессии и задачи и

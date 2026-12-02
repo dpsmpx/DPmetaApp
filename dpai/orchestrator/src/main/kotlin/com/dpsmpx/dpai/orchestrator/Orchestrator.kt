@@ -1226,6 +1226,12 @@ class Orchestrator(
      */
     fun prepareVerifiedApiCommit(expected: ApiTaskVerificationReceipt): Outcome<String> {
         val identity = expected.identity
+        val store = documents ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет хранилища намерений")
+        when (val pendingAcceptance = ApiTaskRunStore(store).readAcceptance(identity)) {
+            is Outcome.Failure -> return pendingAcceptance
+            is Outcome.Success -> if (pendingAcceptance.value != null)
+                return Outcome.failure(DiagCode.STATE_CONFLICT, "намерение принятия уже записано; требуется его сверка")
+        }
         val before = when (val checked = inspectVerifiedApiTask(identity.session, identity.bindingHash, requireStaged = true)) {
             is Outcome.Failure -> return checked
             is Outcome.Success -> checked.value
@@ -1251,6 +1257,44 @@ class Orchestrator(
         if (after != before)
             return Outcome.failure(DiagCode.STATE_CONFLICT, "свидетельство изменилось при создании объекта коммита")
         return Outcome.success(commit)
+    }
+
+    /**
+     * Фиксирует точный кандидат до возможного продвижения refs.
+     * Не запускает automation gates и не разрешает продвижение само по себе.
+     * Вызывается под замком контура; кандидат после записи не заменяется.
+     */
+    fun recordVerifiedApiAcceptance(expected: ApiTaskVerificationReceipt, commitHash: String): Outcome<ApiTaskAcceptanceIntent> {
+        val identity = expected.identity
+        val store = documents ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет хранилища намерений")
+        val before = when (val checked = inspectVerifiedApiTask(identity.session, identity.bindingHash, requireStaged = true)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value
+        }
+        if (before != expected || aiAdmission.failure() != null || !ApiTaskRunIdentity.validHead(commitHash))
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "свидетельство или объект коммита не подтверждены")
+        val hash = when (val captured = materializeVerifiedApiTree(identity.session, identity.bindingHash)) {
+            is Outcome.Failure -> return captured
+            is Outcome.Success -> captured.value
+        }
+        val tree = taskWorktree(identity.task) ?: return Outcome.failure(DiagCode.WORKTREE_MISSING, "нет дерева API-задачи")
+        val base = identity.baseHead ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет исходного HEAD")
+        val g = git ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "Git недоступен")
+        when (val shape = g.checkApiCommit(tree.path, commitHash, hash, base)) {
+            is Outcome.Failure -> return shape
+            is Outcome.Success -> Unit
+        }
+        val after = when (val checked = inspectVerifiedApiTask(identity.session, identity.bindingHash, requireStaged = true)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value
+        }
+        if (after != before) return Outcome.failure(DiagCode.STATE_CONFLICT, "свидетельство изменилось при записи намерения")
+        val intent = try { ApiTaskAcceptanceIntent(before, tree.branch, hash, commitHash) }
+            catch (_: IllegalArgumentException) { return Outcome.failure(DiagCode.STATE_CONFLICT, "неверная привязка намерения принятия") }
+        return when (val saved = ApiTaskRunStore(store).beginAcceptance(intent)) {
+            is Outcome.Failure -> saved
+            is Outcome.Success -> Outcome.success(intent, saved.diagnostics)
+        }
     }
 
     /**
@@ -1409,7 +1453,8 @@ class Orchestrator(
     /** Маркер API-задачи — не доказательство завершения. Отказ чтения также блокирует автоматические действия. */
     private fun apiRecoveryReason(task: TaskId): String? {
         val store = documents ?: return null
-        return when (val run = ApiTaskRunStore(store).readTask(task)) {
+        val runs = ApiTaskRunStore(store)
+        return when (val run = runs.readTask(task)) {
             is Outcome.Failure -> "API-задача требует сверки: " + run.errors.first().message
             is Outcome.Success -> run.value?.let { record ->
                 val tree = taskWorktree(task)
@@ -1418,7 +1463,11 @@ class Orchestrator(
                 if (!same) "API-задача требует сверки привязки рабочего дерева"
                 else when (record.phase) {
                     ApiTaskRunPhase.STARTED -> "исход API-хода не подтверждён; требуется сверка"
-                    ApiTaskRunPhase.REPORTED -> "API-модель ответила; требуется штатная проверка"
+                    ApiTaskRunPhase.REPORTED -> when (val intent = runs.readAcceptance(record.identity)) {
+                        is Outcome.Failure -> "API-задача требует сверки намерения принятия: " + intent.errors.first().message
+                        is Outcome.Success -> if (intent.value != null) "API-коммит подготовлен; требуется сверка принятия"
+                            else "API-модель ответила; требуется штатная проверка"
+                    }
                     ApiTaskRunPhase.RECONCILE -> "API-ход прерван; требуется сверка рабочего дерева"
                 }
             }
