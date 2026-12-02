@@ -232,12 +232,22 @@ class ReviewFlowTest {
         assertTrue(outside.delete())
         val evidence = orchestrator.inspectReportedApiTask(prepared.session, bindingHash).valueOrNull()!!
         assertTrue(orchestrator.verifyReportedApiTask(evidence.copy(observedPaths = emptyList())) is Outcome.Failure)
+        val readme = File(prepared.tree.path, "README.md")
+        val original = readme.readText()
+        readme.writeText(original + "another change\n")
+        val changed = orchestrator.inspectReportedApiTask(prepared.session, bindingHash).valueOrNull()!!
+        assertEquals(evidence.observedPaths, changed.observedPaths)
+        assertTrue(evidence.fingerprint != changed.fingerprint)
+        assertTrue(orchestrator.verifyReportedApiTask(evidence) is Outcome.Failure)
+        readme.writeText(original)
+        assertEquals(evidence, orchestrator.inspectReportedApiTask(prepared.session, bindingHash).valueOrNull())
         val report = orchestrator.verifyReportedApiTask(evidence).valueOrNull()!!
         assertEquals(com.dpsmpx.dpai.verification.Verdict.PASSED, report.verdict)
         assertEquals(prepared.baseHead, report.commit)
         val saved = com.dpsmpx.dpai.storage.document.DocumentStore(NioVfs(dir), "documents")
             .read("api-verify-" + prepared.session.value.lowercase()).valueOrNull()!!.content
         assertEquals(JsonString(report.hash.hex), saved["reportHash"])
+        assertEquals(JsonString(evidence.fingerprint!!), saved["fingerprint"])
         assertEquals(JsonString("PASSED"), saved["verdict"])
         assertEquals(TaskState.RUNNING, task(task).state, "отчёт не разрешает DONE")
         assertEquals(prepared.session, orchestrator.taskWorktree(task)!!.owner)
