@@ -950,6 +950,55 @@ class Orchestrator(
         }
     }
 
+    /** Сверка живого API-хода под замком контура. Не выполняет сеть и не даёт прав записи. */
+    fun checkPreparedApiTask(prepared: PreparedApiTask, profiles: List<com.dpsmpx.dpai.accounts.ApiProfile>): Outcome<Unit> {
+        val plan = prepared.plan
+        val id = plan.task.id
+        fun denied(message: String): Outcome<Unit> = Outcome.failure(DiagCode.STATE_CONFLICT, message, "task $id")
+        if (journal.isBroken || externalPause() || pending != null || config.project != plan.project)
+            return denied("контур API-задачи изменён или приостановлен")
+        val t = tasks.tasks[id] ?: return denied("задача удалена")
+        val session = sessions.sessions[prepared.session] ?: return denied("API-сессия отсутствует")
+        if (t.state != TaskState.RUNNING || t.held || t.archived ||
+            t.title != plan.task.title || t.objective != plan.task.objective ||
+            t.policy != plan.task.policy || t.scope != plan.task.scope ||
+            t.dependencies != plan.task.dependencies || t.capabilities != plan.task.capabilities ||
+            t.dependencies.any { tasks.tasks[it]?.state != TaskState.DONE })
+            return denied("задача или её условия изменены")
+        if (session.task != id || session.target != plan.target || session.apiModel != plan.model ||
+            session.state != SessionState.RUNNING || session.review != null ||
+            openSessions(id).any { it.id != session.id })
+            return denied("сессия больше не является исполнителем задачи")
+        val tree = taskWorktree(id) ?: return denied("дерево задачи исчезло")
+        if (tree != prepared.tree || tree.owner != session.id || tree.repository != config.repository?.id ||
+            config.repository?.target != plan.target || tree.path == config.repository?.root ||
+            tree.branch == config.integrationBranch || plan.target in control.disabledTargets)
+            return denied("рабочее дерево или target изменены")
+        val profile = when (val p = config.contextProfile()) { is Outcome.Failure -> return p; is Outcome.Success -> p.value }
+        if (profile != plan.context || t.scope.orEmpty().any { !profile.allowed(it) }) return denied("профиль контекста изменён")
+        if (aiAdmission.failure() != null) return denied("режим ИИ не прочитан")
+        val mode = aiAdmission.snapshot()
+        if (mode.revision != plan.modeRevision || mode.policy?.allowed?.contains(plan.model) != true)
+            return denied("режим ИИ изменён")
+        val selected = profiles.singleOrNull { it.model.isNotBlank() && AiModelRef.api(it) == plan.model }
+        if (selected?.capabilities != plan.capabilities || prepared.preparation.model != plan.model ||
+            prepared.preparation.owner != "task:" + session.id.value)
+            return denied("API-профиль или резерв изменён")
+        // Маркер может ещё отсутствовать перед первым сетевым вызовом.
+        // Если он уже записан, разрешена исключительно исходная сессия.
+        val store = documents ?: return denied("нет хранилища намерений")
+        when (val run = ApiTaskRunStore(store).readTask(id)) {
+            is Outcome.Failure -> return run
+            is Outcome.Success -> run.value?.let {
+                if (it.phase != ApiTaskRunPhase.STARTED || it.identity.project != plan.project ||
+                    it.identity.task != id || it.identity.session != session.id || it.identity.tree != tree.id ||
+                    it.identity.target != plan.target || it.identity.model != plan.model)
+                    return denied("намерение API-задачи не соответствует живому ходу")
+            }
+        }
+        return Outcome.success(Unit)
+    }
+
     private fun apiRouteOverlapAllows(task: TaskRecord): Boolean {
         val touched = task.scope ?: return true
         val others = sessions.sessions.values.filter { !it.terminal && it.state !in WAIT_STATES && it.task != task.id }
