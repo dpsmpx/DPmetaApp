@@ -34,6 +34,8 @@ data class PreparedApiTask(
     val tree: Worktree,
     val preparation: AiAdmission.ApiPreparation,
     val journal: ApiTaskRunStore,
+    val baseHead: String,
 ) : AutoCloseable {
+    init { require(ApiTaskRunIdentity.validHead(baseHead)) }
     override fun close() { preparation.close() }
 }
