@@ -24,8 +24,13 @@ data class ApiTaskRunIdentity(
     val target: ExecutionTargetId,
     val model: AiModelRef,
     val bindingHash: String,
+    val baseHead: String? = null,
 ) {
-    init { require(model.api && model.model != null && bindingHash.matches(Regex("[a-f0-9]{64}"))) }
+    init { require(model.api && model.model != null && bindingHash.matches(Regex("[a-f0-9]{64}")) && (baseHead == null || validHead(baseHead))) }
+
+    companion object {
+        fun validHead(head: String): Boolean = head.matches(Regex("(?:[a-f0-9]{40}|[a-f0-9]{64})"))
+    }
 }
 
 enum class ApiTaskRunPhase {
@@ -121,20 +126,24 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
     }
 
     private fun encode(r: ApiTaskRunRecord): JsonObject = with(r.identity) {
-        JsonObject.of("format" to JsonString("dpai.api-task-run"), "version" to JsonNumber.of(1),
+        val encoded = JsonObject.of("format" to JsonString("dpai.api-task-run"), "version" to JsonNumber.of(if (baseHead == null) 1 else 2),
             "project" to JsonString(project.value), "task" to JsonString(task.value), "session" to JsonString(session.value),
             "tree" to JsonString(tree.value), "target" to JsonString(target.value), "model" to model.json(),
             "binding" to JsonString(bindingHash), "phase" to JsonString(r.phase.name), "reason" to (r.reason?.name?.let(::JsonString) ?: JsonNull))
+        if (baseHead == null) encoded else JsonObject(encoded.fields + ("baseHead" to JsonString(baseHead)))
     }
 
     private fun decode(o: JsonObject): ApiTaskRunRecord {
-        require(o.fields.keys == setOf("format", "version", "project", "task", "session", "tree", "target", "model", "binding", "phase", "reason"))
+        val v2 = o["version"] == JsonNumber.of(2)
+        val keys = setOf("format", "version", "project", "task", "session", "tree", "target", "model", "binding", "phase", "reason")
+        require(o.fields.keys == if (v2) keys + "baseHead" else keys)
         fun text(name: String) = (o[name] as JsonString).value
-        require(text("format") == "dpai.api-task-run" && o["version"] == JsonNumber.of(1))
+        require(text("format") == "dpai.api-task-run" && (v2 || o["version"] == JsonNumber.of(1)))
         val identity = ApiTaskRunIdentity(
             IdKinds.PROJECT.parse(text("project")).valueOrNull()!!, IdKinds.TASK.parse(text("task")).valueOrNull()!!,
             IdKinds.SESSION.parse(text("session")).valueOrNull()!!, IdKinds.WORKTREE.parse(text("tree")).valueOrNull()!!,
-            IdKinds.TARGET.parse(text("target")).valueOrNull()!!, AiModelRef.read(o["model"]!!), text("binding"))
+            IdKinds.TARGET.parse(text("target")).valueOrNull()!!, AiModelRef.read(o["model"]!!), text("binding"),
+            if (v2) text("baseHead") else null)
         return ApiTaskRunRecord(identity, ApiTaskRunPhase.valueOf(text("phase")),
             if (o["reason"] == JsonNull) null else DiagCode.valueOf(text("reason")))
     }
