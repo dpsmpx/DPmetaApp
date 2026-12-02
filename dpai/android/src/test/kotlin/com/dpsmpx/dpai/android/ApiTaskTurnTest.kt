@@ -87,6 +87,33 @@ class ApiTaskTurnTest {
     private fun call(name: String) = ToolCall("1", name, JsonObject.of("path" to JsonString("a.kt"), "content" to JsonString("new")))
     private fun denied() = Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "нет одобрения")
 
+    @Test fun preparedTurnRejectsDifferentTreeAndUsesOriginalJournal() {
+        val record = com.dpsmpx.dpai.tasks.TaskRecord(task, "Task", "Edit a.kt",
+            com.dpsmpx.dpai.tasks.Priority.NORMAL, emptySet(), emptySet(), com.dpsmpx.dpai.tasks.TaskPolicy(),
+            ManualClock().now(), state = com.dpsmpx.dpai.core.state.TaskState.READY, scope = binding.scope)
+        val facts = com.dpsmpx.dpai.tasks.TaskFacts()
+        val plan = com.dpsmpx.dpai.orchestrator.ApiTaskLaunchPlan(project.project, record, target.id, ref,
+            com.dpsmpx.dpai.accounts.ModelCapabilities(com.dpsmpx.dpai.accounts.ModelCapabilities.binding(account)),
+            binding.profile, facts, record.policy.routingAssessment(facts), gate.snapshot().revision)
+        fun prepared() = com.dpsmpx.dpai.orchestrator.PreparedApiTask(plan, session, tree, preparation(), journal())
+        val files = runtime()
+        val never = provider { _, _, _ -> error("провайдер не должен вызываться") }
+        val invalid = binding.copy(location = binding.location.copy(path = "/root/other"))
+        assertIs<Outcome.Failure>(ApiTaskTurn.runPrepared(prepared(), invalid, files, never, request, Cancel(),
+            { Outcome.success(Unit) }, { denied() }))
+        assertEquals(0, gate.active())
+        assertEquals(null, journal().read(session).valueOrNull())
+        val p = provider { _, _, run ->
+            assertEquals(com.dpsmpx.dpai.orchestrator.ApiTaskRunPhase.STARTED, journal().readTask(task).valueOrNull()!!.phase)
+            assertFalse(run(call("read_file")).isError)
+            reply()
+        }
+        assertIs<Outcome.Success<*>>(ApiTaskTurn.runPrepared(prepared(), binding, files, p, request, Cancel(),
+            { Outcome.success(Unit) }, { denied() }))
+        assertEquals(com.dpsmpx.dpai.orchestrator.ApiTaskRunPhase.REPORTED, journal().readTask(task).valueOrNull()!!.phase)
+        assertEquals(0, gate.active())
+    }
+
     @Test fun toolLoopUsesOnlyBoundFilesAndRequiresMutationApproval() {
         var mutations = 0
         val files = runtime()
