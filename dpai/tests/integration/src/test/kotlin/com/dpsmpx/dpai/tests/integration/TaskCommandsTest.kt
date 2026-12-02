@@ -413,7 +413,7 @@ class TaskCommandsTest {
         assertTrue(second.provider != first.provider, "другой слот — новая сессия провайдера, без --resume")
         assertEquals(null, o.tasks.tasks.getValue(t).excludedSlot, "запуск снимает исключение")
         // Другого слота нет (прежний выключен): задача ждёт с причиной и не идёт на исключённый, хотя он свободен.
-        assertEquals(OperationStatus.SUCCEEDED, o.run(Command.SetSlotEnabled(first.slot, false)).status)
+        assertEquals(OperationStatus.SUCCEEDED, o.run(Command.SetSlotEnabled(requireNotNull(first.slot), false)).status)
         assertEquals(OperationStatus.SUCCEEDED, o.run(Command.Reassign(second.id)).status)
         advance(o, runner, 2)
         assertTrue(o.sessions.sessions.values.none { it.task == t && !it.terminal }, "на исключённый и выключенный не идёт")
