@@ -1065,6 +1065,44 @@ class Orchestrator(
         return ApiTaskResultEvidence.inspect(run, tree.branch, scope, status)
     }
 
+    /**
+     * Явно вызванный прогон штатного профиля проверки API-результата.
+     * Под замком контура, с повторной сверкой до и после. Не выдаёт
+     * полномочий на коммит, не снимает маркер и не меняет состояние задачи:
+     * наблюдаемые пути не являются отпечатком содержимого всех файлов.
+     */
+    fun verifyReportedApiTask(expected: ApiTaskResultEvidence): Outcome<VerificationReport> {
+        val identity = expected.run.identity
+        val current = when (val checked = inspectReportedApiTask(identity.session, identity.bindingHash)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value
+        }
+        if (current != expected) return Outcome.failure(DiagCode.STATE_CONFLICT, "свидетельство API-результата устарело")
+        val profile = config.profile ?: return Outcome.failure(DiagCode.VERIFICATION_PROFILE_MISSING, "нет профиля проверки API-задачи")
+        if (profile.project != identity.project)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "профиль проверки другого проекта")
+        val steps = when (val p = verifier.plan(profile, config.level)) {
+            is Outcome.Failure -> return p
+            is Outcome.Success -> p.value
+        }
+        if (steps.none { it.required })
+            return Outcome.failure(DiagCode.VERIFICATION_PROFILE_MISSING, "нет обязательных проверок API-задачи")
+        val tree = taskWorktree(identity.task)
+            ?: return Outcome.failure(DiagCode.WORKTREE_MISSING, "нет дерева API-задачи")
+        val store = documents ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет хранилища намерений")
+        val report = verifier.verify(profile, config.level, tree.path, current.head)
+        val after = when (val checked = inspectReportedApiTask(identity.session, identity.bindingHash)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value
+        }
+        if (after != current)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "наблюдаемое состояние дерева изменилось во время проверки")
+        return when (val saved = ApiTaskRunStore(store).recordVerification(identity, report)) {
+            is Outcome.Failure -> saved
+            is Outcome.Success -> Outcome.success(report, saved.diagnostics)
+        }
+    }
+
     private fun apiRouteOverlapAllows(task: TaskRecord): Boolean {
         val touched = task.scope ?: return true
         val others = sessions.sessions.values.filter { !it.terminal && it.state !in WAIT_STATES && it.task != task.id }
