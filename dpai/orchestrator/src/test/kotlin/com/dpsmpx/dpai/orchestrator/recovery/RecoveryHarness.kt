@@ -90,7 +90,7 @@ class RecoveryHarness(private val dir: Path, seed: Long, reconcilePage: Int = 10
             val res = reconciler.reconcile(sessions, r.id, agent)
             resolutions += res.resolution
             commitS(res.events)
-            if (res.resolution == Resolution.RESOLVED_RUNNING) runner.adopt(r.id, r.provider, r.agentSequence, turnRunning = true)
+            if (res.resolution == Resolution.RESOLVED_RUNNING) runner.adopt(r.id, requireNotNull(r.provider), r.agentSequence, turnRunning = true)
             if (sessions.sessions.getValue(r.id).terminal) commitFacts(listOf(AccountFact.Release(r.id)))
         }
     }
