@@ -4,6 +4,9 @@ import com.dpsmpx.dpai.accounts.AiAdmission
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.Redactor
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.hashing.Hashing
+import com.dpsmpx.dpai.orchestrator.ApiTaskRunIdentity
+import com.dpsmpx.dpai.orchestrator.ApiTaskRunStore
 import com.dpsmpx.dpai.providers.Cancel
 import com.dpsmpx.dpai.providers.ChatReply
 import com.dpsmpx.dpai.providers.ChatRequest
@@ -27,6 +30,7 @@ internal object ApiTaskTurn {
         preparation: AiAdmission.ApiPreparation,
         request: ChatRequest,
         cancel: Cancel,
+        journal: ApiTaskRunStore,
         checkRoute: () -> Outcome<Unit>,
         beforeMutation: (ToolCall) -> Outcome<Unit>,
         onText: (String) -> Unit = {},
@@ -52,6 +56,14 @@ internal object ApiTaskTurn {
         val specs = ApiTaskFileRuntime.tools().map { ToolSpec(it.first, it.second, it.third) }
         fun error(failure: Outcome.Failure) = ToolResult(
             Redactor.STANDARD.redact(failure.errors.joinToString("; ") { it.message }).take(20_000), true)
+        val task = binding.location.task ?: return@use Outcome.failure(DiagCode.STATE_CONFLICT, "нет задачи")
+        val tree = binding.location.tree ?: return@use Outcome.failure(DiagCode.STATE_CONFLICT, "нет дерева задачи")
+        val identity = ApiTaskRunIdentity(binding.project.project, task, binding.session, tree, binding.target.id, preparation.model,
+            Hashing.sha256(binding.location.contextRevision(binding.project, binding.target, binding.profile.revision) +
+                "\u0000" + binding.scope.sorted().joinToString("\u0000")).hex)
+        // Намерение до любого обращения к провайдеру. Повтор той же сессии
+        // после перезапуска не отправляет запрос автоматически.
+        (journal.begin(identity) as? Outcome.Failure)?.let { return@use it }
         val reply = try {
             provider.chatWithPreparedTools(preparation, bounded, specs, cancel, onText) { call ->
                 (authorize() as? Outcome.Failure)?.let { return@chatWithPreparedTools error(it) }
@@ -66,16 +78,22 @@ internal object ApiTaskTurn {
                 }
             }
         } catch (_: RuntimeException) {
-            return@use Outcome.failure(DiagCode.INTERNAL_ERROR, "сбой инструментального API-хода")
+            Outcome.failure(DiagCode.INTERNAL_ERROR, "сбой инструментального API-хода")
         }
-        when (reply) {
+        val result: Outcome<ChatReply> = when (reply) {
             is Outcome.Failure -> reply
             is Outcome.Success -> {
-                (authorize() as? Outcome.Failure)?.let { return@use it }
+                val checked = authorize()
+                if (checked is Outcome.Failure) checked
                 // END — только ответ модели, не доказательство выполнения или проверки.
-                if (reply.value.stop == StopKind.END) reply
+                else if (reply.value.stop == StopKind.END) reply
                 else Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "API-ход закончился без нормального ответа")
             }
+        }
+        // Без подтверждённой записи исхода не сообщаем успешное завершение.
+        when (val saved = journal.settle(identity, (result as? Outcome.Failure)?.errors?.first()?.code)) {
+            is Outcome.Failure -> saved
+            is Outcome.Success -> result
         }
     }
 }
