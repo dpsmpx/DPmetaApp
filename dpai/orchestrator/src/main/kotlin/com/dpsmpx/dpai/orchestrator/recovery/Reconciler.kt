@@ -76,6 +76,7 @@ class Reconciler(private val sessions: Sessions, private val clock: Clock, priva
     fun reconcile(state: SessionsState, id: SessionId, agent: AgentClient, executor: com.dpsmpx.dpai.core.ids.Executor = com.dpsmpx.dpai.core.ids.Executor.CLAUDE): Result {
         val r = state.sessions[id] ?: return Result(id, Resolution.UNKNOWN, emptyList(), listOf(Diagnostic.error(DiagCode.ENTITY_NOT_FOUND, "нет такой сессии", "session $id")))
         if (r.state != SessionState.RECOVERY_PENDING) return Result(id, Resolution.UNKNOWN, emptyList(), emptyList())
+        if (r.apiModel != null) return Result(id, Resolution.UNKNOWN, emptyList(), listOf(Diagnostic.warning(DiagCode.STATE_CONFLICT, "API-сессия требует сверки намерения, а не процесса CLI", "session $id")))
         val now = clock.now()
         fun resolve(resolution: Resolution, to: SessionState, reason: DiagCode?, note: String): Result {
             val events = sessions.transition(state, id, to, now, reason).valueOrNull().orEmpty()
@@ -106,7 +107,7 @@ class Reconciler(private val sessions: Sessions, private val clock: Clock, priva
                 }
             }
             RunState.EXITED -> {
-                val turn = lastTurn(id, r.provider, agent, executor)
+                val turn = lastTurn(id, requireNotNull(r.provider), agent, executor)
                 when (turn) {
                     TurnStatus.COMPLETED -> resolve(Resolution.RESOLVED_COMPLETED, SessionState.COMPLETED, null, "ход завершился, пока приложения не было")
                     TurnStatus.INCOMPLETE -> resolve(Resolution.RESOLVED_FAILED, SessionState.PAUSED, DiagCode.CLAUDE_STREAM_INCOMPLETE, "ход прерван, пока приложения не было")
