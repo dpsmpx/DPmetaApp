@@ -1,6 +1,7 @@
 package com.dpsmpx.dpai.sessions
 
 import com.dpsmpx.dpai.core.clock.Timestamp
+import com.dpsmpx.dpai.accounts.AiModelRef
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.Diagnostic
 import com.dpsmpx.dpai.core.diagnostics.DiagnosticCollector
@@ -34,7 +35,7 @@ object SessionCodec {
      * сессии `usage` (D-40); прежние читаются — чего в них нет, того нет и
      * в состоянии.
      */
-    const val STATE_VERSION = 5
+    const val STATE_VERSION = 6
 
     fun type(e: SessionEvent): EventType = when (e) {
         is SessionEvent.Created -> EventType.SESSION_CREATED
@@ -53,10 +54,10 @@ object SessionCodec {
 
     fun payload(e: SessionEvent): JsonObject = when (e) {
         is SessionEvent.Created -> obj(
-            "session" to id(e.session), "key" to JsonString(e.key), "task" to id(e.task), "slot" to id(e.slot),
-            "subscription" to id(e.subscription), "target" to id(e.target), "configDir" to JsonString(e.configDir),
-            "provider" to JsonString(e.provider.value), "continues" to (e.continues?.let(::id) ?: JsonNull),
-            "review" to (e.review?.let(::JsonString) ?: JsonNull),
+            "session" to id(e.session), "key" to JsonString(e.key), "task" to id(e.task), "slot" to (e.slot?.let(::id) ?: JsonNull),
+            "subscription" to (e.subscription?.let(::id) ?: JsonNull), "target" to id(e.target), "configDir" to (e.configDir?.let(::JsonString) ?: JsonNull),
+            "provider" to (e.provider?.value?.let(::JsonString) ?: JsonNull), "continues" to (e.continues?.let(::id) ?: JsonNull),
+            "review" to (e.review?.let(::JsonString) ?: JsonNull), "apiModel" to (e.apiModel?.json() ?: JsonNull),
         )
         is SessionEvent.StateChanged -> obj(
             "session" to id(e.session), "from" to JsonString(e.from.name), "to" to JsonString(e.to.name),
@@ -85,17 +86,18 @@ object SessionCodec {
                 val s = session()
                 val key = f.string("key")
                 val task = f.typed("task", IdKinds.TASK)
-                val slot = f.typed("slot", IdKinds.ACCOUNT)
-                val sub = f.typed("subscription", IdKinds.SUBSCRIPTION)
+                val slot = f.optionalTyped("slot", IdKinds.ACCOUNT)
+                val sub = f.optionalTyped("subscription", IdKinds.SUBSCRIPTION)
                 val target = f.typed("target", IdKinds.TARGET)
-                val dir = f.string("configDir")
-                val provider = f.string("provider")?.let { p ->
+                val dir = f.optString("configDir")
+                val provider = f.optString("provider")?.let { p ->
                     ProviderSessionId.parse(p).valueOrNull() ?: null.also { d.error(DiagCode.ID_INVALID, "не id сессии провайдера", "$.payload.provider") }
                 }
                 val continues = f.optString("continues")?.let { c -> IdKinds.SESSION.parse(c).valueOrNull() ?: null.also { d.error(DiagCode.ID_INVALID, "не SessionId", "$.payload.continues") } }
                 val review = f.optString("review")
-                if (s != null && key != null && task != null && slot != null && sub != null && target != null && dir != null && provider != null) {
-                    SessionEvent.Created(s, key, task, slot, sub, target, dir, provider, continues, at, review)
+                val api = f.apiModel()
+                if (s != null && key != null && task != null && target != null && validSessionBinding(slot, sub, dir, provider, api)) {
+                    SessionEvent.Created(s, key, task, slot, sub, target, dir, provider, continues, at, review, api)
                 } else {
                     null
                 }
@@ -166,21 +168,21 @@ object SessionCodec {
 
     fun encodeState(s: SessionsState): JsonObject = JsonObject(
         linkedMapOf(
-            *FormatHeader.write(STATE_FORMAT, STATE_VERSION),
+            *FormatHeader.write(STATE_FORMAT, if (s.sessions.values.any { it.apiModel != null }) STATE_VERSION else 5),
             "sessions" to JsonArray(s.sessions.values.sortedBy { it.id.value }.map(::encodeRecord)),
         ),
     )
 
     private fun encodeRecord(r: SessionRecord): JsonObject = obj(
-        "id" to id(r.id), "key" to JsonString(r.key), "task" to id(r.task), "slot" to id(r.slot), "subscription" to id(r.subscription),
-        "target" to id(r.target), "configDir" to JsonString(r.configDir), "provider" to JsonString(r.provider.value),
+        "id" to id(r.id), "key" to JsonString(r.key), "task" to id(r.task), "slot" to (r.slot?.let(::id) ?: JsonNull), "subscription" to (r.subscription?.let(::id) ?: JsonNull),
+        "target" to id(r.target), "configDir" to (r.configDir?.let(::JsonString) ?: JsonNull), "provider" to (r.provider?.value?.let(::JsonString) ?: JsonNull),
         "continues" to (r.continues?.let(::id) ?: JsonNull), "state" to JsonString(r.state.name),
         "createdAt" to JsonNumber.of(r.createdAt.epochMillis), "updatedAt" to JsonNumber.of(r.updatedAt.epochMillis),
         "lastHeartbeat" to (r.lastHeartbeat?.let { JsonNumber.of(it.epochMillis) } ?: JsonNull), "turn" to JsonNumber.of(r.turn),
         "lastReason" to (r.lastReason?.let { JsonString(it.name) } ?: JsonNull),
         "agentSequence" to JsonNumber.of(r.agentSequence),
         "usage" to (r.usage.takeIf { it != UsageTotals.EMPTY }?.let(UsageJson::totals) ?: JsonNull),
-        "review" to (r.review?.let(::JsonString) ?: JsonNull),
+        "review" to (r.review?.let(::JsonString) ?: JsonNull), "apiModel" to (r.apiModel?.json() ?: JsonNull),
     )
 
     fun decodeState(json: JsonObject): Outcome<SessionsState> {
@@ -195,11 +197,11 @@ object SessionCodec {
                     id = r.typed("id", IdKinds.SESSION)!!,
                     key = r.string("key")!!,
                     task = r.typed("task", IdKinds.TASK)!!,
-                    slot = r.typed("slot", IdKinds.ACCOUNT)!!,
-                    subscription = r.typed("subscription", IdKinds.SUBSCRIPTION)!!,
+                    slot = r.optionalTyped("slot", IdKinds.ACCOUNT),
+                    subscription = r.optionalTyped("subscription", IdKinds.SUBSCRIPTION),
                     target = r.typed("target", IdKinds.TARGET)!!,
-                    configDir = r.string("configDir")!!,
-                    provider = ProviderSessionId.parse(r.string("provider")!!).valueOrNull()!!,
+                    configDir = r.optString("configDir"),
+                    provider = r.optString("provider")?.let { ProviderSessionId.parse(it).valueOrNull()!! },
                     continues = r.optString("continues")?.let { IdKinds.SESSION.parse(it).valueOrNull()!! },
                     state = r.enumOf<SessionState>("state")!!,
                     createdAt = Timestamp(r.long("createdAt")!!),
@@ -210,6 +212,7 @@ object SessionCodec {
                     agentSequence = r.long("agentSequence")!!,
                     usage = r.optObj("usage")?.let { u -> UsageJson.readTotals(u, version) ?: error("расход не читается") } ?: UsageTotals.EMPTY,
                     review = r.optString("review"),
+                    apiModel = if (version >= 6) r.apiModel() else null,
                 )
             }.getOrNull()
             r.finish()
@@ -226,6 +229,16 @@ object SessionCodec {
 
     private fun <T : TypedId> JsonFields.typed(name: String, kind: IdKind<T>): T? = string(name)?.let { v ->
         kind.parse(v).valueOrNull() ?: null.also { diagnostics.error(DiagCode.ID_INVALID, "ожидался ${kind.typeName}", "$path.$name") }
+    }
+
+    private fun <T : TypedId> JsonFields.optionalTyped(name: String, kind: IdKind<T>): T? = optString(name)?.let { v ->
+        kind.parse(v).valueOrNull() ?: null.also { diagnostics.error(DiagCode.ID_INVALID, "ожидался ${kind.typeName}", "$path.$name") }
+    }
+
+    private fun JsonFields.apiModel(): AiModelRef? = optObj("apiModel")?.let { raw ->
+        runCatching { AiModelRef.read(raw) }.getOrNull() ?: null.also {
+            diagnostics.error(DiagCode.VALUE_INVALID, "неверная привязка API-сессии", "$path.apiModel")
+        }
     }
 
     private inline fun <reified E : Enum<E>> JsonFields.enumOf(name: String): E? = string(name)?.let { v ->
