@@ -24,12 +24,13 @@ import com.dpsmpx.dpai.core.state.SessionState
 
 /**
  * События сессий в конвертах `dpai.event` (поток — сессия) и состояние
- * сессий в снимке `dpai.sessions-state` v5 (`docs/DATA_MODEL.md`, §4).
+ * сессий в снимке `dpai.sessions-state` v6 (`docs/DATA_MODEL.md`, §4).
  * Чтение строгое: неизвестное поле, чужой идентификатор — ошибка (D-09).
  */
 object SessionCodec {
     const val STATE_FORMAT = "dpai.sessions-state"
     /**
+     * v6: API-сессия без CLI-привязки; без API-сессий пишется v5.
      * v5: неполные замеры токенов чата; v4: назначение сессии — роль ревью `review` (D-73), пишется, только
      * если есть; v3: инструменты ходов `usage.tools` (D-41); v2 — расход
      * сессии `usage` (D-40); прежние читаются — чего в них нет, того нет и
