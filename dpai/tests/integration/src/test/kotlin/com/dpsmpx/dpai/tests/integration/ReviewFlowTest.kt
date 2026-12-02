@@ -241,6 +241,7 @@ class ReviewFlowTest {
         assertTrue(orchestrator.verifyReportedApiTask(evidence) is Outcome.Failure)
         readme.writeText(original)
         assertEquals(evidence, orchestrator.inspectReportedApiTask(prepared.session, bindingHash).valueOrNull())
+        assertTrue(orchestrator.inspectVerifiedApiTask(prepared.session, bindingHash) is Outcome.Failure)
         val report = orchestrator.verifyReportedApiTask(evidence).valueOrNull()!!
         assertEquals(com.dpsmpx.dpai.verification.Verdict.PASSED, report.verdict)
         assertEquals(prepared.baseHead, report.commit)
@@ -249,10 +250,16 @@ class ReviewFlowTest {
         assertEquals(JsonString(report.hash.hex), saved["reportHash"])
         assertEquals(JsonString(evidence.fingerprint!!), saved["fingerprint"])
         assertEquals(JsonString("PASSED"), saved["verdict"])
+        val receipt = orchestrator.inspectVerifiedApiTask(prepared.session, bindingHash).valueOrNull()!!
+        assertEquals(report.hash.hex, receipt.reportHash)
+        readme.writeText(original + "stale receipt\n")
+        assertTrue(orchestrator.inspectVerifiedApiTask(prepared.session, bindingHash) is Outcome.Failure)
+        readme.writeText(original)
         assertEquals(TaskState.RUNNING, task(task).state, "отчёт не разрешает DONE")
         assertEquals(prepared.session, orchestrator.taskWorktree(task)!!.owner)
         boot()
         orchestrator.recover { null }
+        assertEquals(receipt, orchestrator.inspectVerifiedApiTask(prepared.session, bindingHash).valueOrNull())
         assertEquals(listOf("README.md"), orchestrator.inspectReportedApiTask(prepared.session, bindingHash).valueOrNull()!!.observedPaths)
         assertEquals(TaskState.RUNNING, task(task).state)
         assertEquals(com.dpsmpx.dpai.core.state.SessionState.RECOVERY_PENDING, orchestrator.sessions.sessions.values.single().state)

@@ -1097,10 +1097,41 @@ class Orchestrator(
         }
         if (after != current)
             return Outcome.failure(DiagCode.STATE_CONFLICT, "наблюдаемое состояние дерева изменилось во время проверки")
-        return when (val saved = ApiTaskRunStore(store).recordVerification(identity, report, current.fingerprint)) {
+        return when (val saved = ApiTaskRunStore(store).recordVerification(identity, report, current.fingerprint, apiVerificationProfileHash(profile.project, config.level, steps))) {
             is Outcome.Failure -> saved
             is Outcome.Success -> Outcome.success(report, saved.diagnostics)
         }
+    }
+
+    /**
+     * Повторная сверка подтверждённого отчёта, в том числе после перезапуска.
+     * Не меняет lifecycle: перед commit ещё нужна отдельная граница принятия.
+     */
+    fun inspectVerifiedApiTask(session: SessionId, expectedBindingHash: String): Outcome<ApiTaskVerificationReceipt> {
+        val evidence = when (val checked = inspectReportedApiTask(session, expectedBindingHash)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value
+        }
+        val identity = evidence.run.identity
+        val fingerprint = evidence.fingerprint ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет отпечатка Git")
+        val profile = config.profile ?: return Outcome.failure(DiagCode.VERIFICATION_PROFILE_MISSING, "нет профиля проверки API-задачи")
+        if (profile.project != identity.project)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "профиль проверки другого проекта")
+        val steps = when (val p = verifier.plan(profile, config.level)) {
+            is Outcome.Failure -> return p
+            is Outcome.Success -> p.value
+        }
+        if (steps.none { it.required })
+            return Outcome.failure(DiagCode.VERIFICATION_PROFILE_MISSING, "нет обязательных проверок API-задачи")
+        val store = documents ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет хранилища намерений")
+        val receipt = when (val saved = ApiTaskRunStore(store).readVerification(identity, fingerprint,
+            apiVerificationProfileHash(profile.project, config.level, steps))) {
+            is Outcome.Failure -> return saved
+            is Outcome.Success -> saved.value ?: return Outcome.failure(DiagCode.VERIFICATION_FAILED, "нет свидетельства проверки API-задачи")
+        }
+        if (receipt.level != config.level || receipt.verdict != com.dpsmpx.dpai.verification.Verdict.PASSED)
+            return Outcome.failure(DiagCode.VERIFICATION_FAILED, "нет успешной проверки текущего уровня")
+        return Outcome.success(receipt)
     }
 
     private fun apiRouteOverlapAllows(task: TaskRecord): Boolean {
