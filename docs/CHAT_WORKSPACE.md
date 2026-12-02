@@ -125,10 +125,17 @@ Android запрашивает разрешение на микрофон при
 Gemini в обычных ответах и раундах проектных инструментов. OpenAI
 получает `reasoning_effort` в Chat Completions и `reasoning.effort` в
 Responses. В форме профиля можно выбрать «xAI (Grok)» с официальным
-адресом `https://api.x.ai/v1`. Grok получает `reasoning_effort`. В его расход
-входят и токены рассуждения. Другие совместимые серверы используют своё
-умолчание. [Документация OpenAI](https://developers.openai.com/api/docs/guides/reasoning#reasoning-effort) ·
+адресом `https://api.x.ai/v1`. Grok использует Responses API и получает
+`reasoning.effort`. В расход входят токены рассуждения. Другие совместимые
+серверы используют своё умолчание. [Документация OpenAI](https://developers.openai.com/api/docs/guides/reasoning#reasoning-effort) ·
 [Уровни Grok](https://docs.x.ai/developers/model-capabilities/text/reasoning)
+
+Обычный чат Grok показывает текст по мере получения. В проектном чате
+приложение выполняет разрешённые функции и передаёт их результат по
+`call_id`. В пределах хода между раундами передаются зашифрованные
+данные рассуждения. Для обоих чатов задано `store: false`, а история
+по-прежнему читается из приложения. Лимит `max_output_tokens` у xAI
+ограничивает видимый ответ. [Контракт Responses xAI](https://docs.grok.com/developers/rest-api-reference/inference/responses)
 
 Gemini 3/4 получает `thinkingLevel`. Для Gemini 2.5 уровни `low`,
 `medium` и `high` задают `thinkingBudget` в 1024, 4096 и 16 384 токена.

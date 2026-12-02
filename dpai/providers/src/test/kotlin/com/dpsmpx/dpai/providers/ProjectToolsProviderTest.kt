@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.providers
 
+import com.dpsmpx.dpai.accounts.ApiPresets
 import com.dpsmpx.dpai.accounts.ProviderKind
 import com.dpsmpx.dpai.core.diagnostics.Secret
 import com.dpsmpx.dpai.core.measure.Measure
@@ -20,6 +21,7 @@ class ProjectToolsProviderTest {
 
     @Test fun everyProviderRefusesAnOversizedContextBeforeNetworkOrTools() {
         val profiles = listOf(profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.openai.com/v1"),
+            profile(ProviderKind.OPENAI_COMPATIBLE, ApiPresets.XAI_BASE_URL),
             profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.deepseek.com/v1"), profile(ProviderKind.GEMINI, "https://generativelanguage.googleapis.com/v1beta"),
             profile(ProviderKind.ANTHROPIC, "https://api.anthropic.com/v1"))
         for (profile in profiles) {
@@ -129,24 +131,36 @@ class ProjectToolsProviderTest {
 
     @Test fun grokKeepsTheImageAndAppliesObservedImageTokensBetweenToolRounds() {
         val image = sampleChatImage(bytes = 5000)
-        val visual = request.copy(model = "grok-4.7", system = "Правила проекта", image = image,
+        val visual = request.copy(model = "grok-4.7", system = "Правила проекта", effort = "high", image = image,
             inputBudget = ContextInputBudget(1800, 2000))
-        val account = profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.x.ai/v1")
+        val account = profile(ProviderKind.OPENAI_COMPATIBLE, ApiPresets.XAI_BASE_URL)
         for (imageTokens in listOf(800L, 2200L)) {
             var round = 0
-            val first = openAi("""{"role":"assistant","tool_calls":[${call("a", "read_file")}]}""", "tool_calls",
-                """, "usage":{"prompt_tokens":${imageTokens + 30},"prompt_tokens_details":{"image_tokens":$imageTokens},"completion_tokens":5}""")
-            val last = openAi("""{"role":"assistant","content":"Готово"}""", "stop")
+            val first = """{"status":"completed","output":[{"type":"reasoning","encrypted_content":"opaque"},{"type":"function_call","call_id":"c1","name":"read_file","arguments":"{}"}],"usage":{"input_tokens":${imageTokens + 30},"input_tokens_details":{"image_tokens":$imageTokens},"output_tokens":5,"output_tokens_details":{"reasoning_tokens":11}}}"""
+            val last = """{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Готово"}]}],"usage":{"input_tokens":900,"output_tokens":3,"total_tokens":910,"output_tokens_details":{"reasoning_tokens":7}}}"""
             val t = FakeTransport { FakeReply(200, if (round++ == 0) first else last) }
             val p = Providers.of(account, Secret(sampleKey("api")), t) as ToolChat
-            val reply = p.chatWithTools(visual, tools, Cancel(), {}) { ToolResult("прочитан файл") }
+            val reply = p.chatWithTools(visual, tools, Cancel(), {}) {
+                assertEquals("c1", it.id)
+                assertEquals("read_file", it.name)
+                ToolResult("прочитан файл")
+            }
             if (imageTokens < visual.inputBudget!!.maxTokens) {
-                assertEquals("Готово", reply.valueOrNull()?.text)
+                val response = assertIs<Outcome.Success<ChatReply>>(reply).value
+                assertEquals("Готово", response.text)
+                assertEquals(Measure.observed(imageTokens + 930L), response.usage.input)
+                assertEquals(Measure.observed(26L), response.usage.output)
                 assertEquals(2, t.calls.size)
-                val histories = t.calls.map { JsonParser().parse(t.bodyOf(it)).valueOrNull().obj()?.get("messages").arr() }
-                assertEquals(histories[0][1], histories[1][1])
-                assertTrue(image.base64 in t.bodyOf(t.calls[1]))
-                assertTrue("прочитан файл" in t.bodyOf(t.calls[1]))
+                val histories = t.calls.map { JsonParser().parse(t.bodyOf(it)).valueOrNull().obj()?.get("input").arr() }
+                assertEquals(histories[0].single(), histories[1].first())
+                assertEquals("opaque", histories[1][1].obj()?.get("encrypted_content").str())
+                val output = histories[1].last().obj()
+                assertEquals("function_call_output", output?.get("type").str())
+                assertEquals("c1", output?.get("call_id").str())
+                assertEquals("прочитан файл", output?.get("output").str())
+                assertEquals("${ApiPresets.XAI_BASE_URL}/responses", t.last.url.toString())
+                assertTrue("\"store\":false" in t.bodyOf())
+                assertTrue("\"reasoning\":{\"effort\":\"high\"}" in t.bodyOf())
             } else {
                 assertEquals(com.dpsmpx.dpai.core.diagnostics.DiagCode.CONTEXT_BUDGET_EXCEEDED, reply.errors.single().code)
                 assertEquals(1, t.calls.size)
@@ -245,14 +259,11 @@ class ProjectToolsProviderTest {
     }
 
     @Test fun grokKeepsTheSelectedEffortDuringToolCalls() {
-        val toolCall = call("read1", "read_file")
-        val firstUsage = ""","usage":{"prompt_tokens":17,"completion_tokens":3,"total_tokens":27,"completion_tokens_details":{"reasoning_tokens":7}}"""
-        val first = openAi("""{"role":"assistant","tool_calls":[$toolCall]}""", "tool_calls", firstUsage)
-        val lastUsage = ""","usage":{"prompt_tokens":20,"completion_tokens":5,"completion_tokens_details":{"reasoning_tokens":10}}"""
-        val last = openAi("""{"role":"assistant","content":"Готово"}""", "stop", lastUsage)
+        val first = """{"status":"completed","output":[{"type":"function_call","call_id":"read1","name":"read_file","arguments":"{}"}],"usage":{"input_tokens":17,"output_tokens":3,"total_tokens":27,"output_tokens_details":{"reasoning_tokens":7}}}"""
+        val last = """{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Готово"}]}],"usage":{"input_tokens":20,"output_tokens":5,"output_tokens_details":{"reasoning_tokens":10}}}"""
         var round = 0
         val t = FakeTransport { FakeReply(200, if (round++ == 0) first else last) }
-        val p = Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.x.ai/v1"), Secret(sampleKey("api")), t) as ToolChat
+        val p = Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, ApiPresets.XAI_BASE_URL), Secret(sampleKey("api")), t) as ToolChat
         val answer = p.chatWithTools(request.copy(model = "grok-4.7", effort = "xhigh"), tools, Cancel(), {}) {
             assertEquals("read_file", it.name)
             ToolResult("текст")
@@ -260,7 +271,7 @@ class ProjectToolsProviderTest {
         assertEquals("Готово", answer.text)
         assertEquals(Measure.observed(25L), answer.usage.output)
         assertEquals(2, t.calls.size)
-        for (call in t.calls) assertTrue("\"reasoning_effort\":\"xhigh\"" in t.bodyOf(call))
+        for (call in t.calls) assertTrue("\"reasoning\":{\"effort\":\"xhigh\"}" in t.bodyOf(call))
     }
 
     @Test fun cancellationAfterReadPreventsTheNextTool() {

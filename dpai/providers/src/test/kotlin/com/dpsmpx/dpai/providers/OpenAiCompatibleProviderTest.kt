@@ -28,6 +28,12 @@ class OpenAiCompatibleProviderTest {
         null to "[DONE]",
     )
 
+    private fun grokStream(usage: String) = sse(
+        "response.output_text.delta" to """{"type":"response.output_text.delta","delta":"При"}""",
+        "response.output_text.delta" to """{"type":"response.output_text.delta","delta":"вет"}""",
+        "response.completed" to """{"type":"response.completed","response":{"status":"completed","usage":$usage}}""",
+    )
+
     @Test
     fun chatOpenAi() {
         val t = FakeTransport { FakeReply(200, stream) }
@@ -139,10 +145,7 @@ class OpenAiCompatibleProviderTest {
     fun grokUsesItsOwnEffortLevelsAndReportsStreamUsage() {
         val preset = com.dpsmpx.dpai.accounts.ApiPresets.OPENAI_COMPATIBLE.single { it.name == "xAI (Grok)" }
         val account = profile(ProviderKind.OPENAI_COMPATIBLE, preset.baseUrl, model = "grok-4.7-latest")
-        val withThinking = stream.replace(
-            """"prompt_tokens":12,"completion_tokens":3,"total_tokens":15""",
-            """"prompt_tokens":32,"completion_tokens":9,"total_tokens":135,"completion_tokens_details":{"reasoning_tokens":94}""",
-        )
+        val withThinking = grokStream("""{"input_tokens":32,"output_tokens":9,"total_tokens":135,"output_tokens_details":{"reasoning_tokens":94}}""")
         val t = FakeTransport { FakeReply(200, withThinking) }
         val provider = Providers.of(account, Secret(keyText), t)
         val options = ApiChatOptions.select(account, null, "xhigh").valueOrNull()!!
@@ -151,11 +154,32 @@ class OpenAiCompatibleProviderTest {
         assertIs<Outcome.Failure>(ApiChatOptions.select(account, "grok-4.5", "xhigh"))
         assertIs<Outcome.Failure>(ApiChatOptions.select(account, "grok-4.20-multi-agent", "high"))
         assertIs<Outcome.Failure>(provider.chat(request.copy(model = options.model, effort = "none"), Cancel()) {})
-        val reply = provider.chat(request.copy(model = options.model, effort = options.effort), Cancel()) {}.valueOrNull()!!
+        val pieces = mutableListOf<String>()
+        val reply = provider.chat(request.copy(model = options.model, effort = options.effort, maxOutputTokens = 500), Cancel()) { pieces += it }.valueOrNull()!!
+        assertEquals(listOf("При", "вет"), pieces)
+        assertEquals("Привет", reply.text)
+        assertEquals(Measure.observed(32L), reply.usage.input)
         assertEquals(Measure.observed(103L), reply.usage.output)
-        assertEquals("https://api.x.ai/v1/chat/completions", t.last.url.toString())
-        assertTrue("\"stream_options\":{\"include_usage\":true}" in t.bodyOf())
-        assertTrue("\"reasoning_effort\":\"xhigh\"" in t.bodyOf())
+        assertEquals("https://api.x.ai/v1/responses", t.last.url.toString())
+        assertTrue("\"stream\":true" in t.bodyOf())
+        assertTrue("\"store\":false" in t.bodyOf())
+        assertTrue("\"max_output_tokens\":500" in t.bodyOf())
+        assertTrue("\"reasoning\":{\"effort\":\"xhigh\"}" in t.bodyOf())
+        assertTrue("\"instructions\":\"Коротко\"" in t.bodyOf())
+        assertFalse("previous_response_id" in t.bodyOf())
+        assertFalse("reasoning_effort" in t.bodyOf())
+        assertEquals(1, t.calls.size)
+    }
+
+    @Test
+    fun grokDoesNotTreatAnUnfinishedStreamAsAReply() {
+        val t = FakeTransport { FakeReply(200, grokStream("{}").substringBefore("event: response.completed")) }
+        val account = profile(ProviderKind.OPENAI_COMPATIBLE, ApiPresets.XAI_BASE_URL, "grok-4.7")
+        val provider = Providers.of(account, Secret(keyText), t)
+        val pieces = mutableListOf<String>()
+        val result = provider.chat(request.copy(model = account.model), Cancel()) { pieces += it }
+        assertEquals(listOf("При", "вет"), pieces)
+        assertEquals(DiagCode.PROVIDER_REPLY_INVALID, result.errors.single().code)
         assertEquals(1, t.calls.size)
     }
 
@@ -163,23 +187,23 @@ class OpenAiCompatibleProviderTest {
     fun grokSendsAnImageWithTheUserMessageAndCountsInputOnce() {
         val image = sampleChatImage(bytes = 5000)
         val account = profile(ProviderKind.OPENAI_COMPATIBLE, ApiPresets.XAI_BASE_URL, "grok-4.7-latest")
-        val withImageUsage = stream.replace(
-            """"prompt_tokens":12,"completion_tokens":3,"total_tokens":15""",
-            """"prompt_tokens":312,"prompt_tokens_details":{"image_tokens":300},"completion_tokens":3,"total_tokens":315""",
-        )
+        val withImageUsage = grokStream("""{"input_tokens":312,"input_tokens_details":{"image_tokens":300},"output_tokens":3,"total_tokens":315}""")
         val t = FakeTransport { FakeReply(200, withImageUsage) }
         val provider = Providers.of(account, Secret(keyText), t)
-        val visual = request.copy(model = account.model, effort = "xhigh", image = image,
+        val visual = request.copy(model = account.model, effort = "xhigh", image = image, messages = request.messages +
+            listOf(ChatMessage(ChatRole.ASSISTANT, "Раньше"), ChatMessage(ChatRole.USER, "Посмотри")),
             inputBudget = ContextInputBudget(1800, 2000))
         val reply = provider.chat(visual, Cancel()) {}.valueOrNull()!!
         assertEquals(Measure.observed(312L), reply.usage.input)
         assertEquals(Measure.observed(3L), reply.usage.output)
-        assertEquals("${ApiPresets.XAI_BASE_URL}/chat/completions", t.last.url.toString())
-        val parts = JsonParser().parse(t.bodyOf()).valueOrNull().obj()?.get("messages").arr().last().obj()?.get("content").arr()
-        val media = parts.last().obj()?.get("image_url").obj()
-        assertEquals("data:${image.mediaType};base64,${image.base64}", media?.get("url").str())
+        assertEquals("${ApiPresets.XAI_BASE_URL}/responses", t.last.url.toString())
+        val input = JsonParser().parse(t.bodyOf()).valueOrNull().obj()?.get("input").arr()
+        assertEquals(listOf("Привет", "Раньше"), input.dropLast(1).map { it.obj()?.get("content").str() })
+        val parts = input.last().obj()?.get("content").arr()
+        assertEquals(listOf("input_text", "input_image"), parts.map { it.obj()?.get("type").str() })
+        val media = parts.last().obj()
+        assertEquals("data:${image.mediaType};base64,${image.base64}", media?.get("image_url").str())
         assertEquals("high", media?.get("detail").str())
-        assertTrue("\"reasoning_effort\":\"xhigh\"" in t.bodyOf())
     }
 
     @Test

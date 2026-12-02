@@ -16,7 +16,7 @@ import com.dpsmpx.dpai.core.serialization.JsonParser
 /**
  * OpenAI-совместимый провайдер (D-98; `DPmetaApp:D-52`): OpenAI,
  * xAI, OpenRouter, DeepSeek, Mistral, свой сервер. Адрес API — с версией пути
- * (`…/v1`); запросы — `models` и `chat/completions` со `stream`. Ключ —
+ * (`…/v1`); запросы — `models`, `responses` или `chat/completions`. Ключ —
  * `Authorization: Bearer`; у своего сервера ключа может не быть.
  *
  * Предел ответа уходит, только если задан в профиле: у OpenAI —
@@ -25,10 +25,11 @@ import com.dpsmpx.dpai.core.serialization.JsonParser
  */
 class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Transport) : HttpProvider(profile, key, transport), ToolChat {
     private val headers = mapOf("content-type" to "application/json")
+    private val xaiResponses = profile.baseUrl == ApiPresets.XAI_BASE_URL
 
-    private enum class MessageFormat(val field: String, val textBlock: String) {
-        CHAT("messages", "text"),
-        RESPONSES("input", "input_text"),
+    private enum class MessageFormat(val field: String, val textBlock: String, val inputTokens: String, val outputTokens: String, val outputDetails: String) {
+        CHAT("messages", "text", "prompt_tokens", "completion_tokens", "completion_tokens_details"),
+        RESPONSES("input", "input_text", "input_tokens", "output_tokens", "output_tokens_details"),
     }
 
     private fun secret() = key?.takeIf { !it.isEmpty }?.let { SecretHeader("Authorization", "Bearer ", it) }
@@ -53,6 +54,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
     override fun chat(request: ChatRequest, cancel: Cancel, onText: (String) -> Unit): Outcome<ChatReply> {
         ApiChatOptions.effortFailure(profile, request.model, request.effort)?.let { return it }
         ApiChatOptions.attachmentFailure(profile, request)?.let { return it }
+        if (xaiResponses) return streamResponses(request, cancel, onText)
         val messages = messages(request, MessageFormat.CHAT)
         val body = linkedMapOf<String, JsonValue>("model" to jstr(request.model), "stream" to JsonBool(true), "messages" to JsonArray(messages))
         if (profile.host == OPENAI_HOST || profile.host == ApiPresets.XAI_HOST) {
@@ -85,7 +87,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             choice?.get("finish_reason").str()?.let { stop = it }
             o["usage"].obj()?.let { u ->
                 u["prompt_tokens"].long()?.let { input = it }
-                outputTokens(u)?.let { output = it }
+                outputTokens(u, MessageFormat.CHAT)?.let { output = it }
             }
             true
         }
@@ -100,7 +102,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
         if (tools.isEmpty()) return chat(request, cancel, onText)
         ApiChatOptions.effortFailure(profile, request.model, request.effort)?.let { return it }
         ApiChatOptions.attachmentFailure(profile, request)?.let { return it }
-        if (profile.host == OPENAI_HOST) return responses(request, tools, cancel, onText, run)
+        if (profile.host == OPENAI_HOST || xaiResponses) return responses(request, tools, cancel, onText, run)
         val messages = messages(request, MessageFormat.CHAT).toMutableList()
         var visualTokens = ApiChatOptions.estimatedImageTokens(profile, request.model, request.image)
         // OpenAI требует отдельное сообщение tool на каждый вызов, поэтому они разворачиваются перед HTTP.
@@ -134,7 +136,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             if (request.image != null) {
                 usage?.get("prompt_tokens_details").obj()?.get("image_tokens").long()?.let { visualTokens = maxOf(visualTokens, it) }
             }
-            Outcome.success(ToolLoop.Round(message["content"].str().orEmpty(), stopKind(reason), reason, usage?.get("prompt_tokens").long(), usage?.let(::outputTokens), message, calls, reason == "tool_calls"))
+            Outcome.success(ToolLoop.Round(message["content"].str().orEmpty(), stopKind(reason), reason, usage?.get("prompt_tokens").long(), usage?.let { outputTokens(it, MessageFormat.CHAT) }, message, calls, reason == "tool_calls"))
         }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("role" to jstr("tool"), "tool_call_id" to jstr(call.id), "content" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) }, execute = run, onUsage = request.onToolRoundUsage)
     }
 
@@ -185,55 +187,125 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
         return request.checkContext(JsonObject(body + (format.field to JsonArray(normalized))), attachmentTokens)
     }
 
-    private fun outputTokens(usage: JsonObject): Long? {
-        val completion = usage["completion_tokens"].long()
+    private fun outputTokens(usage: JsonObject, format: MessageFormat): Long? {
+        val completion = usage[format.outputTokens].long()
         if (profile.host != ApiPresets.XAI_HOST) return completion
         // xAI может указывать токены рассуждения отдельно от completion_tokens.
         val total = usage["total_tokens"].long()
-        val input = usage["prompt_tokens"].long()
+        val input = usage[format.inputTokens].long()
         if (total != null && input != null && input in 0L..total) return total - input
-        val thinking = usage["completion_tokens_details"].obj()?.get("reasoning_tokens").long() ?: 0L
+        val thinking = usage[format.outputDetails].obj()?.get("reasoning_tokens").long() ?: 0L
         return completion?.takeIf { it >= 0 && thinking in 0L..(Long.MAX_VALUE - it) }?.plus(thinking)
     }
 
-    /** Официальные кодовые модели OpenAI: stateless Responses, без хранения ответа на сервере (D-214). */
+    private fun responseCall(request: ChatRequest, input: List<JsonValue>, tools: List<ToolSpec>, streaming: Boolean,
+                             attachmentTokens: Long): Outcome<HttpCall> {
+        val body = linkedMapOf<String, JsonValue>("model" to jstr(request.model), "store" to JsonBool(false), "stream" to JsonBool(streaming),
+            "include" to JsonArray(listOf(jstr("reasoning.encrypted_content"))),
+            "input" to JsonArray(input))
+        if (tools.isNotEmpty()) {
+            // Существующие схемы содержат необязательные поля.
+            body["tools"] = JsonArray(tools.map { t -> JsonObject(ToolLoop.schema(t).fields +
+                mapOf("type" to jstr("function"), "strict" to JsonBool(false))) })
+        }
+        request.system?.let { body["instructions"] = jstr(it) }
+        request.maxOutputTokens?.let { body["max_output_tokens"] = JsonNumber.of(it) }
+        request.effort?.let { body["reasoning"] = JsonObject.of("effort" to jstr(it)) }
+        (checkContext(request, body, input, MessageFormat.RESPONSES, attachmentTokens) as? Outcome.Failure)?.let { return it }
+        val accept = if (streaming) headers + ("accept" to "text/event-stream") else headers
+        return Outcome.success(HttpCall("POST", url("/responses"), accept, CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret()))
+    }
+
+    private fun streamResponses(request: ChatRequest, cancel: Cancel, onText: (String) -> Unit): Outcome<ChatReply> {
+        val tokens = ApiChatOptions.estimatedAttachmentTokens(profile, request.model, request.image, request.pdf)
+        val call = when (val built = responseCall(request, messages(request, MessageFormat.RESPONSES), emptyList(), true, tokens)) {
+            is Outcome.Failure -> return built
+            is Outcome.Success -> built.value
+        }
+        val text = StringBuilder()
+        var refusal = false
+        var terminal: JsonObject? = null
+        val result = stream(call, cancel) { event, data, _ ->
+            when (val type = data?.get("type").str() ?: event) {
+                "response.output_text.delta", "response.refusal.delta" -> {
+                    if (type == "response.refusal.delta") refusal = true
+                    data?.get("delta").str()?.takeIf(String::isNotEmpty)?.let { text.append(it); onText(it) }
+                }
+                "response.completed", "response.incomplete", "response.failed" -> {
+                    terminal = data?.get("response").obj()
+                    terminal?.takeIf { it["error"].obj() != null }?.let(::streamError)
+                    return@stream false
+                }
+                "error" -> data?.let { streamError(if (it["error"].obj() != null) it else JsonObject.of("error" to it)) }
+            }
+            true
+        }
+        if (result is Outcome.Failure) return result
+        val response = terminal ?: return Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "поток Responses оборвался без итогового ответа", subject)
+        return when (val round = responseRound(response, text.toString(), refusal)) {
+            is Outcome.Failure -> round
+            is Outcome.Success -> {
+                val final = round.value
+                if (text.isEmpty() && final.text.isNotEmpty()) onText(final.text)
+                Outcome.success(ChatReply(final.text, final.stop, final.reason, ChatUsage.of(final.input, final.output)))
+            }
+        }
+    }
+
+    /** Stateless Responses для проектных раундов OpenAI и Grok. */
     private fun responses(request: ChatRequest, tools: List<ToolSpec>, cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply> {
         val messages = messages(request, MessageFormat.RESPONSES).toMutableList()
+        var attachmentTokens = ApiChatOptions.estimatedAttachmentTokens(profile, request.model, request.image, request.pdf)
         return ToolLoop.run(messages, tools, cancel, onText, turn = turn@{ history ->
             val input = history.flatMap { if (it is JsonArray) it.items else listOf(it) }
-            val body = linkedMapOf<String, JsonValue>("model" to jstr(request.model), "store" to JsonBool(false), "stream" to JsonBool(false),
-                "include" to JsonArray(listOf(jstr("reasoning.encrypted_content"))),
-                "input" to JsonArray(input),
-                // В схемах есть необязательные поля: Responses не должен включать strict по умолчанию.
-                "tools" to JsonArray(tools.map { t -> JsonObject(ToolLoop.schema(t).fields + mapOf("type" to jstr("function"), "strict" to JsonBool(false))) }))
-            request.system?.let { body["instructions"] = jstr(it) }
-            request.maxOutputTokens?.let { body["max_output_tokens"] = JsonNumber.of(it) }
-            request.effort?.let { body["reasoning"] = JsonObject.of("effort" to jstr(it)) }
-            (checkContext(request, body, input, MessageFormat.RESPONSES) as? Outcome.Failure)?.let { return@turn it }
-            val reply = when (val r = json(HttpCall("POST", url("/responses"), headers, CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret()), cancel)) {
+            val call = when (val built = responseCall(request, input, tools, false, attachmentTokens)) {
+                is Outcome.Failure -> return@turn built
+                is Outcome.Success -> built.value
+            }
+            val reply = when (val r = json(call, cancel)) {
                 is Outcome.Failure -> return@turn r
                 is Outcome.Success -> r.value
             }
-            val status = reply["status"].str()
-            if (status !in setOf("completed", "incomplete")) return@turn Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "OpenAI не завершил ответ: ${errorMessage(reply) ?: status.orEmpty()}")
-            val items = reply["output"] as? JsonArray ?: return@turn Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "в ответе OpenAI нет output")
-            val parts = items.items.filter { it.obj()?.get("type").str() == "message" }.flatMap { it.obj()?.get("content").arr() }
-            val refused = parts.any { it.obj()?.get("type").str() == "refusal" }
-            val text = parts.mapNotNull { p -> p.obj()?.let { it["text"].str() ?: it["refusal"].str() } }.joinToString("")
-            val calls = arrayListOf<ToolCall>()
-            if (status == "completed" && !refused) for (value in items.items) {
-                val o = value.obj() ?: return@turn Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "неверный элемент output")
-                if (o["type"].str() != "function_call") continue
-                val raw = o["arguments"].str()
-                val args = raw?.takeIf { it.length <= 128 * 1024 }?.let { JsonParser().parse(it).valueOrNull() as? JsonObject }
-                val id = o["call_id"].str(); val name = o["name"].str()
-                if (id == null || name == null || args == null) return@turn Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "неверный function_call OpenAI")
-                calls += ToolCall(id, name, args)
+            if (xaiResponses && request.image != null) {
+                reply["usage"].obj()?.get("input_tokens_details").obj()?.get("image_tokens").long()?.let {
+                    attachmentTokens = maxOf(attachmentTokens, it)
+                }
             }
-            val usage = reply["usage"].obj()
-            val stop = if (refused) StopKind.REFUSAL else if (status == "incomplete") StopKind.LENGTH else StopKind.END
-            Outcome.success(ToolLoop.Round(text, stop, status, usage?.get("input_tokens").long(), usage?.get("output_tokens").long(), items, calls, status == "completed" && !refused))
+            responseRound(reply)
         }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("type" to jstr("function_call_output"), "call_id" to jstr(call.id), "output" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) }, execute = run, onUsage = request.onToolRoundUsage)
+    }
+
+    private fun responseRound(reply: JsonObject, streamedText: String = "", streamedRefusal: Boolean = false): Outcome<ToolLoop.Round> {
+        val status = reply["status"].str()
+        if (status !in setOf("completed", "incomplete")) {
+            return Outcome.failure(DiagCode.PROVIDER_REQUEST_REJECTED, "провайдер не завершил ответ: ${errorMessage(reply) ?: status.orEmpty()}")
+        }
+        val items = when (val reported = reply["output"]) {
+            is JsonArray -> reported
+            // xAI может принести текст в delta, а в итоговом событии оставить только usage.
+            null -> if (streamedText.isNotEmpty()) JsonArray(emptyList())
+                else return Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "в ответе Responses нет output")
+            else -> return Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "неверный массив output Responses")
+        }
+        val parts = items.items.filter { it.obj()?.get("type").str() == "message" }.flatMap { it.obj()?.get("content").arr() }
+        val refused = streamedRefusal || parts.any { it.obj()?.get("type").str() == "refusal" } ||
+            reply["incomplete_details"].obj()?.get("reason").str() == "content_filter"
+        val text = parts.mapNotNull { p -> p.obj()?.let { it["text"].str() ?: it["refusal"].str() } }.joinToString("").ifEmpty { streamedText }
+        val calls = arrayListOf<ToolCall>()
+        val useTools = status == "completed" && !refused
+        if (useTools) for (value in items.items) {
+            val o = value.obj() ?: return Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "неверный элемент output")
+            if (o["type"].str() != "function_call") continue
+            val raw = o["arguments"].str()
+            val args = raw?.takeIf { it.length <= 128 * 1024 }?.let { JsonParser().parse(it).valueOrNull() as? JsonObject }
+            val id = o["call_id"].str(); val name = o["name"].str()
+            if (id == null || name == null || args == null) return Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "неверный function_call Responses")
+            calls += ToolCall(id, name, args)
+        }
+        val usage = reply["usage"].obj()
+        val stop = if (refused) StopKind.REFUSAL else if (status == "incomplete") StopKind.LENGTH else StopKind.END
+        return Outcome.success(ToolLoop.Round(text, stop, status, usage?.get("input_tokens").long(),
+            usage?.let { outputTokens(it, MessageFormat.RESPONSES) }, items, calls, useTools))
     }
 
     companion object {
