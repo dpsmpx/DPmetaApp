@@ -95,7 +95,7 @@ class ApiTaskTurnTest {
         val plan = com.dpsmpx.dpai.orchestrator.ApiTaskLaunchPlan(project.project, record, target.id, ref,
             com.dpsmpx.dpai.accounts.ModelCapabilities(com.dpsmpx.dpai.accounts.ModelCapabilities.binding(account)),
             binding.profile, facts, record.policy.routingAssessment(facts), gate.snapshot().revision)
-        fun prepared() = com.dpsmpx.dpai.orchestrator.PreparedApiTask(plan, session, tree, preparation(), journal())
+        fun prepared() = com.dpsmpx.dpai.orchestrator.PreparedApiTask(plan, session, tree, preparation(), journal(), "a".repeat(40))
         val files = runtime()
         val never = provider { _, _, _ -> error("провайдер не должен вызываться") }
         val invalid = binding.copy(location = binding.location.copy(path = "/root/other"))
@@ -111,6 +111,7 @@ class ApiTaskTurnTest {
         assertIs<Outcome.Success<*>>(ApiTaskTurn.runPrepared(prepared(), binding, files, p, request, Cancel(),
             { Outcome.success(Unit) }, { denied() }))
         assertEquals(com.dpsmpx.dpai.orchestrator.ApiTaskRunPhase.REPORTED, journal().readTask(task).valueOrNull()!!.phase)
+        assertEquals("a".repeat(40), journal().readTask(task).valueOrNull()!!.identity.baseHead)
         assertEquals(0, gate.active())
     }
 
