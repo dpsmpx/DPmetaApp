@@ -10,6 +10,11 @@ import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.storage.document.DocumentStore
 import com.dpsmpx.dpai.storage.vfs.NioVfs
+import com.dpsmpx.dpai.verification.VerificationReport
+import com.dpsmpx.dpai.verification.VerifyLevel
+import com.dpsmpx.dpai.verification.Verdict
+import com.dpsmpx.dpai.core.serialization.JsonObject
+import com.dpsmpx.dpai.core.serialization.JsonNumber
 import java.nio.file.Path
 import org.junit.jupiter.api.io.TempDir
 import kotlin.test.Test
@@ -60,6 +65,54 @@ class ApiTaskRunStoreTest {
         assertEquals(null, store().read(identity.session).valueOrNull())
         assertIs<Outcome.Failure>(store().readTask(identity.task))
         assertIs<Outcome.Failure>(store().begin(identity.copy(session = ids.next(IdKinds.SESSION))))
+    }
+
+    @Test fun verificationReceiptSurvivesRestartAndRetainsExactVerdict() {
+        val run = identity.copy(baseHead = "c".repeat(40))
+        val fingerprint = "e".repeat(64)
+        assertIs<Outcome.Success<*>>(store().begin(run))
+        assertIs<Outcome.Failure>(store().readVerification(run, fingerprint))
+        assertIs<Outcome.Success<*>>(store().settle(run, null))
+        assertEquals(null, assertIs<Outcome.Success<ApiTaskVerificationReceipt?>>(store().readVerification(run, fingerprint)).value)
+        val report = VerificationReport(run.project, VerifyLevel.FULL, run.baseHead, emptyList(), Verdict.INCOMPLETE, emptyList())
+        assertIs<Outcome.Success<*>>(store().recordVerification(run, report, fingerprint))
+        assertEquals(ApiTaskVerificationReceipt(run, report.level, report.verdict, report.hash.hex, fingerprint), store().readVerification(run, fingerprint).valueOrNull())
+        assertIs<Outcome.Failure>(store().readVerification(run.copy(bindingHash = "b".repeat(64)), fingerprint))
+        assertIs<Outcome.Failure>(store().recordVerification(run, report.copy(commit = "d".repeat(40)), fingerprint))
+        assertIs<Outcome.Failure>(store().readVerification(run, "f".repeat(64)))
+        assertIs<Outcome.Failure>(store().readVerification(run, "invalid"))
+        assertEquals(Verdict.INCOMPLETE, store().readVerification(run, fingerprint).valueOrNull()?.verdict)
+        assertIs<Outcome.Failure>(store().begin(run.copy(session = ids.next(IdKinds.SESSION))))
+    }
+
+    @Test fun restoredVerificationReceiptDoesNotAuthorizeResult() {
+        val run = identity.copy(baseHead = "c".repeat(40))
+        val fingerprint = "e".repeat(64)
+        assertIs<Outcome.Success<*>>(store().begin(run))
+        assertIs<Outcome.Success<*>>(store().settle(run, null))
+        val report = VerificationReport(run.project, VerifyLevel.FULL, run.baseHead, emptyList(), Verdict.INCOMPLETE, emptyList())
+        assertIs<Outcome.Success<*>>(store().recordVerification(run, report, fingerprint))
+        assertIs<Outcome.Success<*>>(store().recordVerification(run, report.copy(level = VerifyLevel.NORMAL), fingerprint))
+        dir.resolve("runs/api-verify-" + run.session.value.lowercase()).toFile().writeText("broken")
+        assertIs<Outcome.Failure>(store().readVerification(run, fingerprint))
+        assertIs<Outcome.Failure>(store().begin(run.copy(session = ids.next(IdKinds.SESSION))))
+    }
+
+    @Test fun oldReceiptWithoutFingerprintRequiresNewVerification() {
+        val run = identity.copy(baseHead = "c".repeat(40))
+        val fingerprint = "e".repeat(64)
+        assertIs<Outcome.Success<*>>(store().begin(run))
+        assertIs<Outcome.Success<*>>(store().settle(run, null))
+        val report = VerificationReport(run.project, VerifyLevel.FULL, run.baseHead, emptyList(), Verdict.INCOMPLETE, emptyList())
+        assertIs<Outcome.Success<*>>(store().recordVerification(run, report, fingerprint))
+        val docs = DocumentStore(NioVfs(dir), "runs")
+        val key = "api-verify-" + run.session.value.lowercase()
+        val latest = docs.read(key).valueOrNull()!!.content
+        val old = JsonObject((latest.fields - "fingerprint") + ("version" to JsonNumber.of(1)))
+        assertIs<Outcome.Success<*>>(docs.write(key, old))
+        assertIs<Outcome.Failure>(store().readVerification(run, fingerprint))
+        assertIs<Outcome.Success<*>>(store().recordVerification(run, report, fingerprint))
+        assertEquals(fingerprint, store().readVerification(run, fingerprint).valueOrNull()?.fingerprint)
     }
 
     @Test fun recoveredOlderVersionNeverAuthorizesReplayOrCompletion() {
