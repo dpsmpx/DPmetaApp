@@ -94,7 +94,7 @@ class ReviewFlowTest {
     }
 
     /** [codex] — ещё слот Codex с входом аккаунтом (D-100); переход разрешён, как у подписок приложения (D-56). */
-    private fun setUp(codex: Boolean = false, admission: AiAdmission = AiAdmission()) {
+    private fun setUp(codex: Boolean = false, admission: AiAdmission = AiAdmission(), apiProject: Boolean = false) {
         val root = dir.resolve("repo").toFile().apply { mkdirs() }.path
         sh("init", "-q", "-b", "main", root)
         sh("-C", root, "config", "user.email", "dpai-test@example.org")
@@ -107,7 +107,7 @@ class ReviewFlowTest {
         var accounts = AccountsState.EMPTY
         val sub = ids.next(IdKinds.SUBSCRIPTION)
         accounts = Accounts.applyAll(accounts, logic.registerSubscription(accounts, sub, "основная", clock.now(), maxParallelSessions = 8).valueOrNull()!!)
-        val target = ids.next(IdKinds.TARGET)
+        val target = if (apiProject) repo.target else ids.next(IdKinds.TARGET)
         val slot = ids.next(IdKinds.ACCOUNT)
         accounts = Accounts.applyAll(accounts, logic.registerSlot(accounts, slot, sub, target, "/home/dev/.claude-0", clock.now()).valueOrNull()!!)
         val status = AuthStatus(true, AuthStatus.CLAUDE_AI, AuthStatus.FIRST_PARTY, AuthStatus.fingerprint("org", "a@example.org"), "max")
@@ -133,6 +133,7 @@ class ReviewFlowTest {
                 ProjectConfig(profile.project, repo, dir.resolve("trees").toString(), profile),
                 listOf(TargetSlot(target, emptySet(), 2)), GitService(host, GitCommands(ApprovalLedger()), clock), Verifier(ProcessStepRunner(host), clock), accountsAtStart,
                 aiAdmission = admission,
+                documents = if (apiProject) com.dpsmpx.dpai.storage.document.DocumentStore(NioVfs(dir), "documents") else null,
             )
         }
         boot()
@@ -163,6 +164,59 @@ class ReviewFlowTest {
     private fun Orchestrator.run(c: Command) = submit(c).also { runCommands() }.get()
 
     private fun reviewRequests() = started.filter { (s, _) -> orchestrator.sessions.sessions[s]?.review != null }
+
+    @Test
+    fun apiLaunchRechecksSelectionAndClaimsTreeWithoutCliLease() {
+        val gate = AiAdmission()
+        val p = com.dpsmpx.dpai.accounts.ApiProfiles.form(ids.next(IdKinds.ACCOUNT), "API",
+            com.dpsmpx.dpai.accounts.ProviderKind.ANTHROPIC, "", "model-a", null, false).valueOrNull()!!
+        val ref = AiModelRef.api(p)
+        val caps = com.dpsmpx.dpai.accounts.ModelCapabilities(com.dpsmpx.dpai.accounts.ModelCapabilities.binding(p),
+            roles = setOf(com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER),
+            tools = com.dpsmpx.dpai.core.measure.Measure.observed(setOf("list_files", "read_file", "write_file", "replace_text", "delete_file")),
+            contextTokens = com.dpsmpx.dpai.core.measure.Measure.observed(32000L),
+            code = com.dpsmpx.dpai.core.measure.Measure.observed(true), reasoning = com.dpsmpx.dpai.core.measure.Measure.observed(true),
+            maximumComplexity = com.dpsmpx.dpai.core.measure.Measure.observed(4L),
+            availability = com.dpsmpx.dpai.core.measure.Measure.observed(com.dpsmpx.dpai.accounts.ModelAvailability.AVAILABLE))
+        val profiles = listOf(p.copy(capabilities = caps))
+        assertTrue(gate.configure("unconfigured", AiModePolicy(AiMode.SINGLE, listOf(ref)), true).isSuccess)
+        setUp(admission = gate, apiProject = true)
+        val task = orchestrator.addTask("API feature", "Change README", scope = setOf("README.md")).valueOrNull()!!
+        orchestrator.tick()
+        assertEquals(TaskState.READY, task(task).state)
+        val facts = com.dpsmpx.dpai.tasks.TaskFacts(
+            files = com.dpsmpx.dpai.core.measure.Measure.observed(1), modules = com.dpsmpx.dpai.core.measure.Measure.observed(1),
+            changedLines = com.dpsmpx.dpai.core.measure.Measure.observed(10), dependencies = com.dpsmpx.dpai.core.measure.Measure.observed(0),
+            architectural = com.dpsmpx.dpai.core.measure.Measure.observed(false), securitySensitive = com.dpsmpx.dpai.core.measure.Measure.observed(false),
+            irreversible = com.dpsmpx.dpai.core.measure.Measure.observed(false), novelSolution = com.dpsmpx.dpai.core.measure.Measure.observed(false),
+            checksAvailable = com.dpsmpx.dpai.core.measure.Measure.observed(true), specificationComplete = com.dpsmpx.dpai.core.measure.Measure.observed(true),
+            regressionRisk = com.dpsmpx.dpai.core.measure.Measure.observed(false))
+        val plan = orchestrator.previewApiLaunch(task, ref, profiles, facts).valueOrNull()!!
+        assertTrue(orchestrator.prepareApiLaunch(plan, profiles, facts.copy(changedLines = com.dpsmpx.dpai.core.measure.Measure.observed(11))) is Outcome.Failure)
+        val other = gate.acquire("chat", ref).valueOrNull()!!
+        assertTrue(orchestrator.prepareApiLaunch(plan, profiles, facts) is Outcome.Failure)
+        assertTrue(orchestrator.sessions.sessions.isEmpty())
+        other.release()
+        orchestrator.prepareApiLaunch(plan, profiles, facts).valueOrNull()!!.use { ready ->
+            assertEquals(1, gate.active())
+            assertEquals(ready.session, ready.tree.owner)
+            assertTrue(File(ready.tree.path, "README.md").isFile)
+            val record = orchestrator.sessions.sessions.getValue(ready.session)
+            assertEquals(ref, record.apiModel)
+            assertEquals(null, record.slot)
+            assertEquals(com.dpsmpx.dpai.core.state.SessionState.RUNNING, record.state)
+            assertEquals(TaskState.RUNNING, task(task).state)
+            assertTrue(orchestrator.accounts.slots.values.all { it.sessions.isEmpty() })
+            assertTrue(started.isEmpty())
+            assertEquals(emptyList(), orchestrator.invariants())
+        }
+        assertEquals(0, gate.active())
+        boot()
+        orchestrator.recover { null }
+        assertEquals(TaskState.RUNNING, task(task).state)
+        assertEquals(com.dpsmpx.dpai.core.state.SessionState.RECOVERY_PENDING, orchestrator.sessions.sessions.values.single().state)
+        assertEquals(emptyList(), orchestrator.invariants())
+    }
 
     @Test
     fun occupiedAdmissionDoesNotConsumeReviewAttempt() {
