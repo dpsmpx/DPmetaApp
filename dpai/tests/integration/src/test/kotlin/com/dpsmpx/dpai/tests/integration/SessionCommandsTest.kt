@@ -129,11 +129,11 @@ class SessionCommandsTest {
 
         scenario = MockScenario.SLOW_OUTPUT
         val (resumed, _) = boot()
-        assertEquals(OperationStatus.SUCCEEDED, resumed.run(Command.SetSlotEnabled(origin.slot, false)).status)
+        assertEquals(OperationStatus.SUCCEEDED, resumed.run(Command.SetSlotEnabled(requireNotNull(origin.slot), false)).status)
         resumed.tick()
         assertEquals(1, sessionsOf(resumed, t).size, "ответ ждёт исходный слот")
-        assertEquals(OperationStatus.SUCCEEDED, resumed.run(Command.SetSlotEnabled(origin.slot, true)).status)
-        resumed.commitAccounts(Accounts().observeAuthStatus(resumed.accounts, origin.slot, login, clock.now()).valueOrNull()!!)
+        assertEquals(OperationStatus.SUCCEEDED, resumed.run(Command.SetSlotEnabled(requireNotNull(origin.slot), true)).status)
+        resumed.commitAccounts(Accounts().observeAuthStatus(resumed.accounts, requireNotNull(origin.slot), login, clock.now()).valueOrNull()!!)
         resumed.tick()
         val next = sessionsOf(resumed, t).last()
         assertEquals(origin.id, next.continues, resumed.waitingReason(t))
