@@ -7,6 +7,8 @@ import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.hashing.Hashing
 import com.dpsmpx.dpai.orchestrator.ApiTaskRunIdentity
 import com.dpsmpx.dpai.orchestrator.ApiTaskRunStore
+import com.dpsmpx.dpai.orchestrator.PreparedApiTask
+import com.dpsmpx.dpai.ui.WorkspaceLocation
 import com.dpsmpx.dpai.providers.Cancel
 import com.dpsmpx.dpai.providers.ChatReply
 import com.dpsmpx.dpai.providers.ChatRequest
@@ -22,6 +24,35 @@ import com.dpsmpx.dpai.ui.ApiTaskFileRuntime
 /** Один инструментальный ход будущей API-сессии. Не меняет состояние задачи и не подтверждает её выполнение. */
 internal object ApiTaskTurn {
     private val mutations = setOf("write_file", "replace_text", "delete_file")
+
+    /** Принимает только подготовленную оркестратором сессию и её собственное дерево.
+     * Вызывающий связывает checkRoute с живым контуром под его замком.
+     */
+    fun runPrepared(
+        prepared: PreparedApiTask,
+        binding: ApiTaskBinding,
+        files: ApiTaskFileRuntime,
+        provider: PreparedToolChat,
+        request: ChatRequest,
+        cancel: Cancel,
+        checkRoute: () -> Outcome<Unit>,
+        beforeMutation: (ToolCall) -> Outcome<Unit>,
+        onText: (String) -> Unit = {},
+    ): Outcome<ChatReply> {
+        val plan = prepared.plan
+        if (binding.project.project != plan.project || binding.target.id != plan.target ||
+            prepared.tree.repository != binding.project.repository || prepared.tree.owner != prepared.session ||
+            binding.session != prepared.session ||
+            binding.location != WorkspaceLocation.task(binding.project, plan.task.id, prepared.tree) ||
+            binding.profile != plan.context || binding.scope != plan.task.scope ||
+            prepared.preparation.model != plan.model || request.model != plan.model.model ||
+            request.effort != null) {
+            prepared.close()
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "подготовленный API-ход не соответствует привязке рабочего дерева")
+        }
+        return run(binding, files, provider, prepared.preparation, request, cancel, prepared.journal,
+            checkRoute, beforeMutation, onText)
+    }
 
     fun run(
         binding: ApiTaskBinding,
