@@ -14,6 +14,8 @@ import com.dpsmpx.dpai.core.serialization.JsonNumber
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.storage.document.DocumentStore
+import com.dpsmpx.dpai.verification.Verdict
+import com.dpsmpx.dpai.verification.VerifyLevel
 
 /** Только метаданные: никакого prompt, ответа модели, текста файла или ключа API. */
 data class ApiTaskRunIdentity(
@@ -45,6 +47,9 @@ enum class ApiTaskRunPhase {
 data class ApiTaskRunRecord(val identity: ApiTaskRunIdentity, val phase: ApiTaskRunPhase, val reason: DiagCode? = null) {
     init { require((phase == ApiTaskRunPhase.RECONCILE) == (reason != null)) }
 }
+
+/** Сохранённый итог проверки, не разрешение на коммит или снятие маркера. */
+data class ApiTaskVerificationReceipt(val identity: ApiTaskRunIdentity, val level: VerifyLevel, val verdict: Verdict, val reportHash: String)
 
 /**
  * Долговечное намерение одного API-хода на сессию. Не создаёт параллельную
@@ -103,9 +108,39 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
             "run" to encode(ApiTaskRunRecord(identity, ApiTaskRunPhase.REPORTED)),
             "level" to JsonString(report.level.name), "verdict" to JsonString(report.verdict.name),
             "reportHash" to JsonString(report.hash.hex))
-        when (val saved = documents.write("api-verify-" + identity.session.value.lowercase(), document)) {
+        when (val saved = documents.write(verificationKey(identity.session), document)) {
             is Outcome.Failure -> saved
             is Outcome.Success -> Outcome.success(Unit, saved.diagnostics)
+        }
+    }
+
+    /** Читает только актуальное свидетельство того же подтверждённого хода. */
+    fun readVerification(identity: ApiTaskRunIdentity): Outcome<ApiTaskVerificationReceipt?> = synchronized(lock) {
+        when (val run = readTaskLocked(identity.task)) {
+            is Outcome.Failure -> return@synchronized run
+            is Outcome.Success -> if (run.value != ApiTaskRunRecord(identity, ApiTaskRunPhase.REPORTED))
+                return@synchronized conflict()
+        }
+        val document = when (val result = documents.read(verificationKey(identity.session))) {
+            is Outcome.Failure -> return@synchronized result
+            is Outcome.Success -> {
+                if (result.diagnostics.any { it.code == DiagCode.STORAGE_RECOVERED_LKG } || result.value?.fromLastKnownGood == true)
+                    return@synchronized Outcome.failure(DiagCode.STORAGE_CORRUPTED, "версия свидетельства API-проверки восстановлена; требуется новая проверка")
+                result.value ?: return@synchronized Outcome.success(null)
+            }
+        }
+        try {
+            val o = document.content
+            require(o.fields.keys == setOf("format", "version", "run", "level", "verdict", "reportHash"))
+            fun text(name: String) = (o[name] as JsonString).value
+            require(text("format") == "dpai.api-task-verification" && o["version"] == JsonNumber.of(1))
+            require(decode(o["run"] as JsonObject) == ApiTaskRunRecord(identity, ApiTaskRunPhase.REPORTED))
+            require(identity.baseHead != null)
+            val hash = text("reportHash")
+            require(hash.matches(Regex("[a-f0-9]{64}")))
+            Outcome.success(ApiTaskVerificationReceipt(identity, VerifyLevel.valueOf(text("level")), Verdict.valueOf(text("verdict")), hash))
+        } catch (_: RuntimeException) {
+            Outcome.failure(DiagCode.STORAGE_CORRUPTED, "неверное свидетельство API-проверки")
         }
     }
 
@@ -171,6 +206,7 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
 
     private fun <T> conflict(): Outcome<T> = Outcome.failure(DiagCode.STATE_CONFLICT, "намерение API-сессии уже существует или не соответствует ходу")
     private fun key(session: SessionId) = "api-run-" + session.value.lowercase()
+    private fun verificationKey(session: SessionId) = "api-verify-" + session.value.lowercase()
     private fun taskKey(task: TaskId) = "api-task-" + task.value.lowercase()
 
     companion object { private val lock = Any() }

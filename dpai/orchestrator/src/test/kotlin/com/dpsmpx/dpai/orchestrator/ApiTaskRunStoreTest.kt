@@ -10,6 +10,9 @@ import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.storage.document.DocumentStore
 import com.dpsmpx.dpai.storage.vfs.NioVfs
+import com.dpsmpx.dpai.verification.VerificationReport
+import com.dpsmpx.dpai.verification.VerifyLevel
+import com.dpsmpx.dpai.verification.Verdict
 import java.nio.file.Path
 import org.junit.jupiter.api.io.TempDir
 import kotlin.test.Test
@@ -60,6 +63,33 @@ class ApiTaskRunStoreTest {
         assertEquals(null, store().read(identity.session).valueOrNull())
         assertIs<Outcome.Failure>(store().readTask(identity.task))
         assertIs<Outcome.Failure>(store().begin(identity.copy(session = ids.next(IdKinds.SESSION))))
+    }
+
+    @Test fun verificationReceiptSurvivesRestartAndRetainsExactVerdict() {
+        val run = identity.copy(baseHead = "c".repeat(40))
+        assertIs<Outcome.Success<*>>(store().begin(run))
+        assertIs<Outcome.Failure>(store().readVerification(run))
+        assertIs<Outcome.Success<*>>(store().settle(run, null))
+        assertEquals(null, assertIs<Outcome.Success<ApiTaskVerificationReceipt?>>(store().readVerification(run)).value)
+        val report = VerificationReport(run.project, VerifyLevel.FULL, run.baseHead, emptyList(), Verdict.INCOMPLETE, emptyList())
+        assertIs<Outcome.Success<*>>(store().recordVerification(run, report))
+        assertEquals(ApiTaskVerificationReceipt(run, report.level, report.verdict, report.hash.hex), store().readVerification(run).valueOrNull())
+        assertIs<Outcome.Failure>(store().readVerification(run.copy(bindingHash = "b".repeat(64))))
+        assertIs<Outcome.Failure>(store().recordVerification(run, report.copy(commit = "d".repeat(40))))
+        assertEquals(Verdict.INCOMPLETE, store().readVerification(run).valueOrNull()?.verdict)
+        assertIs<Outcome.Failure>(store().begin(run.copy(session = ids.next(IdKinds.SESSION))))
+    }
+
+    @Test fun restoredVerificationReceiptDoesNotAuthorizeResult() {
+        val run = identity.copy(baseHead = "c".repeat(40))
+        assertIs<Outcome.Success<*>>(store().begin(run))
+        assertIs<Outcome.Success<*>>(store().settle(run, null))
+        val report = VerificationReport(run.project, VerifyLevel.FULL, run.baseHead, emptyList(), Verdict.INCOMPLETE, emptyList())
+        assertIs<Outcome.Success<*>>(store().recordVerification(run, report))
+        assertIs<Outcome.Success<*>>(store().recordVerification(run, report.copy(level = VerifyLevel.NORMAL)))
+        dir.resolve("runs/api-verify-" + run.session.value.lowercase()).toFile().writeText("broken")
+        assertIs<Outcome.Failure>(store().readVerification(run))
+        assertIs<Outcome.Failure>(store().begin(run.copy(session = ids.next(IdKinds.SESSION))))
     }
 
     @Test fun recoveredOlderVersionNeverAuthorizesReplayOrCompletion() {
