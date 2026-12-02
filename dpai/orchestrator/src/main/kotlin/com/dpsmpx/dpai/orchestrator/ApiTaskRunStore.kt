@@ -137,6 +137,26 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
         }
     }
 
+    /**
+     * До запуска повторной проверки заменяем прежний отчёт долговечным
+     * запретом принятия. Не удаляем документ: восстановление старой копии
+     * после сбоя записи тоже должно быть отказом, а не PASSED.
+     */
+    internal fun invalidateVerification(identity: ApiTaskRunIdentity): Outcome<Unit> = synchronized(lock) {
+        when (val run = readTaskLocked(identity.task)) {
+            is Outcome.Failure -> return@synchronized run
+            is Outcome.Success -> if (run.value != ApiTaskRunRecord(identity, ApiTaskRunPhase.REPORTED))
+                return@synchronized conflict()
+        }
+        if (identity.baseHead == null) return@synchronized conflict()
+        val document = JsonObject.of("format" to JsonString("dpai.api-task-verification-pending"),
+            "version" to JsonNumber.of(1), "run" to encode(ApiTaskRunRecord(identity, ApiTaskRunPhase.REPORTED)))
+        when (val saved = documents.write(verificationKey(identity.session), document)) {
+            is Outcome.Failure -> saved
+            is Outcome.Success -> Outcome.success(Unit, saved.diagnostics)
+        }
+    }
+
     /** Свидетельство проверочного прогона, не разрешение на снятие маркера. */
     fun recordVerification(identity: ApiTaskRunIdentity, report: com.dpsmpx.dpai.verification.VerificationReport, fingerprint: String, profileHash: String): Outcome<Unit> = synchronized(lock) {
         when (val run = readTaskLocked(identity.task)) {
@@ -176,6 +196,11 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
         }
         try {
             val o = document.content
+            if (o["format"] == JsonString("dpai.api-task-verification-pending")) {
+                require(o.fields.keys == setOf("format", "version", "run") && o["version"] == JsonNumber.of(1))
+                require(decode(o["run"] as JsonObject) == ApiTaskRunRecord(identity, ApiTaskRunPhase.REPORTED))
+                return@synchronized Outcome.failure(DiagCode.STATE_CONFLICT, "повторная проверка не завершена; требуется новая проверка")
+            }
             if (o["format"] == JsonString("dpai.api-task-verification") && o["version"] in setOf(JsonNumber.of(1), JsonNumber.of(2)))
                 return@synchronized Outcome.failure(DiagCode.STATE_CONFLICT, "свидетельство без привязки профиля; требуется новая проверка")
             require(o.fields.keys == setOf("format", "version", "run", "level", "verdict", "reportHash", "fingerprint", "profileHash"))

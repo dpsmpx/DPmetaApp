@@ -169,7 +169,7 @@ class ApiTaskTurnTest {
                 assertEquals(1, gate.active())
                 assertIs<Outcome.Failure>(turns.requestCancel(other))
                 assertFalse(token.cancelled)
-                assertIs<Outcome.Failure>(turns.run(session, Cancel()) { error("дублирующий ход") })
+                assertIs<Outcome.Failure>(turns.run<Unit>(session, Cancel()) { error("дублирующий ход") })
                 assertTrue(turns.requestCancel(session).isSuccess)
                 assertTrue(disconnected)
                 assertTrue(token.cancelled)

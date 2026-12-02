@@ -1090,6 +1090,13 @@ class Orchestrator(
         val tree = taskWorktree(identity.task)
             ?: return Outcome.failure(DiagCode.WORKTREE_MISSING, "нет дерева API-задачи")
         val store = documents ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет хранилища намерений")
+        val runs = ApiTaskRunStore(store)
+        // Даже если проверка изменит файлы, упадёт или процесс завершится,
+        // прежний PASSED уже не может быть принят после её запуска.
+        when (val invalidated = runs.invalidateVerification(identity)) {
+            is Outcome.Failure -> return invalidated
+            is Outcome.Success -> Unit
+        }
         val report = verifier.verify(profile, config.level, tree.path, current.head)
         val after = when (val checked = inspectReportedApiTask(identity.session, identity.bindingHash)) {
             is Outcome.Failure -> return checked
@@ -1097,7 +1104,7 @@ class Orchestrator(
         }
         if (after != current)
             return Outcome.failure(DiagCode.STATE_CONFLICT, "наблюдаемое состояние дерева изменилось во время проверки")
-        return when (val saved = ApiTaskRunStore(store).recordVerification(identity, report, current.fingerprint, apiVerificationProfileHash(profile.project, config.level, steps))) {
+        return when (val saved = runs.recordVerification(identity, report, current.fingerprint, apiVerificationProfileHash(profile.project, config.level, steps))) {
             is Outcome.Failure -> saved
             is Outcome.Success -> Outcome.success(report, saved.diagnostics)
         }

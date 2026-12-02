@@ -260,6 +260,9 @@ class ReviewFlowTest {
         boot()
         orchestrator.recover { null }
         assertEquals(receipt, orchestrator.inspectVerifiedApiTask(prepared.session, bindingHash).valueOrNull())
+        // И успешный повтор заменяет старое свидетельство актуальным.
+        val rerun = orchestrator.verifyReportedApiTask(orchestrator.inspectReportedApiTask(prepared.session, bindingHash).valueOrNull()!!).valueOrNull()!!
+        assertEquals(rerun.hash.hex, orchestrator.inspectVerifiedApiTask(prepared.session, bindingHash).valueOrNull()!!.reportHash)
         assertEquals(listOf("README.md"), orchestrator.inspectReportedApiTask(prepared.session, bindingHash).valueOrNull()!!.observedPaths)
         assertEquals(TaskState.RUNNING, task(task).state)
         assertEquals(com.dpsmpx.dpai.core.state.SessionState.RECOVERY_PENDING, orchestrator.sessions.sessions.values.single().state)

@@ -87,6 +87,28 @@ class ApiTaskRunStoreTest {
         assertIs<Outcome.Failure>(store().begin(run.copy(session = ids.next(IdKinds.SESSION))))
     }
 
+    @Test fun interruptedReverificationNeverResurrectsPreviousPassedReceipt() {
+        val run = identity.copy(baseHead = "c".repeat(40))
+        val fingerprint = "e".repeat(64)
+        val profileHash = "9".repeat(64)
+        assertIs<Outcome.Success<*>>(store().begin(run))
+        assertIs<Outcome.Failure>(store().invalidateVerification(run))
+        assertIs<Outcome.Success<*>>(store().settle(run, null))
+        val report = VerificationReport(run.project, VerifyLevel.FULL, run.baseHead, emptyList(), Verdict.PASSED, emptyList())
+        assertIs<Outcome.Success<*>>(store().recordVerification(run, report, fingerprint, profileHash))
+        assertEquals(Verdict.PASSED, store().readVerification(run, fingerprint, profileHash).valueOrNull()?.verdict)
+        assertIs<Outcome.Failure>(store().invalidateVerification(run.copy(bindingHash = "b".repeat(64))))
+        assertIs<Outcome.Success<*>>(store().invalidateVerification(run))
+        assertIs<Outcome.Failure>(store().readVerification(run, fingerprint, profileHash))
+        // Потеря новой записи не должна разрешить принятие её PASSED-предшественника.
+        dir.resolve("runs/api-verify-" + run.session.value.lowercase()).toFile().writeText("broken")
+        assertIs<Outcome.Failure>(store().readVerification(run, fingerprint, profileHash))
+        assertIs<Outcome.Success<*>>(store().invalidateVerification(run))
+        assertIs<Outcome.Failure>(store().readVerification(run, fingerprint, profileHash))
+        assertIs<Outcome.Success<*>>(store().recordVerification(run, report.copy(verdict = Verdict.INCOMPLETE), fingerprint, profileHash))
+        assertEquals(Verdict.INCOMPLETE, store().readVerification(run, fingerprint, profileHash).valueOrNull()?.verdict)
+    }
+
     @Test fun restoredVerificationReceiptDoesNotAuthorizeResult() {
         val run = identity.copy(baseHead = "c".repeat(40))
         val fingerprint = "e".repeat(64)
