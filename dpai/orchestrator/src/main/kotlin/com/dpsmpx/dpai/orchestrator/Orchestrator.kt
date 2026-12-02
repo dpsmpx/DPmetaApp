@@ -840,6 +840,116 @@ class Orchestrator(
                 t.lastReason != DiagCode.CHAT_POLL_WAITING && apiRouteOverlapAllows(t) }))
     }
 
+    /**
+     * Строгий предварительный выбор для будущего запуска API-задачи.
+     * Первую реализацию ограничиваем новыми задачами без продолжений, ревью,
+     * денежного лимита и неподтверждённых фактов; эти условия не ослабляются.
+     * Вызывается под замком контура; fresh получены доверенным адаптером.
+     */
+    fun previewApiLaunch(task: TaskId, selected: AiModelRef, profiles: List<com.dpsmpx.dpai.accounts.ApiProfile>,
+        fresh: com.dpsmpx.dpai.tasks.TaskFacts): Outcome<ApiTaskLaunchPlan> {
+        fun denied(message: String): Outcome<ApiTaskLaunchPlan> =
+            Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, message, "task $task")
+        if (journal.isBroken || externalPause() || pending != null || documents == null)
+            return denied("контур или долговечное хранилище недоступны")
+        val t = tasks.tasks[task] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет задачи", "task $task")
+        if (tasksLogic.ready(tasks, clock.now()).none { it.id == task } || t.archived ||
+            t.dependencies.any { tasks.tasks[it]?.state != TaskState.DONE } ||
+            t.excludedSlot != null || pinned(task) != null || t.lastReason == DiagCode.CHAT_POLL_WAITING ||
+            sessions.sessions.values.any { it.task == task } || apiRecoveryReason(task) != null ||
+            !apiRouteOverlapAllows(t)) return denied("задача не допускает новый API-ход")
+        if (t.policy.reviews.isNotEmpty() || t.policy.maxBudgetUsdCents != null || t.policy.effort != null)
+            return denied("API-исполнитель ещё не обеспечивает указанное ревью, денежный бюджет или effort")
+        val scope = t.scope ?: return denied("нужна явная область записи")
+        if (scope.isEmpty() || scope.any { !Tasks.validScopePath(it) }) return denied("область записи пуста или недопустима")
+        val repository = config.repository ?: return denied("нет репозитория задачи")
+        val root = config.worktreeRoot
+        if (git == null || root.isNullOrBlank() || root == repository.root || config.remote != null)
+            return denied("нет доступной изолированной рабочей области")
+        val target = targets.firstOrNull { it.id == repository.target }
+            ?: return denied("target дерева не зарегистрирован для задач")
+        if (target.id in control.disabledTargets || activeOn(target.id) >= target.maxSessions ||
+            !target.capabilities.containsAll(t.capabilities) ||
+            control.maxSessions?.let { activeTotal() >= it } == true)
+            return denied("target недоступен или нет свободного места")
+        if (taskWorktree(task)?.owner != null) return denied("дерево уже занято")
+        val context = when (val p = config.contextProfile()) { is Outcome.Failure -> return p; is Outcome.Success -> p.value }
+        if (scope.any { !context.allowed(it) }) return denied("область записи вне профиля контекста")
+        aiAdmission.failure()?.let { return denied("режим ИИ не прочитан") }
+        val mode = aiAdmission.snapshot()
+        val policy = mode.policy ?: return denied("общий режим ИИ не настроен")
+        if (!selected.api || t.policy.model?.let { it != selected.model } == true)
+            return denied("выбранная API-модель не соответствует политике задачи")
+        val assessment = t.policy.routingAssessment(fresh)
+        if (assessment.confirmation || assessment.independentAudit)
+            return denied("нужны подтверждение сложности или независимый аудит")
+        val request = com.dpsmpx.dpai.tasks.ModelRouteRequest(com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER, assessment,
+            requiredTools = setOf("list_files", "read_file", "write_file", "replace_text", "delete_file"),
+            minimumContextTokens = context.maxTokens, requiresCode = true,
+            requiresReasoning = assessment.difficulty >= com.dpsmpx.dpai.tasks.TaskDifficulty.COMPLEX,
+            allowedProfiles = setOf(selected))
+        val match = com.dpsmpx.dpai.tasks.ModelTaskRouter.select(profiles, policy, request)
+        if (match.candidates.none { it.ref == selected }) return denied("API-модель не подходит для задачи: " +
+            (match.blocked ?: match.rejected[selected])?.name.orEmpty())
+        val caps = profiles.singleOrNull { com.dpsmpx.dpai.accounts.AiModelRef.api(it) == selected }?.capabilities
+            ?: return denied("профиль API-модели неоднозначен или отсутствует")
+        return Outcome.success(ApiTaskLaunchPlan(config.project, t, target.id, selected, caps, context, fresh, assessment, mode.revision))
+    }
+
+    /**
+     * Явный вызов после выбора маршрута, не автоматический запуск в tick.
+     * Никакой сети: резерв, запись сессии, подготовка дерева, фиксация RUNNING.
+     * Тот же замок контура удерживается на всём участке; при отказе резерв
+     * возвращается. Адаптер API-хода будет подключён отдельно.
+     */
+    fun prepareApiLaunch(expected: ApiTaskLaunchPlan, profiles: List<com.dpsmpx.dpai.accounts.ApiProfile>,
+        fresh: com.dpsmpx.dpai.tasks.TaskFacts): Outcome<PreparedApiTask> {
+        val plan = when (val checked = previewApiLaunch(expected.task.id, expected.model, profiles, fresh)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value
+        }
+        if (plan != expected) return Outcome.failure(DiagCode.STATE_CONFLICT, "маршрут, факты или задача изменились после выбора")
+        val store = documents ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет хранилища API-намерений")
+        val task = plan.task.id
+        val session = ids.next(IdKinds.SESSION)
+        val reservation = when (val reserved = aiAdmission.prepareApi("task:" + session.value, plan.model, plan.modeRevision)) {
+            is Outcome.Failure -> return reserved
+            is Outcome.Success -> reserved.value
+        }
+        var handed = false
+        try {
+            val created = when (val c = sessionsLogic.createApi(sessions, session, "api:" + session.value, task, plan.target, plan.model, clock.now())) {
+                is Outcome.Failure -> return c
+                is Outcome.Success -> c.value
+            }
+            commitSessions(created.events)
+            val path = prepareWorktree(task, session)
+            val tree = taskWorktree(task)
+            if (path == null || tree == null || tree.owner != session || tree.path != path ||
+                tree.path == config.repository?.root || tree.branch == config.integrationBranch) {
+                failLaunch(task, session, DiagCode.WORKTREE_MISSING, countAttempt = false)
+                return Outcome.failure(DiagCode.WORKTREE_MISSING, "изолированное дерево не подготовлено")
+            }
+            val started = when (val e = tasksLogic.start(tasks, task, clock.now())) {
+                is Outcome.Failure -> { failLaunch(task, session, DiagCode.STATE_CONFLICT, countAttempt = false); return e }
+                is Outcome.Success -> e.value
+            }
+            val starting = sessionsLogic.transition(sessions, session, SessionState.STARTING, clock.now()).valueOrNull()
+                ?: error("API-сессия не QUEUED")
+            val running = sessionsLogic.transition(Sessions.applyAll(sessions, starting), session, SessionState.RUNNING, clock.now()).valueOrNull()
+                ?: error("API-сессия не STARTING")
+            batch {
+                commitSessions(starting + running)
+                commitTasks(started)
+            }
+            lastWaiting.remove(task)
+            handed = true
+            return Outcome.success(PreparedApiTask(plan, session, tree, reservation, ApiTaskRunStore(store)))
+        } finally {
+            if (!handed) reservation.close()
+        }
+    }
+
     private fun apiRouteOverlapAllows(task: TaskRecord): Boolean {
         val touched = task.scope ?: return true
         val others = sessions.sessions.values.filter { !it.terminal && it.state !in WAIT_STATES && it.task != task.id }
