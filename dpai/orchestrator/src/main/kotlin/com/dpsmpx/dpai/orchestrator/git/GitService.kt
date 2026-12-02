@@ -81,7 +81,11 @@ class GitService(private val host: ProcessHost, private val commands: GitCommand
             is Outcome.Success -> r.value.stdout
         }
         if (first.count { it.startsWith("# branch.oid ") } != 1 || first.count { it.startsWith("# branch.head ") } != 1 ||
-            first.any { it.startsWith("2 ") || it.startsWith("u ") })
+            first.any { it.startsWith("2 ") || it.startsWith("u ") ||
+                it.startsWith("1 ") && it.split(' ', limit = 9).let { fields ->
+                    fields.size != 9 || fields[2] != "N..." ||
+                        fields.subList(3, 6).any { mode -> mode !in setOf("000000", "100644", "100755") }
+                } })
             return denied("неоднозначный статус дерева API-задачи")
         val status = when (val r = GitStatus.parse(first)) {
             is Outcome.Failure -> return r
@@ -103,10 +107,11 @@ class GitService(private val host: ProcessHost, private val commands: GitCommand
             }
         }
         for (file in status.untracked.sorted()) {
-            when (val r = run(GitOp.API_UNTRACKED_DIFF, path, listOf(file), maxStdoutChars = 256 * 1024)) {
+            when (val r = run(GitOp.API_UNTRACKED_DIFF, path, listOf("./$file"), maxStdoutChars = 256 * 1024)) {
                 is Outcome.Failure -> return r
                 is Outcome.Success -> {
-                    if (r.value.exitCode != 1 || r.value.stdout.none { it.startsWith("diff --git ") })
+                    if (r.value.exitCode != 1 || r.value.stdout.none { it == "new file mode 100644" || it == "new file mode 100755" } ||
+                        r.value.stdout.count { it.startsWith("diff --git ") } != 1)
                         return denied("новый файл не удалось однозначно сверить")
                     hashes += digest(r.value.stdout)
                 }
