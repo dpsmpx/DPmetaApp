@@ -5,6 +5,7 @@ import com.dpsmpx.dpai.accounts.Accounts
 import com.dpsmpx.dpai.accounts.AccountsState
 import com.dpsmpx.dpai.accounts.AiAdmission
 import com.dpsmpx.dpai.accounts.AiModelRef
+import com.dpsmpx.dpai.automation.AutomationTrigger
 import com.dpsmpx.dpai.contexts.ContextAssembler
 import com.dpsmpx.dpai.contexts.ContextPolicy
 import com.dpsmpx.dpai.contexts.ContextProfile
@@ -169,6 +170,8 @@ data class ProjectConfig(
     val contextProfile: () -> Outcome<com.dpsmpx.dpai.contexts.ContextProfile> = { Outcome.success(com.dpsmpx.dpai.contexts.ContextProfile()) },
     val contextSources: (com.dpsmpx.dpai.tasks.TaskRecord, String?) -> Outcome<List<ContextSource>> = { _, _ -> Outcome.success(emptyList()) },
     val chatArtifactRevision: ((TaskId, com.dpsmpx.dpai.git.Worktree, ContextProfile) -> String)? = null,
+    /** Место файлов API-задачи может работать без CLI-аккаунта. */
+    val apiTarget: TargetSlot? = null,
 )
 
 /**
@@ -676,7 +679,7 @@ class Orchestrator(
     }
 
     /** Такт контура: команды — в начале и между вызовами target (D-42, п. 1). */
-    fun tick() {
+    fun tick(apiReady: ((TaskRecord) -> Unit)? = null, apiReviewReady: ((TaskRecord, ReviewRole, Int) -> Unit)? = null) {
         // Журнал закрыт после отказа записи (кончилось место): ни ходов, ни слияний, ни отмен — внешнее
         // действие без записи итога разошлось бы с журналом (ТЗ, §80; аудит надёжности, A-4). Оживляет
         // контур оболочка — открыв журнал заново, когда место есть.
@@ -700,7 +703,8 @@ class Orchestrator(
             activeByTarget.merge(session.target, 1, Int::plus)
             ownActive++
         }
-        val offers = targets.map { t ->
+        val places = (targets + listOfNotNull(config.apiTarget)).distinctBy { it.id }
+        val offers = places.map { t ->
             val free = if (t.id in control.disabledTargets) 0 else
                 (t.maxSessions - (activeByTarget[t.id] ?: 0) - neighbours.sessions(t.id)).coerceAtLeast(0)
             Tasks.TargetOffer(t.id, t.capabilities, free)
@@ -710,7 +714,9 @@ class Orchestrator(
         // Перенесённая задача (D-77) — только на target, где есть слот, кроме исключённого: иначе план ставил бы
         // её на тот же target, и она ждала бы там, хотя на другом место есть.
         val elsewhere = { t: com.dpsmpx.dpai.tasks.TaskRecord, target: ExecutionTargetId ->
-            if (t.lastReason == DiagCode.CHAT_POLL_WAITING) lastWork(t.id)?.target == target
+            if (t.policy.routeApi) target == config.repository?.target
+            else if (targets.none { it.id == target }) false
+            else if (t.lastReason == DiagCode.CHAT_POLL_WAITING) lastWork(t.id)?.target == target
             else t.excludedSlot == null || accounts.slots.values.any { it.targetId == target && it.id != t.excludedSlot && !it.disabled }
         }
         for (a in tasksLogic.plan(tasks, clock.now(), offers, elsewhere).take(room)) {
@@ -719,7 +725,11 @@ class Orchestrator(
             // ТЗ, §73) — план уже не про неё: удержанная остаётся READY, и без проверки held она бы запустилась.
             val now = tasks.tasks[a.task]
             if (now == null || now.state != TaskState.READY || now.held) continue
-            if (overlapAllows(a.task)) launch(a.task, a.target)
+            if (!overlapAllows(a.task)) continue
+            if (now.policy.routeApi) {
+                if (apiReady == null) waiting(now.id, "API-исполнитель недоступен в этом контуре", DiagCode.OPERATION_NOT_ALLOWED)
+                else apiReady(now)
+            } else launch(a.task, a.target)
         }
         // Перенесённой задаче идти некуда — план её пропускает; молча ждать нельзя (D-05, D-77).
         for (t in tasks.tasks.values.filter { it.state == TaskState.READY && !it.held && it.excludedSlot != null }.sortedBy { it.id.value }) {
@@ -749,7 +759,7 @@ class Orchestrator(
             }
             changed.forEach { react(it.task, it.id, it.state) }
         }
-        reviews()
+        reviews(apiReviewReady)
         runCommands()
         settleRequests()
         // Придержанное пределом частоты — сводкой, когда предел позволяет (ТЗ, §36).
@@ -826,26 +836,20 @@ class Orchestrator(
     }
 
     /** Почему задача ждёт, если известно (лист задачи). */
-    /** Диагностический снимок существующей очереди, вызывается под замком контура.
-     * API-исполнитель ещё не подключён: план не создаёт сессий и не меняет READY.
-     */
+    /** Предпросмотр существующей очереди под замком контура, без создания сессий. */
     fun apiQueueRoutes(profiles: List<com.dpsmpx.dpai.accounts.ApiProfile>,
         fresh: (TaskRecord) -> com.dpsmpx.dpai.tasks.TaskFacts = { com.dpsmpx.dpai.tasks.TaskFacts() },
+        only: TaskId? = null,
     ): Outcome<List<com.dpsmpx.dpai.tasks.ApiQueueRoute>> {
         if (journal.isBroken || externalPause()) return Outcome.failure(DiagCode.STATE_CONFLICT, "контур приостановлен или журнал недоступен")
         aiAdmission.failure()?.let { return Outcome.failure(DiagCode.STATE_CONFLICT, "режим ИИ не прочитан: $it") }
         val policy = aiAdmission.snapshot().policy ?: return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "общий режим ИИ не настроен")
         return Outcome.success(com.dpsmpx.dpai.tasks.ApiQueueRouting.plan(tasksLogic, tasks, clock.now(), profiles, policy, fresh,
-            eligible = { t -> apiRecoveryReason(t.id) == null && openSessions(t.id).isEmpty() && pinned(t.id) == null &&
+            eligible = { t -> (only == null || t.id == only) && apiRecoveryReason(t.id) == null && openSessions(t.id).isEmpty() && pinned(t.id) == null &&
                 t.lastReason != DiagCode.CHAT_POLL_WAITING && apiRouteOverlapAllows(t) }))
     }
 
-    /**
-     * Строгий предварительный выбор для будущего запуска API-задачи.
-     * Первую реализацию ограничиваем новыми задачами без продолжений, ревью,
-     * денежного лимита и неподтверждённых фактов; эти условия не ослабляются.
-     * Вызывается под замком контура; fresh получены доверенным адаптером.
-     */
+    /** Предварительный выбор под замком контура. Fresh получены доверенным адаптером. */
     fun previewApiLaunch(task: TaskId, selected: AiModelRef, profiles: List<com.dpsmpx.dpai.accounts.ApiProfile>,
         fresh: com.dpsmpx.dpai.tasks.TaskFacts): Outcome<ApiTaskLaunchPlan> {
         fun denied(message: String): Outcome<ApiTaskLaunchPlan> =
@@ -856,17 +860,20 @@ class Orchestrator(
         if (tasksLogic.ready(tasks, clock.now()).none { it.id == task } || t.archived ||
             t.dependencies.any { tasks.tasks[it]?.state != TaskState.DONE } ||
             t.excludedSlot != null || pinned(task) != null || t.lastReason == DiagCode.CHAT_POLL_WAITING ||
-            sessions.sessions.values.any { it.task == task } || apiRecoveryReason(task) != null ||
+            openSessions(task).isNotEmpty() || apiRecoveryReason(task) != null ||
             !apiRouteOverlapAllows(t)) return denied("задача не допускает новый API-ход")
-        if (t.policy.reviews.isNotEmpty() || t.policy.maxBudgetUsdCents != null || t.policy.effort != null)
-            return denied("API-исполнитель ещё не обеспечивает указанное ревью, денежный бюджет или effort")
+        if (t.policy.maxBudgetUsdCents != null)
+            return denied("API-провайдер не обеспечивает жёсткий денежный лимит")
         val scope = t.scope ?: return denied("нужна явная область записи")
         if (scope.isEmpty() || scope.any { !Tasks.validScopePath(it) }) return denied("область записи пуста или недопустима")
         val repository = config.repository ?: return denied("нет репозитория задачи")
         val root = config.worktreeRoot
-        if (git == null || root.isNullOrBlank() || root == repository.root || config.remote != null)
+        if (git == null || root.isNullOrBlank() || root == repository.root)
             return denied("нет доступной изолированной рабочей области")
-        val target = targets.firstOrNull { it.id == repository.target }
+        val verification = config.profile ?: return denied("нужен проектный профиль обязательной проверки")
+        if (verifier.plan(verification, config.level).valueOrNull().orEmpty().none { it.required })
+            return denied("нужен обязательный шаг профильной проверки")
+        val target = config.apiTarget?.takeIf { it.id == repository.target } ?: targets.firstOrNull { it.id == repository.target }
             ?: return denied("target дерева не зарегистрирован для задач")
         if (target.id in control.disabledTargets || activeOn(target.id) >= target.maxSessions ||
             !target.capabilities.containsAll(t.capabilities) ||
@@ -881,13 +888,21 @@ class Orchestrator(
         if (!selected.api || t.policy.model?.let { it != selected.model } == true)
             return denied("выбранная API-модель не соответствует политике задачи")
         val assessment = t.policy.routingAssessment(fresh)
-        if (assessment.confirmation || assessment.independentAudit)
-            return denied("нужны подтверждение сложности или независимый аудит")
-        val request = com.dpsmpx.dpai.tasks.ModelRouteRequest(com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER, assessment,
+        if (assessment.unknown.isNotEmpty()) return denied("уточните факты о сложности: " + assessment.unknown.joinToString())
+        if (assessment.independentAudit && ReviewRole.SECURITY !in t.policy.reviews)
+            return denied("добавьте независимое ревью безопасности для критической задачи")
+        if (t.policy.reviewExecutor == null && t.policy.reviews.any { role ->
+                apiReviewSelection(profiles, policy, role, assessment, setOf(selected), context.maxTokens).candidates.isEmpty()
+            }) return denied("для выбранных ролей нужны другие разрешённые API-модели с подходящими возможностями")
+        if (t.policy.reviewExecutor != null && policy.allowed.none {
+                it.backend == AiModelRef.native(t.policy.reviewer, null).backend &&
+                    it.model != null && !it.model.equals(selected.model, ignoreCase = true)
+            }) return denied("разрешите точную независимую CLI-модель ревью")
+        val request = com.dpsmpx.dpai.tasks.ModelRouteRequest(t.policy.apiRole, assessment,
             requiredTools = setOf("list_files", "read_file", "write_file", "replace_text", "delete_file"),
             minimumContextTokens = context.maxTokens, requiresCode = true,
             requiresReasoning = assessment.difficulty >= com.dpsmpx.dpai.tasks.TaskDifficulty.COMPLEX,
-            allowedProfiles = setOf(selected))
+            allowedProfiles = setOf(selected), confirmedAssessment = ReviewRole.SECURITY in t.policy.reviews)
         val match = com.dpsmpx.dpai.tasks.ModelTaskRouter.select(profiles, policy, request)
         if (match.candidates.none { it.ref == selected }) return denied("API-модель не подходит для задачи: " +
             (match.blocked ?: match.rejected[selected])?.name.orEmpty())
@@ -924,7 +939,7 @@ class Orchestrator(
                 is Outcome.Success -> c.value
             }
             commitSessions(created.events)
-            val path = prepareWorktree(task, session)
+            val path = prepareWorktree(task, session, config.integrationBranch?.let { "refs/heads/" + it })
             val tree = taskWorktree(task)
             if (path == null || tree == null || tree.owner != session || tree.path != path ||
                 tree.path == config.repository?.root || tree.branch == config.integrationBranch) {
@@ -948,13 +963,24 @@ class Orchestrator(
                 ?: error("API-сессия не QUEUED")
             val running = sessionsLogic.transition(Sessions.applyAll(sessions, starting), session, SessionState.RUNNING, clock.now()).valueOrNull()
                 ?: error("API-сессия не STARTING")
+            val runs = ApiTaskRunStore(store)
+            val scope = plan.task.scope.orEmpty()
+            val revision = config.chatArtifactRevision?.invoke(task, tree, plan.context)
+            if (revision != null) {
+                val identity = ApiTaskRunIdentity(plan.project, task, session, tree.id, plan.target, plan.model,
+                    ApiTaskRunIdentity.binding(revision, scope), baseHead, plan.assessment.difficulty)
+                when (val saved = runs.recordPrepared(identity)) {
+                    is Outcome.Failure -> return saved
+                    is Outcome.Success -> Unit
+                }
+            }
             batch {
                 commitSessions(starting + running)
                 commitTasks(started)
             }
             lastWaiting.remove(task)
             handed = true
-            return Outcome.success(PreparedApiTask(plan, session, tree, reservation, ApiTaskRunStore(store), baseHead))
+            return Outcome.success(PreparedApiTask(plan, session, tree, reservation, runs, baseHead))
         } finally {
             if (!handed) reservation.close()
         }
@@ -995,15 +1021,20 @@ class Orchestrator(
         if (selected?.capabilities != plan.capabilities || prepared.preparation.model != plan.model ||
             prepared.preparation.owner != "task:" + session.id.value)
             return denied("API-профиль или резерв изменён")
-        // Маркер может ещё отсутствовать перед первым сетевым вызовом.
-        // Если он уже записан, разрешена исключительно исходная сессия.
         val store = documents ?: return denied("нет хранилища намерений")
+        val revision = config.chatArtifactRevision?.invoke(id, tree, profile)
         when (val run = ApiTaskRunStore(store).readTask(id)) {
             is Outcome.Failure -> return run
-            is Outcome.Success -> run.value?.let {
-                if (it.phase != ApiTaskRunPhase.STARTED || it.identity.project != plan.project ||
+            is Outcome.Success -> {
+                val it = run.value
+                if (it == null) {
+                    if (revision != null) return denied("намерение API-задачи не записано")
+                } else if (it.phase !in setOf(ApiTaskRunPhase.PREPARED, ApiTaskRunPhase.STARTED) ||
+                    it.identity.project != plan.project ||
                     it.identity.task != id || it.identity.session != session.id || it.identity.tree != tree.id ||
-                    it.identity.target != plan.target || it.identity.model != plan.model || it.identity.baseHead != prepared.baseHead)
+                    it.identity.target != plan.target || it.identity.model != plan.model || it.identity.baseHead != prepared.baseHead ||
+                    (revision != null && (it.identity.bindingHash != ApiTaskRunIdentity.binding(revision, t.scope.orEmpty()) ||
+                        it.identity.difficulty != plan.assessment.difficulty)))
                     return denied("намерение API-задачи не соответствует живому ходу")
             }
         }
@@ -1297,12 +1328,180 @@ class Orchestrator(
         }
     }
 
+    /** Проверяет результат штатным профилем и закрепляет только точный коммит ветки задачи. */
+    fun acceptReportedApiTask(session: SessionId, bindingHash: String): Outcome<TaskState> {
+        fun denied(message: String): Outcome<TaskState> = Outcome.failure(DiagCode.STATE_CONFLICT, message)
+        if (journal.isBroken || pending != null || externalPause() || aiAdmission.active() != 0 || aiAdmission.failure() != null)
+            return denied("контур или модель ещё заняты либо не сверены")
+        val store = documents ?: return denied("нет хранилища API-намерений")
+        val runs = ApiTaskRunStore(store)
+        val run = when (val saved = runs.read(session)) {
+            is Outcome.Failure -> return saved
+            is Outcome.Success -> saved.value ?: return denied("API-ход не записан")
+        }
+        val identity = run.identity
+        val base = identity.baseHead ?: return denied("исходный HEAD не записан")
+        val task = tasks.tasks[identity.task] ?: return denied("задача отсутствует")
+        val record = sessions.sessions[session] ?: return denied("API-сессия отсутствует")
+        val tree = taskWorktree(task.id) ?: return denied("дерево задачи отсутствует")
+        val repository = config.repository ?: return denied("репозиторий отсутствует")
+        val settled = task.state in setOf(TaskState.VERIFIED, TaskState.DONE) && record.state == SessionState.COMPLETED
+        if (run.phase != ApiTaskRunPhase.REPORTED || config.project != identity.project || bindingHash != identity.bindingHash ||
+            record.apiModel != identity.model || record.target != identity.target || record.task != task.id ||
+            (!settled && (task.state != TaskState.RUNNING || record.state !in setOf(SessionState.RUNNING, SessionState.RECOVERY_PENDING))) ||
+            task.held || task.archived || tree.removed ||
+            tree.id != identity.tree || tree.repository != repository.id || record.target != repository.target ||
+            tree.path == repository.root || tree.branch == config.integrationBranch ||
+            (tree.owner != session && !(settled && tree.owner == null)))
+            return denied("задача, сессия или рабочая ветка изменились после API-хода")
+        val scope = task.scope ?: return denied("нет области записи")
+        val g = git ?: return denied("Git недоступен")
+        val stored = when (val saved = runs.readAcceptance(identity)) {
+            is Outcome.Failure -> return saved
+            is Outcome.Success -> saved.value
+        }
+        val intent = if (stored != null) stored else when (val prepared = prepareApiAcceptance(session, bindingHash)) {
+            is Outcome.Failure -> return prepared
+            is Outcome.Success -> prepared.value
+        }
+        if (intent.branch != tree.branch) return denied("ветка изменилась после подготовки коммита")
+        val profile = config.profile ?: return denied("профиль проверки удалён")
+        val steps = when (val plan = verifier.plan(profile, config.level)) {
+            is Outcome.Failure -> return plan
+            is Outcome.Success -> plan.value
+        }
+        if (profile.project != identity.project || config.level != intent.receipt.level ||
+            apiVerificationProfileHash(profile.project, config.level, steps) != intent.receipt.profileHash)
+            return denied("профиль проверки изменён после подготовки коммита")
+        val status = when (val observed = g.apiFingerprint(tree.path, scope)) {
+            is Outcome.Failure -> return observed
+            is Outcome.Success -> observed.value.first
+        }
+        if (status.branch != tree.branch || status.head !in setOf(base, intent.commitHash))
+            return denied("ветка или HEAD изменились; требуется ручная сверка")
+        val approved = if (status.head == base && !settled) {
+            val active = inspectVerifiedApiTask(session, bindingHash, requireStaged = true)
+            if (active is Outcome.Failure) return active
+            if (active.valueOrNull() != intent.receipt) return denied("свидетельство изменилось перед продвижением ветки")
+            apiAdvanceBranch(runs, intent, tree, bindingHash).let {
+                when (it) {
+                    is Outcome.Failure -> return it
+                    is Outcome.Success -> it.value
+                }
+            }
+        } else intent
+        if (!approved.gatesPassed) return denied("продвижение ветки не подтверждено автоматизациями")
+        when (val shape = g.checkApiCommit(tree.path, approved.commitHash, approved.treeHash, base)) {
+            is Outcome.Failure -> return shape
+            is Outcome.Success -> Unit
+        }
+        val final = when (val checked = g.apiFingerprint(tree.path, scope)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value.first
+        }
+        if (final.branch != tree.branch || final.head != approved.commitHash || !final.clean)
+            return denied("после продвижения нужны точный HEAD и чистое рабочее дерево")
+        if (!settled) {
+            val marker = when (val saved = runs.readTask(task.id)) {
+                is Outcome.Failure -> return saved
+                is Outcome.Success -> saved.value
+            }
+            if (marker != run) return denied("сессия больше не владеет маркером API-задачи")
+            val now = clock.now()
+            val implemented = tasksLogic.move(tasks, task.id, TaskState.IMPLEMENTED, now)
+            if (implemented is Outcome.Failure) return implemented
+            val claimed = implemented.valueOrNull().orEmpty()
+            val verified = tasksLogic.recordVerification(Tasks.applyAll(tasks, claimed), task.id, "PASSED", approved.receipt.reportHash, now)
+            if (verified is Outcome.Failure) return verified
+            val taskEvents = claimed + verified.valueOrNull().orEmpty()
+            val completion = if (task.policy.reviews.isEmpty()) {
+                when (val completed = tasksLogic.complete(Tasks.applyAll(tasks, taskEvents), task.id, now)) {
+                    is Outcome.Failure -> return completed
+                    is Outcome.Success -> completed.value
+                }
+            } else emptyList()
+            val sessionEvents = sessionsLogic.transition(sessions, session, SessionState.COMPLETED, now)
+            if (sessionEvents is Outcome.Failure) return sessionEvents
+            val released = Worktrees.release(worktrees, tree.id, session, now)
+            if (released is Outcome.Failure) return released
+            batch {
+                commitMerges(listOf(MergeEvent.Committed(task.id, TaskCommit(approved.commitHash, tree.branch, now))))
+                commitSessions(sessionEvents.valueOrNull().orEmpty())
+                commitTasks(taskEvents + completion)
+                commitWorktrees(released.valueOrNull().orEmpty())
+                if (completion.isNotEmpty()) recordMergeRequest(task.id, tree.branch, tree.path, approved.commitHash)
+            }
+        } else if (tree.owner != null || task.verification?.reportHash != approved.receipt.reportHash) {
+            return denied("журнал завершения API-задачи требует сверки")
+        }
+        return when (val cleared = runs.clearAcceptedTaskFence(approved)) {
+            is Outcome.Failure -> cleared
+            is Outcome.Success -> Outcome.success(tasks.tasks.getValue(task.id).state, cleared.diagnostics)
+        }
+    }
+
+    private fun prepareApiAcceptance(session: SessionId, bindingHash: String): Outcome<ApiTaskAcceptanceIntent> {
+        val reported = when (val evidence = inspectReportedApiTask(session, bindingHash)) {
+            is Outcome.Failure -> return evidence
+            is Outcome.Success -> evidence.value
+        }
+        val staged = when (val result = stageReportedApiTask(reported)) {
+            is Outcome.Failure -> return result
+            is Outcome.Success -> result.value
+        }
+        val report = when (val result = verifyReportedApiTask(staged)) {
+            is Outcome.Failure -> return result
+            is Outcome.Success -> result.value
+        }
+        if (report.verdict != com.dpsmpx.dpai.verification.Verdict.PASSED) {
+            return Outcome.failure(Diagnostic.error(DiagCode.VERIFICATION_FAILED, "проверка API-задачи не прошла; правки сохранены")
+                .withCauses(report.diagnostics))
+        }
+        val receipt = when (val result = inspectVerifiedApiTask(session, bindingHash, requireStaged = true)) {
+            is Outcome.Failure -> return result
+            is Outcome.Success -> result.value
+        }
+        return when (val commit = prepareVerifiedApiCommit(receipt)) {
+            is Outcome.Failure -> commit
+            is Outcome.Success -> recordVerifiedApiAcceptance(receipt, commit.value)
+        }
+    }
+
+    private fun apiAdvanceBranch(runs: ApiTaskRunStore, intent: ApiTaskAcceptanceIntent,
+        tree: com.dpsmpx.dpai.git.Worktree, bindingHash: String): Outcome<ApiTaskAcceptanceIntent> {
+        val identity = intent.receipt.identity
+        val g = git ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "Git недоступен")
+        val base = identity.baseHead ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "исходный HEAD не записан")
+        for (trigger in listOf(AutomationTrigger.BEFORE_ACCEPT, AutomationTrigger.BEFORE_COMMIT)) {
+            automationBefore(trigger, identity.task, tree.path)?.let { return Outcome.failure(DiagCode.VERIFICATION_FAILED, it) }
+        }
+        val current = when (val receipt = inspectVerifiedApiTask(identity.session, bindingHash, requireStaged = true)) {
+            is Outcome.Failure -> return receipt
+            is Outcome.Success -> receipt.value
+        }
+        if (current != intent.receipt) return Outcome.failure(DiagCode.STATE_CONFLICT, "автоматизация изменила проверенный результат")
+        when (val shape = g.checkApiCommit(tree.path, intent.commitHash, intent.treeHash, base)) {
+            is Outcome.Failure -> return shape
+            is Outcome.Success -> Unit
+        }
+        if (!intent.gatesPassed) when (val saved = runs.approveAcceptance(intent)) {
+            is Outcome.Failure -> return saved
+            is Outcome.Success -> Unit
+        }
+        return when (val advanced = g.write(worktrees, tree.id, identity.session, GitOp.API_ADVANCE_BRANCH,
+            listOf("refs/heads/" + tree.branch, intent.commitHash, base))) {
+            is Outcome.Failure -> advanced
+            is Outcome.Success -> Outcome.success(intent.copy(gatesPassed = true))
+        }
+    }
+
     /**
      * Отмена до записи сетевого намерения. Только с исходной подготовкой,
      * после её закрытия и выхода исполнителя; не выводится из отсутствия
      * документа при восстановлении. Под замком основного контура.
      */
-    fun cancelUnsentPreparedApiTask(prepared: PreparedApiTask, expectedBindingHash: String): Outcome<TaskState> {
+    fun cancelUnsentPreparedApiTask(prepared: PreparedApiTask, expectedBindingHash: String,
+        reason: DiagCode = DiagCode.CANCELLED_BY_USER): Outcome<TaskState> {
         fun denied(message: String): Outcome<TaskState> = Outcome.failure(DiagCode.STATE_CONFLICT, message)
         if (journal.isBroken || pending != null || externalPause() || aiAdmission.active() != 0 || aiAdmission.failure() != null)
             return denied("подготовка или контур ещё заняты либо не сверены")
@@ -1334,11 +1533,11 @@ class Orchestrator(
             expectedBindingHash, prepared.baseHead)
         // Проверка отсутствия намерения и запись запрета позднего begin
         // атомарны относительно других операций ApiTaskRunStore.
-        when (val saved = ApiTaskRunStore(store).recordUnsentCancellation(identity)) {
+        when (val saved = ApiTaskRunStore(store).recordUnsentCancellation(identity, reason)) {
             is Outcome.Failure -> return saved
             is Outcome.Success -> Unit
         }
-        return finalizeCancelledApiTask(record.id, expectedBindingHash)
+        return finalizeApiFailure(record.id, expectedBindingHash, cancel = reason == DiagCode.CANCELLED_BY_USER)
     }
 
     /**
@@ -1347,22 +1546,32 @@ class Orchestrator(
      * принимает STARTED/REPORTED или неизвестный исход. Маркер снимается
      * только после записи состояний и освобождения владельца в журнале.
      */
-    fun finalizeCancelledApiTask(session: SessionId, expectedBindingHash: String): Outcome<TaskState> {
+    fun finalizeCancelledApiTask(session: SessionId, expectedBindingHash: String): Outcome<TaskState> =
+        finalizeApiFailure(session, expectedBindingHash, cancel = true)
+
+    /** Явная сверка неопределённого исхода: оставляет файлы и запрещает повтор того же хода. */
+    fun reconcileFailedApiTask(session: SessionId, expectedBindingHash: String): Outcome<TaskState> =
+        finalizeApiFailure(session, expectedBindingHash, cancel = false)
+
+    private fun finalizeApiFailure(session: SessionId, expectedBindingHash: String, cancel: Boolean): Outcome<TaskState> {
         fun denied(message: String): Outcome<TaskState> = Outcome.failure(DiagCode.STATE_CONFLICT, message)
         if (journal.isBroken || pending != null || externalPause() || aiAdmission.active() != 0 || aiAdmission.failure() != null)
             return denied("контур или модель ещё заняты либо не сверены")
         val record = sessions.sessions[session] ?: return denied("API-сессия отсутствует")
         val model = record.apiModel ?: return denied("сессия не API")
         val task = tasks.tasks[record.task] ?: return denied("задача отсутствует")
-        val sessionCancelled = record.state == SessionState.CANCELLED && record.lastReason == DiagCode.CANCELLED_BY_USER
-        val taskCancelled = task.state == TaskState.CANCELLED && task.lastReason == DiagCode.CANCELLED_BY_USER
-        if ((!sessionCancelled && record.state !in setOf(SessionState.RUNNING, SessionState.RECOVERY_PENDING)) ||
-            (!taskCancelled && task.state != TaskState.RUNNING) || task.archived ||
+        val finalSession = if (cancel) SessionState.CANCELLED else SessionState.FAILED
+        val finalTask = if (cancel) TaskState.CANCELLED else TaskState.FAILED
+        val knownUnsent = record.state == SessionState.QUEUED && task.state == TaskState.READY
+        val sessionFinal = record.state == finalSession
+        val taskFinal = task.state == finalTask
+        if ((!sessionFinal && !knownUnsent && record.state !in setOf(SessionState.RUNNING, SessionState.RECOVERY_PENDING)) ||
+            (!taskFinal && !knownUnsent && task.state != TaskState.RUNNING) || task.archived ||
             openSessions(task.id).any { it.id != session })
             return denied("состояние задачи не допускает завершение отмены")
         val repository = config.repository ?: return denied("репозиторий отсутствует")
         val tree = taskWorktree(task.id) ?: return denied("дерево отсутствует")
-        if ((tree.owner != session && !(tree.owner == null && sessionCancelled && taskCancelled)) ||
+        if ((tree.owner != session && !(tree.owner == null && sessionFinal && taskFinal)) ||
             tree.repository != repository.id || record.target != repository.target ||
             tree.path == repository.root || tree.branch == config.integrationBranch)
             return denied("дерево не принадлежит исходной API-сессии")
@@ -1373,7 +1582,10 @@ class Orchestrator(
             is Outcome.Success -> r.value ?: return denied("исход API-хода отсутствует")
         }
         val identity = run.identity
-        if (run.phase != ApiTaskRunPhase.RECONCILE || run.reason != DiagCode.CANCELLED_BY_USER ||
+        if (knownUnsent && (!cancel || run.phase != ApiTaskRunPhase.PREPARED))
+            return denied("подготовка до запуска допускает только отмену")
+        if ((cancel && run.phase != ApiTaskRunPhase.PREPARED &&
+                (run.phase != ApiTaskRunPhase.RECONCILE || run.reason != DiagCode.CANCELLED_BY_USER)) ||
             identity.project != config.project || identity.task != task.id || identity.session != session ||
             identity.tree != tree.id || identity.target != record.target || identity.model != model ||
             identity.bindingHash != expectedBindingHash || identity.baseHead == null)
@@ -1383,7 +1595,7 @@ class Orchestrator(
             is Outcome.Success -> r.value
         }
         if (marker == null) {
-            return if (sessionCancelled && taskCancelled && tree.owner == null) Outcome.success(TaskState.CANCELLED)
+            return if (sessionFinal && taskFinal && tree.owner == null) Outcome.success(finalTask)
             else denied("маркер API-задачи отсутствует до завершения отмены")
         }
         if (marker != run) return denied("маркер принадлежит другому API-ходу")
@@ -1395,12 +1607,19 @@ class Orchestrator(
         }
         if (status.head != identity.baseHead || status.branch != tree.branch || status.conflicted.isNotEmpty())
             return denied("HEAD, ветка или конфликты требуют отдельной сверки")
+        val reason = if (cancel) DiagCode.CANCELLED_BY_USER else run.reason ?: DiagCode.STATE_CONFLICT
+        val settled = if (run.phase != ApiTaskRunPhase.RECONCILE) {
+            when (val saved = runs.abandon(run, reason)) {
+                is Outcome.Failure -> return saved
+                is Outcome.Success -> saved.value
+            }
+        } else run
         val now = clock.now()
-        val sessionEvents = when (val r = sessionsLogic.transition(sessions, session, SessionState.CANCELLED, now, DiagCode.CANCELLED_BY_USER)) {
+        val sessionEvents = when (val r = sessionsLogic.transition(sessions, session, finalSession, now, reason)) {
             is Outcome.Failure -> return r
             is Outcome.Success -> r.value
         }
-        val taskEvents = when (val r = tasksLogic.move(tasks, task.id, TaskState.CANCELLED, now, DiagCode.CANCELLED_BY_USER)) {
+        val taskEvents = when (val r = tasksLogic.move(tasks, task.id, finalTask, now, reason)) {
             is Outcome.Failure -> return r
             is Outcome.Success -> r.value
         }
@@ -1415,9 +1634,9 @@ class Orchestrator(
         }
         // При отказе записи batch не возвращается нормально; маркер остаётся.
         // При отказе удаления повтор сверяет конечные состояния и тот же ход.
-        return when (val cleared = runs.clearCancelledTaskFence(identity)) {
+        return when (val cleared = if (cancel) runs.clearCancelledTaskFence(identity) else runs.clearFailedTaskFence(settled)) {
             is Outcome.Failure -> cleared
-            is Outcome.Success -> Outcome.success(TaskState.CANCELLED, cleared.diagnostics)
+            is Outcome.Success -> Outcome.success(finalTask, cleared.diagnostics)
         }
     }
 
@@ -1430,6 +1649,26 @@ class Orchestrator(
     }
 
     fun waitingReason(task: TaskId): String? = lastWaiting[task]
+
+    fun apiRouteWaiting(task: TaskId, reason: Diagnostic) {
+        waiting(task, reason.message, reason.code)
+    }
+
+    fun apiRun(session: SessionId): Outcome<ApiTaskRunRecord?> =
+        documents?.let { ApiTaskRunStore(it).read(session) }
+            ?: Outcome.failure(DiagCode.STATE_CONFLICT, "нет хранилища API-намерений")
+
+    fun apiTaskActionSession(task: TaskId): SessionId? =
+        openSessions(task).firstOrNull { it.apiModel != null }?.id
+            ?: documents?.let { ApiTaskRunStore(it).readTask(task).valueOrNull()?.identity?.session }
+
+    fun apiReply(session: SessionId, text: String, work: com.dpsmpx.dpai.core.measure.ChatWork? = null) {
+        val record = sessions.sessions[session] ?: return
+        if (record.apiModel != null && (text.isNotBlank() || work != null)) {
+            val entry = TaskChat.entry(clock.now(), ChatRole.ASSISTANT, Redactor.STANDARD.redact(text).take(32_768), session)
+            say(record.task, listOf(entry.copy(work = work)))
+        }
+    }
 
     /**
      * Targets, куда ещё можно начать сессию [task] сейчас: не выключен,
@@ -1462,6 +1701,7 @@ class Orchestrator(
                     config.repository?.target == record.identity.target
                 if (!same) "API-задача требует сверки привязки рабочего дерева"
                 else when (record.phase) {
+                    ApiTaskRunPhase.PREPARED -> "дерево подготовлено, запрос не отправлен"
                     ApiTaskRunPhase.STARTED -> "исход API-хода не подтверждён; требуется сверка"
                     ApiTaskRunPhase.REPORTED -> when (val intent = runs.readAcceptance(record.identity)) {
                         is Outcome.Failure -> "API-задача требует сверки намерения принятия: " + intent.errors.first().message
@@ -1586,7 +1826,7 @@ class Orchestrator(
         }
         // Лестница моделей и класс задачи (D-40) — у Claude; у Codex и Gemini — модель и усилие политики,
         // если задача и шла к этому исполнителю (после перехода у предела они не переносятся, D-100).
-        val route = if (pollOrigin != null) {
+        val proposed = if (pollOrigin != null) {
             val prior = pollOrigin.usage.lastPrompt
             com.dpsmpx.dpai.orchestrator.efficiency.RouteDecision(
                 model = prior?.model, effort = prior?.effort, fallbackModel = null, subagents = router.route(t, budgetMode).subagents,
@@ -1604,6 +1844,7 @@ class Orchestrator(
         // Резерв до записи аренды, сессии и подготовки дерева. В раннере он
         // атомарно становится долговечным намерением до внешнего запуска.
         val gate = aiAdmission
+        val route = TaskLaunchAdmission.resolve(gate, slotExec, proposed)
         when (val admitted = TaskLaunchAdmission.prepare(gate, session, target, slotExec, route)) {
             is Outcome.Failure -> {
                 waiting(task, admitted.errors.first().message, if (poll != null) DiagCode.CHAT_POLL_WAITING else DiagCode.OPERATION_NOT_ALLOWED)
@@ -1781,7 +2022,7 @@ class Orchestrator(
     private fun releaseLease(session: SessionId) = commitAccounts(accountsLogic.release(accounts, session, clock.now()).valueOrNull().orEmpty())
 
     /** Дерево задачи: своё, одно на задачу, захвачено сессией (ТЗ, §29, §118). Без репозитория — каталог проекта не задан. */
-    private fun prepareWorktree(task: TaskId, session: SessionId): String? {
+    private fun prepareWorktree(task: TaskId, session: SessionId, startRef: String? = null): String? {
         val repo = config.repository ?: return config.worktreeRoot ?: "."
         val g = git ?: return null
         val tree = treeOf[task] ?: run {
@@ -1789,7 +2030,8 @@ class Orchestrator(
             val path = "${config.worktreeRoot}/${task.value}"
             val branch = "$TASK_BRANCH${task.value}"
             val ev = ok(Worktrees.create(worktrees, id, repo.id, path, branch, clock.now()), "дерево задачи не зарегистрировано") ?: return null
-            if (ok(g.run(GitOp.WORKTREE_ADD, repo.root, listOf(path, branch)), "git worktree add").also { gitOk = it != null } == null) return null
+            if (ok(g.run(GitOp.WORKTREE_ADD, repo.root, listOf(path, branch) + listOfNotNull(startRef)), "git worktree add")
+                    .also { gitOk = it != null } == null) return null
             commitWorktrees(ev)
             treeOf[task] = id
             id
@@ -1994,11 +2236,20 @@ class Orchestrator(
 
     /** `DONE` и запрос слияния проверенной (и, если назначено, прошедшей ревью) задачи. */
     private fun completeVerified(task: TaskId, tree: com.dpsmpx.dpai.git.Worktree?, why: String) {
+        val verifiedHead = if (lastWork(task)?.apiModel != null) {
+            val head = mergesState.commits[task]?.commit
+            val status = tree?.let { git?.apiFingerprint(it.path, tasks.tasks[task]?.scope.orEmpty())?.valueOrNull()?.first }
+            if (head == null || status?.head != head || !status.clean || status.branch != tree.branch) {
+                waiting(task, "проверенный HEAD изменён после ревью", DiagCode.STATE_CONFLICT)
+                return
+            }
+            head
+        } else null
         // DONE и запрос слияния — одной пачкой журнала (ревью A-56): сбой между ними оставлял
         // задачу DONE без запроса, и слияния не было бы никогда.
         batch {
             commitTasks(ok(tasksLogic.complete(tasks, task, clock.now()), "завершение задачи").orEmpty())
-            if (tree != null && tasks.tasks[task]?.state == TaskState.DONE) recordMergeRequest(task, tree.branch, tree.path)
+            if (tree != null && tasks.tasks[task]?.state == TaskState.DONE) recordMergeRequest(task, tree.branch, tree.path, verifiedHead)
         }
         if (tasks.tasks[task]?.state != TaskState.DONE) return
         progress(task, NotificationCategory.SUCCESS, "Задача выполнена", why)
@@ -2016,7 +2267,7 @@ class Orchestrator(
      * итога и решением не оставляет задачу ждать вечно. Задача на паузе
      * (D-42: «Остановить ход» у сессии ревью) ждёт «Продолжить».
      */
-    private fun reviews() {
+    private fun reviews(apiReviewReady: ((TaskRecord, ReviewRole, Int) -> Unit)?) {
         for (id in tasks.tasks.values.filter { it.state == TaskState.VERIFIED && it.policy.reviews.isNotEmpty() }.map { it.id }.sortedBy { it.value }) {
             runCommands()
             val t = tasks.tasks[id] ?: continue
@@ -2026,7 +2277,12 @@ class Orchestrator(
                 continue
             }
             val next = nextReview(t)
-            if (next == null) settleReviews(id) else launchReview(id, next.first, next.second)
+            when {
+                next == null -> settleReviews(id)
+                !t.policy.routeApi || t.policy.reviewExecutor != null -> launchReview(id, next.first, next.second)
+                apiReviewReady == null -> waiting(id, "API-ревью недоступно в этом контуре", DiagCode.OPERATION_NOT_ALLOWED)
+                else -> apiReviewReady(t, next.first, next.second)
+            }
         }
     }
 
@@ -2043,6 +2299,142 @@ class Orchestrator(
             else -> null
         }
     }
+
+    private fun apiReviewSelection(profiles: List<com.dpsmpx.dpai.accounts.ApiProfile>,
+        policy: com.dpsmpx.dpai.accounts.AiModePolicy, role: ReviewRole, assessment: com.dpsmpx.dpai.tasks.DifficultyAssessment,
+        previous: Set<AiModelRef>, tokens: Long) = com.dpsmpx.dpai.tasks.ModelTaskRouter.select(profiles, policy,
+        com.dpsmpx.dpai.tasks.ModelRouteRequest(
+            if (role == ReviewRole.SECURITY) com.dpsmpx.dpai.accounts.ModelRole.AUDITOR else com.dpsmpx.dpai.accounts.ModelRole.REVIEWER,
+            assessment, minimumContextTokens = tokens, requiresCode = true, requiresReasoning = true,
+            previousExecutors = previous, confirmedAssessment = true,
+        ))
+
+    /** Ревью получает только проверенный diff. Очередь и вердикты те же, что для CLI. */
+    fun prepareApiReview(expected: TaskRecord, role: ReviewRole, attempt: Int,
+        profiles: List<com.dpsmpx.dpai.accounts.ApiProfile>): Outcome<PreparedApiReview> {
+        fun denied(message: String): Outcome<PreparedApiReview> = Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, message)
+        val task = expected.id
+        if (journal.isBroken || externalPause() || pending != null || tasks.tasks[task] != expected ||
+            expected.state != TaskState.VERIFIED || expected.held || expected.archived ||
+            nextReview(expected) != (role to attempt) || !expected.policy.routeApi || expected.policy.reviewExecutor != null ||
+            openSessions(task).isNotEmpty() || apiRecoveryReason(task) != null)
+            return denied("условия API-ревью изменились")
+        val work = lastWork(task) ?: return denied("нет проверенного API-хода")
+        val previous = apiImplementers(task)
+        if (work.apiModel == null || previous.isEmpty()) return denied("исходный исполнитель не установлен")
+        val tree = taskWorktree(task) ?: return denied("нет дерева API-задачи")
+        val runs = documents?.let(::ApiTaskRunStore) ?: return denied("журнал API-хода недоступен")
+        val identity = runs.read(work.id).valueOrNull()?.identity ?: return denied("привязка проверенного API-хода недоступна")
+        val intent = when (val saved = runs.readAcceptance(identity)) {
+            is Outcome.Failure -> return saved
+            is Outcome.Success -> saved.value ?: return denied("проверенный коммит недоступен")
+        }
+        val g = git ?: return denied("Git недоступен")
+        val head = mergesState.commits[task]?.commit ?: return denied("проверенный коммит не записан")
+        val scope = expected.scope ?: return denied("область ревью не задана")
+        val context = when (val loaded = config.contextProfile()) {
+            is Outcome.Failure -> return loaded
+            is Outcome.Success -> loaded.value
+        }
+        val revision = config.chatArtifactRevision?.invoke(task, tree, context)
+        if (!intent.gatesPassed || intent.commitHash != head || tree.owner != null || work.target in control.disabledTargets ||
+            expected.verification?.reportHash != intent.receipt.reportHash || scope.any { !context.allowed(it) } ||
+            (revision != null && ApiTaskRunIdentity.binding(revision, scope) != identity.bindingHash))
+            return denied("проверенный коммит или профиль контекста изменился")
+        val status = when (val observed = g.apiFingerprint(tree.path, scope)) {
+            is Outcome.Failure -> return observed
+            is Outcome.Success -> observed.value.first
+        }
+        if (!status.clean || status.head != head || status.branch != tree.branch) return denied("для ревью нужен чистый проверенный HEAD")
+        val firstWork = sessions.sessions.values
+            .filter { it.task == task && it.apiModel != null && it.review == null && it.state == SessionState.COMPLETED }
+            .minWithOrNull(compareBy({ it.createdAt.epochMillis }, { it.id.value })) ?: work
+        val first = runs.read(firstWork.id).valueOrNull()?.identity ?: return denied("исходная привязка изменения отсутствует")
+        if (first.tree != identity.tree || first.bindingHash != identity.bindingHash)
+            return denied("область накопленных изменений отличается от проверенной области")
+        val base = first.baseHead ?: return denied("исходный HEAD не записан")
+        val patch = when (val diff = g.run(GitOp.API_TREE_DIFF, tree.path, listOf(base, head), maxStdoutChars = Review.MAX_PATCH_CHARS)) {
+            is Outcome.Failure -> return diff
+            is Outcome.Success -> diff.value.stdout
+        }
+        if (patch.any { it == "GIT binary patch" }) return denied("для ревью двоичных файлов выберите CLI-ревьюера")
+        val diff = com.dpsmpx.dpai.orchestrator.git.TaskDiff(tree.branch, base, head, emptyList(), emptyList(), patch.joinToString("\n"), false)
+        val prompt = Review.prompt(role, expected.title, expected.objective, diff, jsonInText = true)
+        val mode = aiAdmission.snapshot()
+        val policy = mode.policy ?: return denied("общий режим ИИ не настроен")
+        val tokens = com.dpsmpx.dpai.contexts.TokenEstimate.of(prompt)
+        if (prompt.length > context.maxChars || tokens > context.maxTokens)
+            return denied("патч ревью превышает предел проектного контекста")
+        val estimate = expected.policy.routingAssessment()
+        val difficulty = maxOf(estimate.difficulty, identity.difficulty ?: estimate.difficulty)
+        val candidate = apiReviewSelection(profiles, policy, role, estimate.copy(difficulty = difficulty), previous, tokens)
+            .candidates.firstOrNull() ?: return denied("нет независимой модели для ${Review.label(role)}")
+        val session = ids.next(IdKinds.SESSION)
+        val preparation = when (val reserved = aiAdmission.prepareApi("review:" + session.value, candidate.ref, mode.revision)) {
+            is Outcome.Failure -> return reserved
+            is Outcome.Success -> reserved.value
+        }
+        try {
+            val created = when (val result = sessionsLogic.createApi(sessions, session, "review:${session.value}:$attempt", task,
+                work.target, candidate.ref, clock.now(), review = role.name)) {
+                is Outcome.Failure -> { preparation.close(); return result }
+                is Outcome.Success -> result.value.events
+            }
+            val now = clock.now()
+            val starting = sessionsLogic.transition(Sessions.applyAll(sessions, created), session, SessionState.STARTING, now)
+                .valueOrNull() ?: error("API-ревью не QUEUED")
+            val running = sessionsLogic.transition(Sessions.applyAll(sessions, created + starting), session, SessionState.RUNNING, now)
+                .valueOrNull() ?: error("API-ревью не STARTING")
+            commitSessions(created + starting + running)
+        } catch (e: RuntimeException) {
+            preparation.close()
+            throw e
+        }
+        return Outcome.success(PreparedApiReview(session, candidate.ref, preparation, prompt, context, head))
+    }
+
+    /** Неизвестный исход ревью после перезапуска можно закрыть явно с предложением повтора. */
+    fun finishApiReview(session: SessionId, reply: String?, prepared: PreparedApiReview? = null,
+        reason: String? = null): Outcome<TaskState> {
+        fun denied(message: String): Outcome<TaskState> = Outcome.failure(DiagCode.STATE_CONFLICT, message)
+        if (journal.isBroken || externalPause() || pending != null || aiAdmission.active() != 0)
+            return denied("контур или модель ещё заняты")
+        val record = sessions.sessions[session] ?: return denied("API-ревью отсутствует")
+        val role = ReviewRole.entries.firstOrNull { it.name == record.review } ?: return denied("сессия не является ревью")
+        val task = tasks.tasks[record.task] ?: return denied("задача отсутствует")
+        val attempt = record.key.substringAfterLast(':').toIntOrNull() ?: return denied("неизвестна попытка ревью")
+        if (record.apiModel == null || record.state !in setOf(SessionState.RUNNING, SessionState.RECOVERY_PENDING) ||
+            task.state != TaskState.VERIFIED || nextReview(task) != (role to attempt))
+            return denied("состояние ревью изменилось")
+        val tree = taskWorktree(task.id) ?: return denied("дерево задачи отсутствует")
+        val current = if (prepared != null && prepared.session == session && prepared.model == record.apiModel &&
+            config.contextProfile().valueOrNull() == prepared.context && !task.held && !task.archived) {
+            git?.apiFingerprint(tree.path, task.scope.orEmpty())?.valueOrNull()?.first?.let {
+                it.clean && it.branch == tree.branch && it.head == prepared.head && mergesState.commits[task.id]?.commit == prepared.head
+            } == true
+        } else false
+        val parsed = if (reply != null && current) Review.parse(role, attempt, session, Review.structuredFromText(reply)) else null
+        val result = if (parsed != null && !(parsed.verdict == ReviewVerdict.PASSED && parsed.reason != null)) parsed
+            else ReviewRecord(role, ReviewVerdict.FAILED, if (prepared == null) maxOf(attempt, Review.MAX_ATTEMPTS) else attempt, session,
+                reason = Redactor.STANDARD.redact(reason ?: "исход ревью, схема ответа или проверенный HEAD не подтверждены")
+                    .take(ReviewRecord.MAX_DETAIL))
+        val now = clock.now()
+        val next = if (result.verdict == ReviewVerdict.FAILED) SessionState.FAILED else SessionState.COMPLETED
+        val events = when (val transitioned = sessionsLogic.transition(sessions, session, next, now)) {
+            is Outcome.Failure -> return transitioned
+            is Outcome.Success -> transitioned.value
+        }
+        val review = when (val saved = tasksLogic.recordReview(tasks, task.id, result, now)) {
+            is Outcome.Failure -> return saved
+            is Outcome.Success -> saved.value
+        }
+        batch { commitSessions(events); commitTasks(review) }
+        settleReviews(task.id)
+        return Outcome.success(tasks.tasks.getValue(task.id).state)
+    }
+
+    private fun apiImplementers(task: TaskId): Set<AiModelRef> =
+        sessions.sessions.values.filter { it.task == task && it.review == null }.mapNotNull { it.apiModel }.toSet()
 
     /**
      * Итог ревью (D-73, п. 3): блокирующее — повтор с выжимкой; без итога и
@@ -2113,7 +2505,10 @@ class Orchestrator(
         if (modelAdmissionWaiting(task)) return
         val t = tasks.tasks.getValue(task)
         val work = lastWork(task) ?: return recordReviewFailure(task, role, attempt, null, "у задачи нет рабочей сессии — неизвестно, где её дерево")
-        val target = work.target
+        val target = if (work.apiModel != null && config.remote != null) {
+            targets.firstOrNull { it.id !in control.disabledTargets && activeOn(it.id) < it.maxSessions }?.id
+                ?: return waiting(task, "${Review.label(role)} ждёт настроенный CLI-target")
+        } else work.target
         if (target in control.disabledTargets) return waiting(task, "${Review.label(role)} ждёт: ${targetName(target)} не принимает новые задачи")
         if (activeOn(target) >= (targets.firstOrNull { it.id == target }?.maxSessions ?: 0)) return waiting(task, "${Review.label(role)} ждёт места на ${targetName(target)}")
         control.maxSessions?.let { max -> if (activeTotal() >= max) return waiting(task, "${Review.label(role)} ждёт: предел сессий контура $max") }
@@ -2124,7 +2519,7 @@ class Orchestrator(
         val lease = accountsLogic.lease(accounts, session, task, clock.now(), target, urgent = t.priority.ordinal <= Priority.HIGH.ordinal, executor = reviewer)
         if (lease is Outcome.Failure) return waiting(task, "${Review.label(role)} ждёт слот ${reviewer.title}: ${lease.errors.first().message}")
         val slot = lease.valueOrNull()!!.slot
-        val route = if (reviewer == Executor.CLAUDE) {
+        val proposed = if (reviewer == Executor.CLAUDE) {
             router.route(t, budgetMode(slot))
         } else {
             com.dpsmpx.dpai.orchestrator.efficiency.RouteDecision(
@@ -2132,6 +2527,16 @@ class Orchestrator(
             )
         }
         val gate = aiAdmission
+        val workModel = work.apiModel
+        val independent = if (workModel != null) {
+            val baseline = AiModelRef.native(reviewer, null).backend
+            val implementers = apiImplementers(task)
+            val allowed = gate.snapshot().policy?.allowed.orEmpty().firstOrNull {
+                it.backend == baseline && it.model != null && implementers.none { workRef -> it.model.equals(workRef.model, ignoreCase = true) }
+            } ?: return waiting(task, "${Review.label(role)} требует другую точную модель", DiagCode.OPERATION_NOT_ALLOWED)
+            proposed.copy(model = allowed.model)
+        } else proposed
+        val route = TaskLaunchAdmission.resolve(gate, reviewer, independent)
         when (val admitted = TaskLaunchAdmission.prepare(gate, session, target, reviewer, route)) {
             is Outcome.Failure -> return waiting(task, "${Review.label(role)} ждёт: ${admitted.errors.first().message}", DiagCode.OPERATION_NOT_ALLOWED)
             is Outcome.Success -> Unit
@@ -2228,13 +2633,15 @@ class Orchestrator(
     }
 
     private fun askReview(task: TaskId, roles: List<ReviewRole>) {
+        val policy = tasks.tasks[task]?.policy
+        val required = policy?.routeApi == true && ReviewRole.SECURITY in roles
         val why = roles.joinToString("; ") { r -> "${Review.label(r)}: ${tasks.tasks[task]?.reviews?.get(r)?.reason ?: "без итога"}" }
         ask(
             RequestPurpose.TASK_REVIEW, RequestKind.USER_RESOLUTION, "task:${task.value}:review",
-            "Ревью без итога: ${taskTitle(task)}", "Проверка прошла, а ревью не дало итога и после повтора ($why). Повторить или принять без ревью?",
-            listOf(
+            "Ревью без итога: ${taskTitle(task)}", "Проверка прошла, исход ревью не подтверждён ($why).",
+            listOfNotNull(
                 RequestOption(RETRY, "Повторить ревью", OptionRole.ACCEPT),
-                RequestOption(WAIVE, "Принять без ревью", OptionRole.DESTRUCTIVE),
+                RequestOption(WAIVE, "Принять без ревью", OptionRole.DESTRUCTIVE).takeUnless { required },
                 RequestOption(LATER, "Решу позже", OptionRole.NEUTRAL),
             ),
             task, null,
@@ -2256,6 +2663,8 @@ class Orchestrator(
                 Outcome.success("ревью будет повторено")
             }
             WAIVE -> {
+                if (t.policy.routeApi && ReviewRole.SECURITY in t.reviewsLeft())
+                    return Outcome.failure(DiagCode.REVIEW_REQUIRED, "обязательное независимое ревью безопасности ждёт результата")
                 for (r in failed) {
                     when (val w = tasksLogic.waiveReview(tasks, task, r, by, "принято без ревью ответом на запрос", clock.now())) {
                         is Outcome.Failure -> return w
@@ -2427,10 +2836,10 @@ class Orchestrator(
      * В предложении — ветка и коммит, прошедший проверку (аудит O-02): сливается он, а не то, что в ветке
      * к моменту ответа. Прежнее предложение задачи с другим коммитом (задача снова была в работе) снимается.
      */
-    private fun recordMergeRequest(task: TaskId, branch: String, path: String) {
+    private fun recordMergeRequest(task: TaskId, branch: String, path: String, verifiedHead: String? = null) {
         val repo = config.repository ?: return
         val target = config.integrationBranch ?: return
-        val head = git?.run(GitOp.HEAD, path)?.valueOrNull()?.stdout?.firstOrNull()?.trim()?.lowercase()
+        val head = verifiedHead ?: git?.run(GitOp.HEAD, path)?.valueOrNull()?.stdout?.firstOrNull()?.trim()?.lowercase()
         if (head == null || !TaskCommit.HASH.matches(head)) {
             problems += Diagnostic.warning(DiagCode.GIT_COMMAND_FAILED, "слияние не предложено: коммит проверенной работы не прочитан (${head ?: "git rev-parse не удался"})", "task $task")
             return
@@ -2984,6 +3393,9 @@ class Orchestrator(
             t.policy.copy(
                 taskClass = c.taskClass, model = c.model?.trim()?.ifEmpty { null }, effort = c.effort?.trim()?.ifEmpty { null },
                 maxBudgetUsdCents = c.maxBudgetUsdCents, reviews = c.reviews ?: t.policy.reviews,
+                minimumDifficulty = c.minimumDifficulty ?: t.policy.minimumDifficulty,
+                routingFacts = c.routingFacts ?: t.policy.routingFacts,
+                apiRole = c.apiRole ?: t.policy.apiRole,
             )
         } catch (e: IllegalArgumentException) {
             return Outcome.failure(DiagCode.VALUE_INVALID, e.message ?: "политика недопустима", "task ${c.task}")

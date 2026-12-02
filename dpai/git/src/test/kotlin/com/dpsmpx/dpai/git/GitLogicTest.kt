@@ -187,6 +187,7 @@ class GitLogicTest {
                 GitOp.API_TREE_DIFF -> listOf("a".repeat(40), "b".repeat(40))
                 GitOp.API_COMMIT_TREE -> listOf("a".repeat(40), "b".repeat(40), "message")
                 GitOp.API_COMMIT_SHAPE -> listOf("a".repeat(40))
+                GitOp.API_ADVANCE_BRANCH -> listOf("refs/heads/task", "b".repeat(40), "a".repeat(40))
                 else -> emptyList()
             }
             val argv = c.argv(op, "/w", args, clock.now()).valueOrNull() ?: error("$op")

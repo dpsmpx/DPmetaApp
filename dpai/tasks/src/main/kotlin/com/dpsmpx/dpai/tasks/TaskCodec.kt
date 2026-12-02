@@ -29,7 +29,8 @@ import kotlin.time.Duration.Companion.milliseconds
 object TaskCodec {
     const val STATE_FORMAT = "dpai.tasks-state"
     /**
-     * v10 — ручные оценки сложности (routingFacts); v9 — явный нижний предел сложности для маршрутизации (D-198);
+     * v11 — явный маршрут задачи через API; v10 — ручные оценки сложности (routingFacts);
+     * v9 — явный нижний предел сложности для маршрутизации (D-198);
      * v8 — исполнитель задачи и ревью в политике (`executor`,
      * `reviewExecutor`, D-100; пишутся, только если не Claude и если
      * заданы); v7 — слот, с которого задачу перенесли (`excludedSlot`, D-77; пишется,
@@ -41,7 +42,7 @@ object TaskCodec {
      * если заданы); v2 — заявленная область задачи (`scope`); v1 читается,
      * область неизвестна.
      */
-    const val STATE_VERSION = 10
+    const val STATE_VERSION = 11
 
     fun type(e: TaskEvent): EventType = when (e) {
         is TaskEvent.Created -> EventType.TASK_CREATED
@@ -183,7 +184,8 @@ object TaskCodec {
 
     fun encodeState(s: TasksState): JsonObject = JsonObject(
         linkedMapOf(*FormatHeader.write(STATE_FORMAT, when {
-            s.tasks.values.any { !it.policy.routingFacts.empty } -> STATE_VERSION
+            s.tasks.values.any { it.policy.routeApi } -> STATE_VERSION
+            s.tasks.values.any { !it.policy.routingFacts.empty } -> 10
             s.tasks.values.any { it.policy.minimumDifficulty != TaskDifficulty.TRIVIAL } -> 9
             else -> 8
         }), "tasks" to JsonArray(s.tasks.values.sortedBy { it.id.value }.map(::encodeRecord))),
@@ -262,6 +264,8 @@ object TaskCodec {
         "reviewExecutor" to (p.reviewExecutor?.let { JsonString(it.key) } ?: JsonNull),
         "minimumDifficulty" to (p.minimumDifficulty.takeIf { it != TaskDifficulty.TRIVIAL }?.let { JsonString(it.name) } ?: JsonNull),
         "routingFacts" to (p.routingFacts.takeUnless { it.empty }?.json() ?: JsonNull),
+        "routeApi" to (if (p.routeApi) com.dpsmpx.dpai.core.serialization.JsonBool(true) else JsonNull),
+        "apiRole" to (p.apiRole.takeUnless { it == com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER }?.let { JsonString(it.name) } ?: JsonNull),
     )
 
     private fun readPolicy(f: JsonFields): TaskPolicy? {
@@ -289,10 +293,14 @@ object TaskCodec {
             }
         } ?: TaskDifficulty.TRIVIAL
         val routingFacts = f.optObj("routingFacts")?.let(TaskFactsDraft::read) ?: TaskFactsDraft()
+        val routeApi = if (f.has("routeApi")) f.boolean("routeApi") ?: false else false
+        val apiRole = f.optString("apiRole")
         f.finish()
         if (maxRetries == null || backoff == null || maxCont == null || timeout == null) return null
         return runCatching {
-            TaskPolicy(maxRetries, backoff.milliseconds, maxCont, timeout.milliseconds, budget, taskClass, model, effort, reviews, executor, reviewExecutor, minimumDifficulty, routingFacts)
+            TaskPolicy(maxRetries, backoff.milliseconds, maxCont, timeout.milliseconds, budget, taskClass, model, effort, reviews, executor,
+                reviewExecutor, minimumDifficulty, routingFacts, routeApi,
+                apiRole?.let(com.dpsmpx.dpai.accounts.ModelRole::valueOf) ?: com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER)
         }.getOrNull()
             ?: null.also { f.diagnostics.error(DiagCode.VALUE_INVALID, "политика задачи недопустима", f.path) }
     }

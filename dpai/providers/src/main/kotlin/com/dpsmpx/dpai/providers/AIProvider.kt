@@ -67,6 +67,10 @@ interface PreparedToolChat {
         cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply>
 }
 
+interface PreparedChat {
+    fun chatPrepared(preparation: AiAdmission.ApiPreparation, request: ChatRequest, cancel: Cancel): Outcome<ChatReply>
+}
+
 /** Уровни effort Anthropic (`output_config.effort`): от быстрого к самому тщательному. */
 val EFFORT_LEVELS: List<String> = listOf("low", "medium", "high", "xhigh", "max")
 

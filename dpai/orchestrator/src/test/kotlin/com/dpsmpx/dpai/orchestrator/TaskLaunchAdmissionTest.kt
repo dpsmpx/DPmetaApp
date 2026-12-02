@@ -37,9 +37,16 @@ class TaskLaunchAdmissionTest {
         assertEquals(1, gate.active())
     }
 
-    @Test fun unverifiedNativeExecutorIsBlockedOnlyInConfiguredMode() {
-        assertIs<Outcome.Failure>(TaskLaunchAdmission.check(configured(Executor.CODEX), Executor.CODEX, route("opus")))
-        assertIs<Outcome.Success<*>>(TaskLaunchAdmission.check(AiAdmission(), Executor.CODEX, route(null)))
+    @Test fun exactConfiguredNativeExecutorAdmitsAndSuppliesTheUnpinnedModel() {
+        for (executor in Executor.entries) {
+            val gate = configured(executor)
+            val bound = TaskLaunchAdmission.resolve(gate, executor, route(null))
+            assertEquals("opus", bound.model)
+            assertIs<Outcome.Success<*>>(TaskLaunchAdmission.check(gate, executor, bound))
+            val explicit = TaskLaunchAdmission.resolve(gate, executor, route("other"))
+            assertEquals("other", explicit.model)
+            assertIs<Outcome.Failure>(TaskLaunchAdmission.check(gate, executor, explicit))
+        }
     }
 
     @Test fun invalidModelDoesNotThrow() {

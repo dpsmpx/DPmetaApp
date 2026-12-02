@@ -1,5 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="api_task_route">Подобрать API-исполнителя</string>
+    <string name="api_task_consent">Разрешить отправку цели и чтение по профилю контекста выбранной API-модели. Модель сможет менять только перечисленные файлы в дереве задачи.</string>
+    <string name="api_task_exact_model">Точная модель, если нужна</string>
+    <string name="api_task_effort">Усилие, если поддерживается моделью</string>
+    <string name="api_task_stop">Остановить API-ход</string>
+    <string name="api_task_verify">Проверить и принять результат</string>
+    <string name="api_task_reconcile">Завершить без принятия</string>
+    <string name="api_task_reconcile_note">Правки сохранятся в ветке задачи. Задача завершится без принятия результата и нового запроса модели.</string>
+    <string name="routing_cli_models">Модели CLI</string>
+    <string name="routing_cli_model_id">Точный идентификатор модели</string>
+    <string name="routing_cli_add">Добавить в разрешённые</string>
     <string name="ui_mode">Представление</string>
     <string name="ui_simple">Простое</string>
     <string name="ui_full">Полное</string>
@@ -360,4 +371,13 @@
     <string name="cli_queue_empty">Ожидающих сообщений нет</string>
     <string name="cli_queue_withdraw">Отменить отправку</string>
     <string name="cli_queue_close">Закрыть</string>
+    <string name="api_task_review_route">Независимая API-модель</string>
+    <string name="api_task_role">Роль исполнителя</string>
+    <string name="api_task_implementer">Разработчик</string>
+    <string name="api_task_architect">Архитектор</string>
+    <string name="api_task_researcher">Исследователь</string>
+    <string name="api_task_debugger">Отладчик</string>
+    <string name="api_task_coordinator">Координатор</string>
+    <string name="task_route_files">Ожидаемое число файлов</string>
+    <string name="task_route_modules">Ожидаемое число модулей</string>
 </resources>

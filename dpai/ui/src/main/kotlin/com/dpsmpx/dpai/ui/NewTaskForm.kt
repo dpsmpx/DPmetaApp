@@ -34,6 +34,8 @@ object NewTaskForm {
         reviewExecutor: com.dpsmpx.dpai.core.ids.Executor? = null,
         minimumDifficulty: com.dpsmpx.dpai.tasks.TaskDifficulty = com.dpsmpx.dpai.tasks.TaskDifficulty.TRIVIAL,
         routingFacts: com.dpsmpx.dpai.tasks.TaskFactsDraft = com.dpsmpx.dpai.tasks.TaskFactsDraft(),
+        routeApi: Boolean = false,
+        apiRole: com.dpsmpx.dpai.accounts.ModelRole = com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER,
     ): Outcome<Command.AddTask> {
         if (title.isBlank()) return Outcome.failure(DiagCode.VALUE_INVALID, "нужно название", "title")
         if (objective.isBlank()) return Outcome.failure(DiagCode.VALUE_INVALID, "нужно «Что сделать»", "objective")
@@ -41,7 +43,9 @@ object NewTaskForm {
             is Outcome.Failure -> return b
             is Outcome.Success -> b.value
         }
+        if (routeApi && cents != null) return Outcome.failure(DiagCode.VALUE_INVALID, "API-задача не поддерживает жёсткий денежный лимит", "budget")
         val paths = scopePaths(scope)
+        if (routeApi && paths.isEmpty()) return Outcome.failure(DiagCode.VALUE_INVALID, "для API-задачи перечислите файлы, которые можно изменить", "scope")
         // Область — тем же правилом, что у оркестратора: ошибку видно до «Поставить», с самим путём.
         paths.firstOrNull { !com.dpsmpx.dpai.tasks.Tasks.validScopePath(it) }?.let {
             return Outcome.failure(DiagCode.VALUE_INVALID, "путь области «$it»: относительный внутри репозитория, латиница, цифры и . _ @ + -", "scope")
@@ -49,7 +53,8 @@ object NewTaskForm {
         val policy = try {
             TaskPolicy(
                 taskClass = taskClass, model = model.trim().ifEmpty { null }, effort = effort.trim().ifEmpty { null }, maxBudgetUsdCents = cents, reviews = reviews,
-                executor = executor, reviewExecutor = reviewExecutor?.takeIf { it != executor }, minimumDifficulty = minimumDifficulty, routingFacts = routingFacts,
+                executor = executor, reviewExecutor = reviewExecutor?.takeIf { routeApi || it != executor }, minimumDifficulty = minimumDifficulty,
+                routingFacts = routingFacts, routeApi = routeApi, apiRole = apiRole,
             )
         } catch (e: IllegalArgumentException) {
             return Outcome.failure(DiagCode.VALUE_INVALID, e.message ?: "политика недопустима", "policy")

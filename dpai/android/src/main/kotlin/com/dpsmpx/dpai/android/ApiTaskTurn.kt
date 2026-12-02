@@ -4,7 +4,6 @@ import com.dpsmpx.dpai.accounts.AiAdmission
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.Redactor
 import com.dpsmpx.dpai.core.result.Outcome
-import com.dpsmpx.dpai.core.hashing.Hashing
 import com.dpsmpx.dpai.core.ids.SessionId
 import com.dpsmpx.dpai.orchestrator.ApiTaskRunIdentity
 import com.dpsmpx.dpai.orchestrator.ApiTaskRunStore
@@ -29,6 +28,8 @@ import com.dpsmpx.dpai.ui.ApiTaskFileRuntime
  */
 internal class ApiTaskTurns {
     private val active = mutableMapOf<SessionId, Cancel>()
+
+    fun isActive(session: SessionId): Boolean = synchronized(active) { session in active }
 
     fun <T> run(session: SessionId, parent: Cancel, action: (Cancel) -> Outcome<T>): Outcome<T> {
         val token = Cancel { parent.cancelled }
@@ -80,12 +81,13 @@ internal object ApiTaskTurn {
             binding.location != WorkspaceLocation.task(binding.project, plan.task.id, prepared.tree) ||
             binding.profile != plan.context || binding.scope != plan.task.scope ||
             prepared.preparation.model != plan.model || request.model != plan.model.model ||
-            request.effort != null) {
+            request.effort != plan.task.policy.effort) {
             prepared.close()
             return Outcome.failure(DiagCode.STATE_CONFLICT, "подготовленный API-ход не соответствует привязке рабочего дерева")
         }
         return run(binding, files, provider, prepared.preparation, request, cancel, prepared.journal,
-            checkRoute, beforeMutation, onText, baseHead = prepared.baseHead)
+            checkRoute, beforeMutation, onText, baseHead = prepared.baseHead,
+            difficulty = plan.assessment.difficulty)
     }
 
     fun run(
@@ -100,6 +102,7 @@ internal object ApiTaskTurn {
         beforeMutation: (ToolCall) -> Outcome<Unit>,
         onText: (String) -> Unit = {},
         baseHead: String? = null,
+        difficulty: com.dpsmpx.dpai.tasks.TaskDifficulty? = null,
     ): Outcome<ChatReply> = preparation.use {
         if (!files.matches(binding) || preparation.owner != "task:" + binding.session.value ||
             !preparation.model.api || preparation.model.model != request.model ||
@@ -125,8 +128,7 @@ internal object ApiTaskTurn {
         val task = binding.location.task ?: return@use Outcome.failure(DiagCode.STATE_CONFLICT, "нет задачи")
         val tree = binding.location.tree ?: return@use Outcome.failure(DiagCode.STATE_CONFLICT, "нет дерева задачи")
         val identity = ApiTaskRunIdentity(binding.project.project, task, binding.session, tree, binding.target.id, preparation.model,
-            Hashing.sha256(binding.location.contextRevision(binding.project, binding.target, binding.profile.revision) +
-                "\u0000" + binding.scope.sorted().joinToString("\u0000")).hex, baseHead)
+            binding.hash, baseHead, difficulty)
         // Намерение до любого обращения к провайдеру. Повтор той же сессии
         // после перезапуска не отправляет запрос автоматически.
         (journal.begin(identity) as? Outcome.Failure)?.let { return@use it }

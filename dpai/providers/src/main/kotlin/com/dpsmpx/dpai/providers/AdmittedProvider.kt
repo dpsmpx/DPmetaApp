@@ -12,12 +12,15 @@ internal class AdmittedProvider(
     private val profile: ApiProfile,
     private val delegate: AIProvider,
     private val admission: AiAdmission,
-) : AIProvider, ToolChat, PreparedToolChat {
+) : AIProvider, ToolChat, PreparedToolChat, PreparedChat {
     override fun models(cancel: Cancel): Outcome<List<ModelInfo>> = delegate.models(cancel)
 
     override fun chat(request: ChatRequest, cancel: Cancel, onText: (String) -> Unit): Outcome<ChatReply> = admitted(request) {
         delegate.chat(request, cancel, onText)
     }
+
+    override fun chatPrepared(preparation: AiAdmission.ApiPreparation, request: ChatRequest, cancel: Cancel): Outcome<ChatReply> =
+        admitted(request, preparation) { delegate.chat(request, cancel) {} }
 
     override fun chatWithTools(request: ChatRequest, tools: List<ToolSpec>, cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply> = admitted(request) {
         val toolChat = delegate as? ToolChat ?: return@admitted Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "провайдер не поддерживает инструменты")

@@ -13,8 +13,10 @@ data class TaskFactsDraft(
     val checksAvailable: Boolean? = null,
     val specificationComplete: Boolean? = null,
     val regressionRisk: Boolean? = null,
+    val files: Int? = null,
+    val modules: Int? = null,
 ) {
-    init { require(listOfNotNull(changedLines, dependencies).all { it >= 0 }) }
+    init { require(listOfNotNull(changedLines, dependencies, files, modules).all { it >= 0 }) }
 
     /** Только оценки автора. Не хранит снимок проекта, разрешение на запуск или подтверждение. */
     val empty: Boolean get() = this == TaskFactsDraft()
@@ -25,6 +27,8 @@ data class TaskFactsDraft(
         fun flag(key: String, value: Boolean?) { value?.let { fields[key] = com.dpsmpx.dpai.core.serialization.JsonBool(it) } }
         number("changedLines", changedLines)
         number("dependencies", dependencies)
+        number("files", files)
+        number("modules", modules)
         flag("architectural", architectural)
         flag("securitySensitive", securitySensitive)
         flag("irreversible", irreversible)
@@ -45,13 +49,16 @@ data class TaskFactsDraft(
             }
             val result = TaskFactsDraft(number("changedLines"), number("dependencies"),
                 f.optBoolean("architectural"), f.optBoolean("securitySensitive"), f.optBoolean("irreversible"),
-                f.optBoolean("novelSolution"), f.optBoolean("checksAvailable"), f.optBoolean("specificationComplete"), f.optBoolean("regressionRisk"))
+                f.optBoolean("novelSolution"), f.optBoolean("checksAvailable"), f.optBoolean("specificationComplete"), f.optBoolean("regressionRisk"),
+                files = number("files"), modules = number("modules"))
             f.finish()
             return result
         }
     }
 
     fun applyTo(base: TaskFacts): TaskFacts = base.copy(
+        files = count(base.files, files),
+        modules = count(base.modules, modules),
         changedLines = count(base.changedLines, changedLines),
         dependencies = count(base.dependencies, dependencies),
         architectural = risk(base.architectural, architectural),

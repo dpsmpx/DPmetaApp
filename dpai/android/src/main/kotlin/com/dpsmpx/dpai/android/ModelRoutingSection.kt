@@ -9,6 +9,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,11 +29,12 @@ import com.dpsmpx.dpai.accounts.AiModelRef
 import com.dpsmpx.dpai.accounts.AiReservation
 import com.dpsmpx.dpai.accounts.ApiProfile
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.ids.Executor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Первый путь настройки: разрешённые API-профили; ограничение применяется ко всей студии. */
+/** Точные API и CLI-модели, допускаемые к вызову в общем режиме. */
 @Composable
 internal fun ModelRoutingSection(profiles: List<ApiProfile>, model: DemoModel) {
     val gate = AiAdmission.global
@@ -44,9 +46,22 @@ internal fun ModelRoutingSection(profiles: List<ApiProfile>, model: DemoModel) {
     var busy by remember { mutableStateOf(false) }
     var mode by remember(saved.policy) { mutableStateOf(saved.policy?.mode ?: AiMode.SINGLE) }
     var selected by remember(saved.policy) { mutableStateOf(saved.policy?.allowed.orEmpty().toSet()) }
+    var nativeExecutor by remember { mutableStateOf(Executor.CLAUDE) }
+    var nativeModel by remember { mutableStateOf("") }
     var confirming by remember { mutableStateOf<AiReservation?>(null) }
     Poll(periodMs = 2_000) { saved = gate.snapshot(); active = gate.active() }
     val candidates = profiles.filter { it.model.isNotBlank() }.map { it to AiModelRef.api(it) }
+    val nativeRef = nativeModel.trim().takeIf { it.matches(Regex("[A-Za-z0-9._/-]{1,100}")) &&
+        !it.equals("auto", ignoreCase = true) && !it.equals("default", ignoreCase = true) }
+        ?.let { AiModelRef.native(nativeExecutor, it) }
+    fun select(ref: AiModelRef) {
+        selected = when {
+            mode == AiMode.SINGLE -> setOf(ref)
+            ref in selected -> selected - ref
+            selected.size < 64 -> selected + ref
+            else -> selected
+        }
+    }
     fun configure(policy: AiModePolicy?) {
         val revision = saved.revision
         busy = true
@@ -70,13 +85,27 @@ internal fun ModelRoutingSection(profiles: List<ApiProfile>, model: DemoModel) {
                 }
                 Text(stringResource(R.string.routing_api_profiles), style = MaterialTheme.typography.titleSmall)
                 for ((p, ref) in candidates) FilterChip(selected = ref in selected, enabled = !busy,
-                    onClick = { selected = if (mode == AiMode.SINGLE) setOf(ref) else if (ref in selected) selected - ref else selected + ref },
+                    onClick = { select(ref) },
                     label = { Text("${p.name} · ${p.model}") })
                 if (candidates.isEmpty()) Text(stringResource(R.string.routing_no_profiles))
-                if (selected.any { ref -> candidates.none { it.second == ref } }) Text(stringResource(R.string.routing_stale), color = MaterialTheme.colorScheme.error)
+                Text(stringResource(R.string.routing_cli_models), style = MaterialTheme.typography.titleSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (executor in Executor.entries) FilterChip(selected = executor == nativeExecutor, enabled = !busy,
+                        onClick = { nativeExecutor = executor; nativeModel = "" }, label = { Text(executor.title) })
+                }
+                OutlinedTextField(nativeModel, { nativeModel = it }, enabled = !busy, singleLine = true,
+                    label = { Text(stringResource(R.string.routing_cli_model_id)) }, modifier = Modifier.fillMaxWidth())
+                TextButton(enabled = !busy && nativeRef != null, onClick = {
+                    nativeRef?.let(::select)
+                    nativeModel = ""
+                }) { Text(stringResource(R.string.routing_cli_add)) }
+                for (ref in selected.filter { it.native }) FilterChip(selected = true, enabled = !busy,
+                    onClick = { selected = selected - ref }, label = { Text("${ref.backend.name} · ${ref.model}") })
+                if (selected.any { ref -> ref.api && candidates.none { it.second == ref } })
+                    Text(stringResource(R.string.routing_stale), color = MaterialTheme.colorScheme.error)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(enabled = !busy, onClick = { selected = emptySet() }) { Text(stringResource(R.string.routing_clear_selection)) }
-                    TextButton(enabled = !busy && active == 0 && selected.isNotEmpty() && selected.all { ref -> candidates.any { it.second == ref } },
+                    TextButton(enabled = !busy && active == 0 && selected.isNotEmpty() && selected.all { ref -> ref.native || candidates.any { it.second == ref } },
                         onClick = { configure(AiModePolicy(mode, selected.toList())) }) { Text(stringResource(R.string.routing_apply)) }
                     TextButton(enabled = !busy && active == 0 && saved.policy != null, onClick = { configure(null) }) { Text(stringResource(R.string.routing_disable)) }
                 }

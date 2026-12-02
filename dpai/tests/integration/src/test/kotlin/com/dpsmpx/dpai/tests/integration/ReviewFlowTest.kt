@@ -60,6 +60,7 @@ import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import org.junit.jupiter.api.io.TempDir
@@ -94,7 +95,8 @@ class ReviewFlowTest {
     }
 
     /** [codex] — ещё слот Codex с входом аккаунтом (D-100); переход разрешён, как у подписок приложения (D-56). */
-    private fun setUp(codex: Boolean = false, admission: AiAdmission = AiAdmission(), apiProject: Boolean = false) {
+    private fun setUp(codex: Boolean = false, admission: AiAdmission = AiAdmission(), apiProject: Boolean = false,
+        recordPreparation: Boolean = false) {
         val root = dir.resolve("repo").toFile().apply { mkdirs() }.path
         sh("init", "-q", "-b", "main", root)
         sh("-C", root, "config", "user.email", "dpai-test@example.org")
@@ -130,7 +132,8 @@ class ReviewFlowTest {
             val journal = (EventJournal.open(NioVfs(dir), "data/journal.log") as Outcome.Success).value
             orchestrator = Orchestrator(
                 clock, ids, RandomSource.seeded(161), journal, ReviewRecording(runner, started) { session, request -> beforeStart(session, request) },
-                ProjectConfig(profile.project, repo, dir.resolve("trees").toString(), profile),
+                ProjectConfig(profile.project, repo, dir.resolve("trees").toString(), profile,
+                    chatArtifactRevision = if (recordPreparation) { _, _, _ -> "revision" } else null),
                 listOf(TargetSlot(target, emptySet(), 2)), GitService(host, GitCommands(ApprovalLedger()), clock), Verifier(ProcessStepRunner(host), clock), accountsAtStart,
                 aiAdmission = admission,
                 documents = if (apiProject) com.dpsmpx.dpai.storage.document.DocumentStore(NioVfs(dir), "documents") else null,
@@ -302,6 +305,92 @@ class ReviewFlowTest {
         assertEquals(listOf("README.md"), orchestrator.inspectReportedApiTask(prepared.session, bindingHash).valueOrNull()!!.observedPaths)
         assertEquals(TaskState.RUNNING, task(task).state)
         assertEquals(com.dpsmpx.dpai.core.state.SessionState.RECOVERY_PENDING, orchestrator.sessions.sessions.values.single().state)
+        assertEquals(emptyList(), orchestrator.invariants())
+        assertTrue(orchestrator.acceptReportedApiTask(prepared.session, "b".repeat(64)) is Outcome.Failure)
+        readme.writeText(original + "\nВнешнее изменение\n")
+        assertTrue(orchestrator.acceptReportedApiTask(prepared.session, bindingHash) is Outcome.Failure)
+        assertEquals(TaskState.RUNNING, task(task).state)
+        readme.writeText(original)
+        assertEquals(TaskState.DONE, orchestrator.acceptReportedApiTask(prepared.session, bindingHash).valueOrNull())
+        assertEquals(com.dpsmpx.dpai.core.state.SessionState.COMPLETED, orchestrator.sessions.sessions.values.single().state)
+        assertNull(orchestrator.taskWorktree(task)!!.owner)
+        assertNull(prepared.journal.readTask(task).valueOrNull())
+        assertEquals(commitObject, orchestrator.mergesState.commits[task]?.commit)
+        val integrationHead = host.run(ProcessSpec(listOf("git", "-C", repo.root, "rev-parse", "HEAD")), 1.minutes)
+        assertEquals(prepared.baseHead, integrationHead.valueOrNull()?.stdout?.singleOrNull())
+        assertEquals(emptyList(), orchestrator.invariants())
+        boot()
+        assertEquals(TaskState.DONE, orchestrator.acceptReportedApiTask(prepared.session, bindingHash).valueOrNull())
+    }
+
+    @Test
+    fun queueRoutesCriticalApiWorkAndAuditsTheAcceptedCommitAfterRestart() {
+        fun profile(name: String, role: com.dpsmpx.dpai.accounts.ModelRole): com.dpsmpx.dpai.accounts.ApiProfile {
+            val base = com.dpsmpx.dpai.accounts.ApiProfiles.form(ids.next(IdKinds.ACCOUNT), name,
+                com.dpsmpx.dpai.accounts.ProviderKind.ANTHROPIC, "", name, null, false).valueOrNull()!!
+            return base.copy(capabilities = com.dpsmpx.dpai.accounts.ModelCapabilities(
+                com.dpsmpx.dpai.accounts.ModelCapabilities.binding(base), roles = setOf(role),
+                tools = com.dpsmpx.dpai.core.measure.Measure.observed(setOf("list_files", "read_file", "write_file", "replace_text", "delete_file")),
+                contextTokens = com.dpsmpx.dpai.core.measure.Measure.observed(32_000L),
+                code = com.dpsmpx.dpai.core.measure.Measure.observed(true), reasoning = com.dpsmpx.dpai.core.measure.Measure.observed(true),
+                maximumComplexity = com.dpsmpx.dpai.core.measure.Measure.observed(5L),
+                availability = com.dpsmpx.dpai.core.measure.Measure.observed(com.dpsmpx.dpai.accounts.ModelAvailability.AVAILABLE),
+            ))
+        }
+        val architect = profile("model-a", com.dpsmpx.dpai.accounts.ModelRole.ARCHITECT)
+        val auditor = profile("model-b", com.dpsmpx.dpai.accounts.ModelRole.AUDITOR)
+        val profiles = listOf(architect, auditor)
+        val architectRef = AiModelRef.api(architect)
+        val auditorRef = AiModelRef.api(auditor)
+        val gate = AiAdmission()
+        assertTrue(gate.configure("unconfigured", AiModePolicy(AiMode.MULTI_SEQUENTIAL, listOf(architectRef, auditorRef)), true).isSuccess)
+        setUp(admission = gate, apiProject = true, recordPreparation = true)
+        val task = orchestrator.addTask("Architecture", "Change README", scope = setOf("README.md"), policy = TaskPolicy(
+            routeApi = true, apiRole = com.dpsmpx.dpai.accounts.ModelRole.ARCHITECT,
+            taskClass = com.dpsmpx.dpai.tasks.TaskClass.CRITICAL_REVIEW, reviews = setOf(ReviewRole.SECURITY),
+        )).valueOrNull()!!
+        val ready = mutableListOf<TaskId>()
+        orchestrator.tick(apiReady = { ready += it.id })
+        assertEquals(listOf(task), ready)
+        assertTrue(started.isEmpty())
+        val facts = com.dpsmpx.dpai.tasks.TaskFacts(
+            files = com.dpsmpx.dpai.core.measure.Measure.observed(1), modules = com.dpsmpx.dpai.core.measure.Measure.observed(1),
+            changedLines = com.dpsmpx.dpai.core.measure.Measure.observed(10), dependencies = com.dpsmpx.dpai.core.measure.Measure.observed(0),
+            architectural = com.dpsmpx.dpai.core.measure.Measure.observed(true), securitySensitive = com.dpsmpx.dpai.core.measure.Measure.observed(true),
+            irreversible = com.dpsmpx.dpai.core.measure.Measure.observed(false), novelSolution = com.dpsmpx.dpai.core.measure.Measure.observed(false),
+            checksAvailable = com.dpsmpx.dpai.core.measure.Measure.observed(true), specificationComplete = com.dpsmpx.dpai.core.measure.Measure.observed(true),
+            regressionRisk = com.dpsmpx.dpai.core.measure.Measure.observed(false),
+        )
+        assertTrue(orchestrator.previewApiLaunch(task, architectRef, listOf(architect), facts) is Outcome.Failure)
+        val plan = orchestrator.previewApiLaunch(task, architectRef, profiles, facts).valueOrNull()!!
+        val prepared = orchestrator.prepareApiLaunch(plan, profiles, facts).valueOrNull()!!
+        val identity = prepared.journal.readTask(task).valueOrNull()!!.identity
+        prepared.use {
+            assertEquals(com.dpsmpx.dpai.orchestrator.ApiTaskRunPhase.PREPARED, prepared.journal.readTask(task).valueOrNull()!!.phase)
+            assertTrue(prepared.journal.begin(identity.copy(bindingHash = "a".repeat(64))) is Outcome.Failure)
+            assertTrue(prepared.journal.begin(identity).isSuccess)
+            assertTrue(prepared.journal.begin(identity) is Outcome.Failure)
+            File(prepared.tree.path, "README.md").appendText("API architecture\n")
+            assertTrue(prepared.journal.settle(identity, null).isSuccess)
+        }
+        assertEquals(TaskState.VERIFIED, orchestrator.acceptReportedApiTask(prepared.session, identity.bindingHash).valueOrNull())
+        assertTrue(orchestrator.mergesState.pending.isEmpty())
+        boot()
+        orchestrator.recover { null }
+        var review: com.dpsmpx.dpai.orchestrator.PreparedApiReview? = null
+        orchestrator.tick(apiReviewReady = { t, role, count ->
+            review = orchestrator.prepareApiReview(t, role, count, profiles).valueOrNull()
+        })
+        val next = requireNotNull(review)
+        next.use {
+            assertEquals(auditorRef, it.model)
+            assertTrue(it.prompt.contains("+API architecture"))
+            assertTrue(gate.acquire("other", architectRef) is Outcome.Failure)
+        }
+        assertEquals(TaskState.DONE, orchestrator.finishApiReview(next.session, """{"findings":[]}""", next).valueOrNull())
+        assertEquals(com.dpsmpx.dpai.tasks.ReviewVerdict.PASSED, task(task).reviews[ReviewRole.SECURITY]?.verdict)
+        assertEquals(1, orchestrator.mergesState.pending.size)
+        assertTrue(started.isEmpty())
         assertEquals(emptyList(), orchestrator.invariants())
     }
 

@@ -273,6 +273,15 @@ object ModelsStore {
         return saveProfile(current.copy(capabilities = next), null)
     }
 
+    @Synchronized
+    internal fun recordVerifiedTask(model: AiModelRef, evidence: com.dpsmpx.dpai.accounts.ModelVerification): String? {
+        val profile = profileFlow.value.firstOrNull { it.id == model.profile && it.model.isNotBlank() && AiModelRef.api(it) == model }
+            ?: return null
+        val caps = profile.capabilities ?: return null
+        if (evidence in caps.verified) return null
+        return saveProfile(profile.copy(capabilities = caps.record(evidence)), null)
+    }
+
     /** Профиль, его ключ и его чаты. */
     @Synchronized
     fun deleteProfile(id: AccountId) {

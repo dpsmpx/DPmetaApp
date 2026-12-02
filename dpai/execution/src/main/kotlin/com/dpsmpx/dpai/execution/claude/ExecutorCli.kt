@@ -46,6 +46,14 @@ object CodexCli {
         add("--skip-git-repo-check")
         add("-c")
         add("sandbox_mode=\"${if (request.readOnly) "read-only" else "workspace-write"}\"")
+        if (request.singleModel) {
+            add("-c")
+            add("features.multi_agent=false")
+            add("-c")
+            add("features.multi_agent_v2=false")
+            add("-c")
+            add("features.multi_agent_v2_dynamic_tools=false")
+        }
         if (request.readOnly) add("--ephemeral")
         request.model?.let { add("-m"); add(it) }
         request.effort?.let(EFFORT::get)?.let { add("-c"); add("model_reasoning_effort=\"$it\"") }
@@ -61,12 +69,13 @@ object CodexCli {
  * (правки без вопроса, команды оболочки — нет), у ревью — `plan`.
  */
 object GeminiCli {
-    val DOCUMENTED_FLAGS: Set<String> = setOf("-p", "--output-format", "--session-id", "--resume", "--skip-trust", "--approval-mode", "-m")
+    val DOCUMENTED_FLAGS: Set<String> = setOf("-p", "--output-format", "--session-id", "--resume", "--skip-trust", "--approval-mode", "--extensions", "-m")
 
     /** Значение `-p`: задание — stdin, к нему Gemini добавляет `-p` через пустую строку. */
     const val PROMPT_TAIL = " "
 
     fun argv(gemini: List<String>, request: ClaudeRequest, session: ProviderSessionId, resume: Boolean): List<String> = buildList {
+        if (request.singleModel) addAll(listOf("node", "-e", SINGLE_MODEL_LAUNCHER, "--"))
         addAll(gemini)
         add("-p")
         add(PROMPT_TAIL)
@@ -77,6 +86,62 @@ object GeminiCli {
         add("--skip-trust")
         add("--approval-mode")
         add(if (request.readOnly) "plan" else "auto_edit")
+        if (request.singleModel) addAll(listOf("--extensions", "none"))
         request.model?.let { add("-m"); add(it) }
     }
+
+    /**
+     * Gemini CLI всегда использует Node. System settings имеют приоритет над
+     * проектом и профилем. На Windows npm запускаем через JS entrypoint без cmd.
+     * Ввод и вывод остаются у исходной сессии агента вместе с её процессами.
+     */
+    private val SINGLE_MODEL_LAUNCHER = """
+        const fs = require('node:fs');
+        const os = require('node:os');
+        const path = require('node:path');
+        const {spawnSync} = require('node:child_process');
+        const [program, ...args] = process.argv.slice(1);
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dpai-gemini-'));
+        try {
+            const settings = path.join(dir, 'settings.json');
+            const original = process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH ?? ({
+                darwin: '/Library/Application Support/GeminiCli/settings.json',
+                win32: 'C:\\ProgramData\\gemini-cli\\settings.json'
+            })[process.platform] ?? '/etc/gemini-cli/settings.json';
+            let current = {};
+            try {
+                current = JSON.parse(fs.readFileSync(original, 'utf8').replace(/^\uFEFF/, ''));
+                if (!current || typeof current !== 'object' || Array.isArray(current)) throw new Error('Invalid Gemini system settings');
+            } catch (error) {
+                if (error.code !== 'ENOENT') throw error;
+            }
+            current.experimental = {...current.experimental, enableAgents: false, worktrees: false};
+            fs.writeFileSync(settings, JSON.stringify(current), {mode: 0o600, flag: 'wx'});
+            const env = {...process.env, GEMINI_CLI_SYSTEM_SETTINGS_PATH: settings,
+                GEMINI_CLI_SYSTEM_DEFAULTS_PATH: process.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH ??
+                    path.join(path.dirname(original), 'system-defaults.json')};
+            let cmd = program;
+            let argv = args;
+            if (process.platform === 'win32' && program === 'gemini') {
+                for (const root of (env.Path || env.PATH || '').split(path.delimiter).filter(Boolean)) {
+                    const base = path.join(root, 'node_modules', '@google', 'gemini-cli');
+                    const manifest = path.join(base, 'package.json');
+                    if (!fs.existsSync(manifest)) continue;
+                    const entry = JSON.parse(fs.readFileSync(manifest, 'utf8')).bin;
+                    const target = typeof entry === 'string' ? entry : entry?.gemini;
+                    if (!target) continue;
+                    const file = path.resolve(base, target);
+                    if (!file.startsWith(base + path.sep)) continue;
+                    cmd = process.execPath;
+                    argv = [file, ...args];
+                    break;
+                }
+            }
+            const child = spawnSync(cmd, argv, {stdio: 'inherit', env, shell: false});
+            if (child.error) throw child.error;
+            process.exitCode = child.status ?? 1;
+        } finally {
+            fs.rmSync(dir, {recursive: true, force: true});
+        }
+    """.trimIndent()
 }

@@ -36,7 +36,7 @@ import kotlinx.coroutines.withContext
 /** Предварительные кандидаты API; подтверждение здесь не является разрешением на запуск. */
 @Composable
 internal fun TaskRoutePreview(estimate: ProjectTaskEstimate, minimum: TaskDifficulty, taskClass: TaskClass, enabled: Boolean,
-    savedFacts: TaskFactsDraft, onSaveFacts: (TaskFactsDraft) -> Unit) {
+    savedFacts: TaskFactsDraft, onSaveFacts: (TaskFactsDraft) -> Unit, role: ModelRole = ModelRole.IMPLEMENTER) {
     var expanded by remember(estimate) { mutableStateOf(false) }
     TextButton(onClick = { expanded = !expanded }, enabled = enabled) { Text(stringResource(R.string.task_route_title)) }
     if (!expanded) return
@@ -51,15 +51,25 @@ internal fun TaskRoutePreview(estimate: ProjectTaskEstimate, minimum: TaskDiffic
     var draft by remember(estimate, savedFacts) { mutableStateOf(savedFacts) }
     var lines by remember(estimate, savedFacts) { mutableStateOf(savedFacts.changedLines?.toString().orEmpty()) }
     var dependencies by remember(estimate, savedFacts) { mutableStateOf(savedFacts.dependencies?.toString().orEmpty()) }
+    var files by remember(estimate, savedFacts) { mutableStateOf(savedFacts.files?.toString().orEmpty()) }
+    var modules by remember(estimate, savedFacts) { mutableStateOf(savedFacts.modules?.toString().orEmpty()) }
     fun count(text: String): Int? = text.trim().toIntOrNull()?.takeIf { it >= 0 }
     val linesValid = lines.isBlank() || count(lines) != null
     val depsValid = dependencies.isBlank() || count(dependencies) != null
+    val filesValid = files.isBlank() || count(files) != null
+    val modulesValid = modules.isBlank() || count(modules) != null
     Text(stringResource(R.string.task_route_intro), style = MaterialTheme.typography.bodySmall)
     OutlinedTextField(lines, { lines = it }, enabled = enabled, isError = !linesValid, singleLine = true,
         label = { Text(stringResource(R.string.task_route_lines)) }, modifier = Modifier.fillMaxWidth(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
     OutlinedTextField(dependencies, { dependencies = it }, enabled = enabled, isError = !depsValid, singleLine = true,
         label = { Text(stringResource(R.string.task_route_dependencies)) }, modifier = Modifier.fillMaxWidth(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+    OutlinedTextField(files, { files = it }, enabled = enabled, isError = !filesValid, singleLine = true,
+        label = { Text(stringResource(R.string.task_route_files)) }, modifier = Modifier.fillMaxWidth(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+    OutlinedTextField(modules, { modules = it }, enabled = enabled, isError = !modulesValid, singleLine = true,
+        label = { Text(stringResource(R.string.task_route_modules)) }, modifier = Modifier.fillMaxWidth(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
     FactChoice(stringResource(R.string.task_route_architecture), draft.architectural, enabled) { draft = draft.copy(architectural = it) }
     FactChoice(stringResource(R.string.task_route_security), draft.securitySensitive, enabled) { draft = draft.copy(securitySensitive = it) }
@@ -68,11 +78,11 @@ internal fun TaskRoutePreview(estimate: ProjectTaskEstimate, minimum: TaskDiffic
     FactChoice(stringResource(R.string.task_route_checks), draft.checksAvailable, enabled) { draft = draft.copy(checksAvailable = it) }
     FactChoice(stringResource(R.string.task_route_spec), draft.specificationComplete, enabled) { draft = draft.copy(specificationComplete = it) }
     FactChoice(stringResource(R.string.task_route_regression), draft.regressionRisk, enabled) { draft = draft.copy(regressionRisk = it) }
-    if (!linesValid || !depsValid) {
+    if (!linesValid || !depsValid || !filesValid || !modulesValid) {
         Text(stringResource(R.string.task_route_invalid), color = MaterialTheme.colorScheme.error)
         return
     }
-    val proposed = draft.copy(changedLines = count(lines), dependencies = count(dependencies))
+    val proposed = draft.copy(changedLines = count(lines), dependencies = count(dependencies), files = count(files), modules = count(modules))
     TextButton(enabled = enabled && proposed != savedFacts, onClick = { onSaveFacts(proposed) }) {
         Text(stringResource(R.string.task_route_save_facts))
     }
@@ -95,7 +105,7 @@ internal fun TaskRoutePreview(estimate: ProjectTaskEstimate, minimum: TaskDiffic
         return
     }
     val selection = ModelTaskRouter.select(profiles, policy, ModelRouteRequest(
-        ModelRole.IMPLEMENTER, assessment, requiresCode = true, confirmedAssessment = confirmed))
+        role, assessment, requiresCode = true, confirmedAssessment = confirmed))
     if (selection.blocked != null) return
     Text(stringResource(R.string.task_route_candidates, selection.candidates.size), style = MaterialTheme.typography.titleSmall)
     val names = profiles.associateBy { it.id }

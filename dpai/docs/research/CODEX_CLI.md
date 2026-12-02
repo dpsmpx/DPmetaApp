@@ -28,6 +28,7 @@ Alpine. Сборку под arm64 в Alpine приложения не прове
 | `-m`, `--model` | модель | у `exec` и `resume` |
 | `-c key=value` | настройка из `config.toml`; значение — TOML | у `exec` и `resume` |
 | `-c sandbox_mode="…"` | песочница команд: `read-only`, `workspace-write`, `danger-full-access` | у `exec` есть и `-s`, у `resume` — только через `-c` |
+| `-c features.multi_agent=false`, `-c features.multi_agent_v2=false`, `-c features.multi_agent_v2_dynamic_tools=false` | отключить делегирование в управляемых запусках | [Параметры Codex](https://developers.openai.com/codex/config-reference) |
 | `--skip-git-repo-check` | ход вне репозитория Git | «Allow running Codex outside a Git repository» |
 | `--output-schema <FILE>` | схема итогового ответа — файлом | не используется: файл пришлось бы класть на target |
 | `codex login --device-auth` | вход ChatGPT кодом устройства: без браузера на этом же устройстве | вариант `codex login` |

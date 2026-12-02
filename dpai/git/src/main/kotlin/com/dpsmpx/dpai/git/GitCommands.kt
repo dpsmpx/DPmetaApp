@@ -58,6 +58,8 @@ enum class GitOp(val level: ActionLevel) {
     API_WRITE_TREE(ActionLevel.REVERSIBLE), API_TREE_DIFF(ActionLevel.READ),
     /** Объект коммита с точным родителем; не обновляет ссылок. */
     API_COMMIT_TREE(ActionLevel.REVERSIBLE), API_COMMIT_SHAPE(ActionLevel.READ),
+    /** Продвигает только именованную ветку с ожидаемого исходного коммита. */
+    API_ADVANCE_BRANCH(ActionLevel.REVERSIBLE),
     ;
 
     /** Прежние признаки для вызывающего кода, вычисляются из единого уровня. */
@@ -97,6 +99,10 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
         if (op in setOf(GitOp.API_COMMIT_TREE, GitOp.API_COMMIT_SHAPE) &&
             (if (op == GitOp.API_COMMIT_TREE) args.take(2) else args).any { !it.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}")) })
             return Outcome.failure(DiagCode.VALUE_INVALID, "API commit требует точные хеши объектов")
+        if (op == GitOp.API_ADVANCE_BRANCH && (!args.first().startsWith("refs/heads/") ||
+                args.drop(1).any { !it.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}")) } ||
+                args[1].length != args[2].length || args[1] == args[2]))
+            return Outcome.failure(DiagCode.VALUE_INVALID, "для продвижения нужны ветка и два разных точных хеша")
         if (op == GitOp.API_ADD && args.any { p ->
             p.any { it == '\\' || it == '"' } || p.split('/').any { it.isEmpty() || it == "." || it == ".." }
         }) return Outcome.failure(DiagCode.VALUE_INVALID, "API add требует однозначные относительные пути")
@@ -122,6 +128,7 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
             GitOp.API_WRITE_TREE -> listOf("write-tree")
             GitOp.API_COMMIT_TREE -> listOf("commit-tree", args[0], "-p", args[1], "--no-gpg-sign", "-F", "-")
             GitOp.API_COMMIT_SHAPE -> listOf("show", "-s", "--format=%T%n%P", "--no-notes", "--no-show-signature", args.single(), "--")
+            GitOp.API_ADVANCE_BRANCH -> listOf("update-ref", "--no-deref") + args
             GitOp.API_TREE_DIFF -> listOf("diff", "--binary", "--full-index", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none") + args + "--"
             GitOp.ADD, GitOp.API_ADD -> listOf("add", "--") + args
             // Сообщение передаёт GitService через stdin: Windows shell не раскрывает текст задачи (O-06).
@@ -141,7 +148,7 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
         val read = (if (op in READ_ONLY) READ_OPTIONS else emptyList()) + if (op in setOf(GitOp.DIFF_FILES, GitOp.API_ADD)) listOf("--literal-pathspecs") else emptyList()
         val paths = if (op in PATH_OUTPUT) UNQUOTED_PATHS else emptyList()
         val objects = if (op in setOf(GitOp.API_STATUS, GitOp.API_DIFF, GitOp.API_INDEX_DIFF, GitOp.API_UNTRACKED_DIFF,
-            GitOp.API_ADD, GitOp.API_WRITE_TREE, GitOp.API_TREE_DIFF, GitOp.API_COMMIT_TREE, GitOp.API_COMMIT_SHAPE))
+            GitOp.API_ADD, GitOp.API_WRITE_TREE, GitOp.API_TREE_DIFF, GitOp.API_COMMIT_TREE, GitOp.API_COMMIT_SHAPE, GitOp.API_ADVANCE_BRANCH))
             listOf("--no-replace-objects") else emptyList()
         return Outcome.success(listOf(git) + read + objects + HARDENING + paths + listOf("-C", worktree) + tail)
     }
@@ -178,6 +185,7 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
          * проверка проекта — отдельный шаг профиля (этап 10), а не побочный эффект коммита.
          */
         private val ARITY: Map<GitOp, IntRange> = mapOf(
+            GitOp.API_ADVANCE_BRANCH to 3..3,
             GitOp.DIFF_FILES to 2..51,
             GitOp.API_STATUS to 0..0, GitOp.API_DIFF to 0..0, GitOp.API_INDEX_DIFF to 0..0, GitOp.API_UNTRACKED_DIFF to 1..1, GitOp.API_ADD to 1..500, GitOp.API_WRITE_TREE to 0..0, GitOp.API_TREE_DIFF to 2..2, GitOp.API_COMMIT_TREE to 3..3, GitOp.API_COMMIT_SHAPE to 1..1,
             GitOp.STATUS to 0..0, GitOp.DIFF to 0..50, GitOp.LOG to 0..0, GitOp.HEAD to 0..0, GitOp.MERGE_BASE to 2..2, GitOp.DIFF_FROM to 1..2, GitOp.DIFF_STAT_FROM to 1..2, GitOp.MERGES_BETWEEN to 2..2, GitOp.WORKTREE_LIST to 0..0, GitOp.REV_PARSE to 1..1, GitOp.GREP to 1..51, GitOp.FETCH to 0..2,

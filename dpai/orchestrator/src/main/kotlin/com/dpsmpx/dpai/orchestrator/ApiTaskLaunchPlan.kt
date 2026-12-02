@@ -39,3 +39,15 @@ data class PreparedApiTask(
     init { require(ApiTaskRunIdentity.validHead(baseHead)) }
     override fun close() { preparation.close() }
 }
+
+/** Удерживает одноразовый резерв чтения на время независимого ревью. */
+data class PreparedApiReview(
+    val session: SessionId,
+    val model: AiModelRef,
+    val preparation: AiAdmission.ApiPreparation,
+    val prompt: String,
+    val context: ContextProfile,
+    val head: String,
+) : AutoCloseable {
+    override fun close() { preparation.close() }
+}

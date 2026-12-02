@@ -19,6 +19,9 @@ data class ApiTaskBinding(
     val profile: ContextProfile,
     val scope: Set<String>,
 ) {
+    val hash: String get() = com.dpsmpx.dpai.orchestrator.ApiTaskRunIdentity.binding(
+        location.contextRevision(project, target, profile.revision), scope)
+
     fun check(view: ProjectWorkspaceView, currentProfile: ContextProfile, currentScope: Set<String>?): Outcome<Unit> {
         val task = location.task ?: return denied()
         if (location.tree == null || location.path == project.root || location.branch == project.integrationBranch ||
@@ -58,7 +61,7 @@ class ApiTaskFileRuntime(
     fun matches(expected: ApiTaskBinding): Boolean = binding == expected
 
     private fun <T> guarded(action: () -> Outcome<T>): Outcome<T> {
-        if (!lock.tryLock()) return Outcome.failure(DiagCode.WORKTREE_OWNED, "контур занят")
+        lock.lock()
         return try {
             if (cancelled()) return Outcome.failure(DiagCode.CANCELLED_BY_USER, "ход API-задачи отменён")
             val view = current() ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "контур недоступен")

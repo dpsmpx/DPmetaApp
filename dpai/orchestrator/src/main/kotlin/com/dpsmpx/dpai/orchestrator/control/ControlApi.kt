@@ -293,7 +293,8 @@ class ControlApi(
             (c.reviews != null && !c.reviews.containsAll(previous.reviews)) ||
                 c.taskClass.ordinal < previous.taskClass.ordinal ||
                 c.model != previous.model || c.effort != previous.effort ||
-                c.maxBudgetUsdCents != previous.maxBudgetUsdCents
+                c.maxBudgetUsdCents != previous.maxBudgetUsdCents ||
+                c.minimumDifficulty != null || c.routingFacts != null || c.apiRole != null
         } == true
         // Список решающих — у запроса (D-128): тот же, что у кнопок уведомления и окна.
         is Command.AnswerRequest -> RequestAction.parse(c.uri).valueOrNull()?.let { a ->

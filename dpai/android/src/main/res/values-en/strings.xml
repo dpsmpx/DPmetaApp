@@ -1,5 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="api_task_route">Select an API model automatically</string>
+    <string name="api_task_consent">Share the objective and let the selected API model read through the context profile. The model can edit only listed files in the task worktree.</string>
+    <string name="api_task_exact_model">Exact model, if required</string>
+    <string name="api_task_effort">Effort, if supported by the model</string>
+    <string name="api_task_stop">Stop API turn</string>
+    <string name="api_task_verify">Verify and accept result</string>
+    <string name="api_task_reconcile">Finish without accepting</string>
+    <string name="api_task_reconcile_note">Edits stay in the task branch. The task ends without accepting the result or making a new model request.</string>
+    <string name="routing_cli_models">CLI models</string>
+    <string name="routing_cli_model_id">Exact model identifier</string>
+    <string name="routing_cli_add">Add to allowed models</string>
     <string name="ui_mode">Interface</string>
     <string name="ui_simple">Simple</string>
     <string name="ui_full">Full</string>
@@ -371,4 +382,13 @@
     <string name="cli_queue_empty">No pending messages</string>
     <string name="cli_queue_withdraw">Cancel send</string>
     <string name="cli_queue_close">Close</string>
+    <string name="api_task_review_route">Independent API model</string>
+    <string name="api_task_role">Executor role</string>
+    <string name="api_task_implementer">Implementer</string>
+    <string name="api_task_architect">Architect</string>
+    <string name="api_task_researcher">Researcher</string>
+    <string name="api_task_debugger">Debugger</string>
+    <string name="api_task_coordinator">Coordinator</string>
+    <string name="task_route_files">Expected files</string>
+    <string name="task_route_modules">Expected modules</string>
 </resources>

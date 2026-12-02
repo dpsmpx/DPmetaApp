@@ -28,7 +28,8 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun TaskDifficultyPreview(model: DemoModel, paths: String, minimum: TaskDifficulty,
     onMinimum: (TaskDifficulty) -> Unit, taskClass: TaskClass, enabled: Boolean,
-    savedFacts: com.dpsmpx.dpai.tasks.TaskFactsDraft, onSaveFacts: (com.dpsmpx.dpai.tasks.TaskFactsDraft) -> Unit) {
+    savedFacts: com.dpsmpx.dpai.tasks.TaskFactsDraft, onSaveFacts: (com.dpsmpx.dpai.tasks.TaskFactsDraft) -> Unit,
+    role: com.dpsmpx.dpai.accounts.ModelRole = com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var project by remember { mutableStateOf(model.workspace()?.project) }
@@ -88,7 +89,7 @@ internal fun TaskDifficultyPreview(model: DemoModel, paths: String, minimum: Tas
         if (estimate.incomplete || estimate.assessment.confirmation) {
             Text(stringResource(R.string.task_difficulty_incomplete), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        TaskRoutePreview(estimate, minimum, taskClass, enabled, savedFacts, onSaveFacts)
+        TaskRoutePreview(estimate, minimum, taskClass, enabled, savedFacts, onSaveFacts, role)
     }
     problem?.let { DiagnosticText(it, color = MaterialTheme.colorScheme.error) }
 }

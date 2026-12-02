@@ -125,13 +125,27 @@ class AdmittedRunnerTest {
         assertEquals(0, gate.active())
     }
 
-    @Test fun unsupportedDelegationControlFailsBeforeAnyCliLaunch() {
-        val codex = AiModelRef.native(Executor.CODEX, "model-a")
-        val g = AiAdmission()
-        g.configure("unconfigured", AiModePolicy(AiMode.SINGLE, listOf(codex)), true)
-        val session = ids.next(IdKinds.SESSION)
-        assertIs<Outcome.Failure>(runner(g).start(session, request.copy(executor = Executor.CODEX)))
-        assertEquals(null, host.spec(session))
-        assertEquals(0, g.active())
+    @Test fun admittedCodexAndGeminiUseTheExactModelWithoutDelegation() {
+        for (executor in listOf(Executor.CODEX, Executor.GEMINI)) {
+            val selected = AiModelRef.native(executor, "model-a")
+            val g = AiAdmission()
+            g.configure("unconfigured", AiModePolicy(AiMode.SINGLE, listOf(selected)), true)
+            val session = ids.next(IdKinds.SESSION)
+            val r = runner(g)
+            assertIs<Outcome.Failure>(r.start(session, request.copy(executor = executor, model = "other")))
+            assertEquals(null, host.spec(session))
+            assertIs<Outcome.Success<*>>(r.start(session, request.copy(executor = executor, model = null)))
+            val args = host.spec(session)!!.command
+            assertTrue(args.zipWithNext().contains("-m" to "model-a"))
+            if (executor == Executor.CODEX) {
+                assertTrue("features.multi_agent=false" in args)
+                assertTrue("features.multi_agent_v2=false" in args)
+            }
+            else {
+                assertTrue(args.zipWithNext().contains("--extensions" to "none"))
+                assertTrue(args.any { "enableAgents: false" in it && "GEMINI_CLI_SYSTEM_SETTINGS_PATH" in it })
+            }
+            assertIs<Outcome.Success<*>>(r.cancel(session))
+        }
     }
 }

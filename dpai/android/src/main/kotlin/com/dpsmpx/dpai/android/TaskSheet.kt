@@ -27,6 +27,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.dpsmpx.dpai.core.clock.Clock
@@ -81,9 +82,13 @@ fun TaskSheet(
     val keys = remember { IdGenerator(Clock.SYSTEM, RandomSource.secure()) }
     // Кому передать задачу у предела её исполнителя (D-165): без автоматического перехода решает человек.
     var offers by remember { mutableStateOf<List<com.dpsmpx.dpai.core.ids.Executor>>(emptyList()) }
+    var apiSession by remember(task) { mutableStateOf<com.dpsmpx.dpai.core.ids.SessionId?>(null) }
     Poll(task, periodMs = 1500) {
         detail = withContext(Dispatchers.IO) { model.taskDetail(task) }
-        offers = withContext(Dispatchers.IO) { runCatching { model.liveOrchestrator()?.handoverCandidates(task) }.getOrNull().orEmpty() }
+        apiSession = withContext(Dispatchers.IO) { model.apiTaskSession(task) }
+        offers = if (detail?.policy?.routeApi == true) emptyList() else withContext(Dispatchers.IO) {
+            runCatching { model.liveOrchestrator()?.handoverCandidates(task) }.getOrNull().orEmpty()
+        }
     }
     // Несколько команд — по очереди, до первого отказа (область, затем зависимости).
     fun sendAll(vararg cs: (String) -> Command) {
@@ -125,10 +130,11 @@ fun TaskSheet(
             TaskAction.PRIORITY, TaskAction.POLICY, TaskAction.SCOPE, TaskAction.REPLY -> editor = a
         }
     }
-    val primary = d?.let(com.dpsmpx.dpai.ui.TaskScreens::primary).orEmpty()
+    val delegated = if (apiSession == null) emptySet() else setOf(TaskAction.HOLD, TaskAction.CANCEL, TaskAction.VERIFY)
+    val primary = d?.let(com.dpsmpx.dpai.ui.TaskScreens::primary).orEmpty().filterNot { it in delegated }
     // Во весь экран (AI:A-9): «×», название и ⋮ сверху, главное действие — заливной кнопкой, остальное — в ⋮.
     val title = d?.title ?: "Задача"
-    val menu: FormMenu? = d?.actions?.filter { it !in primary }?.takeIf { it.isNotEmpty() }?.let { rest ->
+    val menu: FormMenu? = d?.actions?.filter { it !in primary && it !in delegated }?.takeIf { it.isNotEmpty() }?.let { rest ->
         { close ->
             for (a in rest) {
                 androidx.compose.material3.DropdownMenuItem(
@@ -180,6 +186,7 @@ fun TaskSheet(
                 if (d.reviews.isNotEmpty()) ReviewsSection(d.reviews)
                 d.waiting?.let { Text("Ждёт: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 if (d.state == com.dpsmpx.dpai.core.state.TaskState.READY.name && !d.held) ApiQueueRouteSection(model, task)
+                apiSession?.let { ApiTaskActions(model, it) }
                 // Ждущий запрос задачи — с его вариантами здесь же (AI:A-7), а не только «Повторить».
                 model.published?.requests.orEmpty().filter { it.task == task }.forEach { RequestItem(model, it) }
                 // Одно-два действия по состоянию — заливными (AI:A-9); остальные — в ⋮ сверху.
@@ -191,9 +198,11 @@ fun TaskSheet(
                 // Цвет ошибки — только у отказа (аудит удобства, A-19): «Принято» и «В очереди» — обычным.
                 status?.let { DiagnosticText(it, style = MaterialTheme.typography.labelSmall, color = if ("Не принято" in it) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
                 // Редкое — свёрнутыми разделами (AI:A-9).
-                var moving by rememberSaveable(task.value) { mutableStateOf(false) }
-                Text(if (moving) "Слот следующего хода ▾" else "Слот следующего хода ▸", Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { moving = !moving }.padding(vertical = 12.dp), fontWeight = FontWeight.SemiBold)
-                if (moving) MoveSection(model, task, d.executor) { c -> send(c) }
+                if (!d.policy.routeApi) {
+                    var moving by rememberSaveable(task.value) { mutableStateOf(false) }
+                    Text(if (moving) "Слот следующего хода ▾" else "Слот следующего хода ▸", Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { moving = !moving }.padding(vertical = 12.dp), fontWeight = FontWeight.SemiBold)
+                    if (moving) MoveSection(model, task, d.executor) { c -> send(c) }
+                }
                 ChangesSection(model, task)
                 GitHubSendSection(model, task, title, d.objective, d.reviews.map { "Ревью ${it.label}: ${it.verdict}" })
             }
@@ -211,7 +220,9 @@ fun TaskSheet(
                         TaskAction.PRIORITY -> FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             for (p in Priority.entries) FilterChip(selected = dd!!.priority == p.name, onClick = { send { k -> Command.SetPriority(task, p, k) } }, label = { Text(Words.priority(p.name)) })
                         }
-                        TaskAction.POLICY -> PolicyEditor(dd!!, busy) { cls, m, e, b, r -> send { k -> Command.SetPolicy(task, cls, m, e, b, r, k) } }
+                        TaskAction.POLICY -> PolicyEditor(model, dd!!, busy) { cls, m, e, b, r, min, facts, role ->
+                            send { k -> Command.SetPolicy(task, cls, m, e, b, r, k, min, facts, role) }
+                        }
                         TaskAction.REPLY -> ReplyEditor(busy) { text -> send { k -> Command.Retry(task, text, k) } }
                         TaskAction.SCOPE -> ScopeEditor(dd!!, remember(task) { model.dependencyChoices(except = task) }, busy) { paths, deps ->
                             // Неизменённое не шлётся: лишняя команда записала бы пустое изменение в журнал.
@@ -255,13 +266,18 @@ fun TaskSheet(
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun PolicyEditor(d: TaskDetail, busy: Boolean, onSave: (TaskClass, String?, String?, Long?, Set<ReviewRole>) -> Unit) {
+private fun PolicyEditor(model: DemoModel, d: TaskDetail, busy: Boolean, onSave: (TaskClass, String?, String?, Long?,
+    Set<ReviewRole>, com.dpsmpx.dpai.tasks.TaskDifficulty?, com.dpsmpx.dpai.tasks.TaskFactsDraft?, com.dpsmpx.dpai.accounts.ModelRole?) -> Unit) {
     var cls by remember { mutableStateOf(d.taskClass) }
     var reviews by remember { mutableStateOf(d.reviews.map { it.role }.toSet()) }
     var modelName by remember { mutableStateOf(d.model.orEmpty()) }
     var effort by remember { mutableStateOf(d.effort.orEmpty()) }
     var budget by remember { mutableStateOf(d.budgetCents?.let { String.format(Locale.ROOT, "%.2f", it / 100.0) }.orEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
+    val routed = d.policy.routeApi
+    var minimum by remember { mutableStateOf(d.policy.minimumDifficulty) }
+    var facts by remember { mutableStateOf(d.policy.routingFacts) }
+    var role by remember { mutableStateOf(d.policy.apiRole) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         // Варианты — исполнителя задачи (AI:A-10): класс — только у Claude, усилия у Gemini нет.
         val x = d.taskExecutor
@@ -276,21 +292,28 @@ private fun PolicyEditor(d: TaskDetail, busy: Boolean, onSave: (TaskClass, Strin
         // Модель и усилие — выбором из вариантов исполнителя (AI:A-9, A-10); свободным текстом — только модель Codex и Gemini.
         val byClass = if (com.dpsmpx.dpai.ui.ExecutorOptions.hasClass(x)) "по классу" else "по умолчанию"
         val models = com.dpsmpx.dpai.ui.ExecutorOptions.models(x)
-        if (models.isNotEmpty()) {
+        if (routed) {
+            ApiTaskRolePicker(role) { role = it }
+            OutlinedTextField(modelName, { modelName = it }, label = { Text(stringResource(R.string.api_task_exact_model)) }, singleLine = true)
+            OutlinedTextField(effort, { effort = it }, label = { Text(stringResource(R.string.api_task_effort)) }, singleLine = true)
+            TaskDifficultyPreview(model, d.scope.orEmpty().sorted().joinToString("\n"), minimum, { minimum = it },
+                cls, !busy, facts, { facts = it }, role)
+        } else if (models.isNotEmpty()) {
             Pick("Модель", modelName.ifEmpty { byClass }, listOf("" to byClass) + models.map { it to it }) { modelName = it }
         } else {
             OutlinedTextField(modelName, { modelName = it }, label = { Text(com.dpsmpx.dpai.ui.ExecutorOptions.modelHint(x)) }, singleLine = true)
         }
-        if (com.dpsmpx.dpai.ui.ExecutorOptions.efforts(x).isNotEmpty()) {
+        if (!routed && com.dpsmpx.dpai.ui.ExecutorOptions.efforts(x).isNotEmpty()) {
             Pick("Усилие", effort.ifEmpty { byClass }, listOf("" to byClass) + com.dpsmpx.dpai.ui.ExecutorOptions.efforts(x).map { it to it }) { effort = it }
         }
-        OutlinedTextField(budget, { budget = it }, label = { Text("Предел стоимости хода, $ (пусто — без предела)") }, singleLine = true)
+        if (!routed) OutlinedTextField(budget, { budget = it }, label = { Text("Предел стоимости хода, $ (пусто — без предела)") }, singleLine = true)
         ReviewChips(reviews) { reviews = it }
         error?.let { DiagnosticText(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
         TextButton(enabled = !busy, onClick = {
             when (val c = com.dpsmpx.dpai.ui.NewTaskForm.budgetCents(budget)) {
                 is Outcome.Failure -> error = c.diagnostics.first().message
-                is Outcome.Success -> onSave(cls, modelName, effort, c.value, reviews)
+                is Outcome.Success -> onSave(cls, modelName, effort, c.value.takeUnless { routed }, reviews,
+                    minimum.takeIf { routed }, facts.takeIf { routed }, role.takeIf { routed })
             }
         }) { Text("Сохранить") }
     }

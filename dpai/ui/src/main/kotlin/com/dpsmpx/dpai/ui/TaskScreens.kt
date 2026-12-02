@@ -70,6 +70,7 @@ data class TaskDetail(
     val assignments: List<String> = emptyList(),
     /** Роли ревью задачи (D-73) — из политики — и итог каждой; без ревью — пусто. */
     val reviews: List<ReviewLine> = emptyList(),
+    val policy: com.dpsmpx.dpai.tasks.TaskPolicy = com.dpsmpx.dpai.tasks.TaskPolicy(),
 )
 
 /** Роль ревью в листе задачи (D-73): итог словами, находки — блокирующие первыми, пометка (кто решил, почему без итога). */
@@ -219,7 +220,7 @@ object TaskScreens {
         retries = t.retries, reason = t.lastReason?.takeIf { t.state != TaskState.DONE }?.let { Words.reason(it.name) },
         lastSession = sessions.sessions.values.filter { it.task == t.id }.maxByOrNull { it.createdAt.epochMillis }?.id,
         actions = actions(t),
-        waiting = waiting?.takeIf { t.state == TaskState.READY },
+        waiting = waiting?.takeIf { t.state == TaskState.READY || t.policy.routeApi && t.state in setOf(TaskState.RUNNING, TaskState.VERIFIED) },
         scope = t.scope,
         dependencies = t.dependencies.map { d -> DependencyLine(d, tasks[d]?.title ?: d.value, tasks[d]?.state?.name ?: "?") }.sortedBy { it.title },
         usage = UsageText.of(com.dpsmpx.dpai.sessions.UsageSummary.of(sessions.sessions.values.filter { it.task == t.id }.map { it.usage })),
@@ -227,6 +228,7 @@ object TaskScreens {
             ?.let { slotName(accounts, it, targetLabel) },
         assignments = assignments(t.id, sessions, accounts, targetLabel, handoffs),
         reviews = t.policy.reviews.sorted().map { review(it, t.reviews[it]) },
+        policy = t.policy,
     )
 
     /** Строка роли ревью: итога ещё нет — «ещё нет»; итог прошлой попытки работы сбрасывается её запуском. */

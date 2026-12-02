@@ -16,18 +16,22 @@ internal object TaskLaunchAdmission {
             is Outcome.Success -> Unit
         }
         // prepareNative заново проверяет политику и занятость под общим замком.
-        return gate.prepareNative(session.value, AiModelRef.native(executor, route.model), target, requireLegacyMode = executor != Executor.CLAUDE)
+        return gate.prepareNative(session.value, AiModelRef.native(executor, route.model), target)
     }
 
     fun check(gate: AiAdmission, executor: Executor, route: RouteDecision): Outcome<Unit> {
-        if (gate.configured() && executor != Executor.CLAUDE) {
-            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "для этого CLI ещё не подтверждён запрет делегирования в общем режиме ИИ")
-        }
         val model = try {
             AiModelRef.native(executor, route.model)
         } catch (_: IllegalArgumentException) {
             return Outcome.failure(DiagCode.VALUE_INVALID, "недопустимый идентификатор CLI-модели")
         }
         return gate.check(model)
+    }
+
+    fun resolve(gate: AiAdmission, executor: Executor, route: RouteDecision): RouteDecision {
+        val mode = gate.snapshot().policy ?: return route
+        val ref = AiModelRef.native(executor, null)
+        val default = mode.allowed.firstOrNull { it.backend == ref.backend }
+        return route.copy(model = route.model ?: default?.model, fallbackModel = null, subagents = false)
     }
 }

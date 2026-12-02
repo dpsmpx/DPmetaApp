@@ -52,6 +52,8 @@ data class ClaudeRequest(
      * [tools], у Codex — песочница `read-only`, у Gemini — режим `plan`.
      */
     val readOnly: Boolean = false,
+    /** Выставляет общий допуск перед запуском. Каждый адаптер отключает собственное делегирование. */
+    val singleModel: Boolean = false,
 ) {
     init {
         require(prompt.isNotBlank()) { "пустой prompt" }

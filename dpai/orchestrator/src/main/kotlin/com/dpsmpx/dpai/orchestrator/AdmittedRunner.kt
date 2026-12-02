@@ -39,9 +39,6 @@ class AdmittedRunner(
     override fun resume(session: SessionId, request: ClaudeRequest): Outcome<RunnerState> = turn(session, request) { delegate.resume(session, it) }
 
     private fun turn(session: SessionId, request: ClaudeRequest, launch: (ClaudeRequest) -> Outcome<RunnerState>): Outcome<RunnerState> {
-        if (admission.configured() && request.executor != Executor.CLAUDE) return Outcome.failure(
-            DiagCode.OPERATION_NOT_ALLOWED, "для этого CLI ещё не подтверждён запрет делегирования в общем режиме ИИ",
-        )
         val effective = controlled(request)
         val previous = delegate.inspect(session).valueOrNull()?.run?.turn ?: 0
         if (previous < 0 || previous == Int.MAX_VALUE) return Outcome.failure(DiagCode.VALUE_INVALID, "недопустимый номер предыдущего ИИ-хода")
@@ -58,7 +55,10 @@ class AdmittedRunner(
 
     private fun controlled(request: ClaudeRequest): ClaudeRequest {
         if (!admission.configured()) return request
-        return request.copy(fallbackModel = null, disallowedTools = (request.disallowedTools + ClaudeCodeCli.SUBAGENT_TOOL).distinct())
+        val selected = request.model ?: admission.snapshot().policy?.allowed
+            ?.firstOrNull { it.backend == AiModelRef.native(request.executor, null).backend }?.model
+        return request.copy(model = selected, fallbackModel = null, singleModel = true,
+            disallowedTools = (request.disallowedTools + listOf(ClaudeCodeCli.SUBAGENT_TOOL, "Task")).distinct())
     }
 
     /** Только подтверждённый выход; LOST и потерянный ответ сохраняют резерв. */

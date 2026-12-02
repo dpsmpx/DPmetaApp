@@ -87,6 +87,9 @@ sealed interface Command {
         val maxBudgetUsdCents: Long?,
         val reviews: Set<ReviewRole>? = null,
         override val key: String? = null,
+        val minimumDifficulty: com.dpsmpx.dpai.tasks.TaskDifficulty? = null,
+        val routingFacts: com.dpsmpx.dpai.tasks.TaskFactsDraft? = null,
+        val apiRole: com.dpsmpx.dpai.accounts.ModelRole? = null,
     ) : Command, TaskCommand {
         override val operation: String get() = "task.policy"
     }

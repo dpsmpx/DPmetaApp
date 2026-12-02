@@ -53,6 +53,9 @@ data class TaskPolicy(
     val minimumDifficulty: TaskDifficulty = TaskDifficulty.TRIVIAL,
     /** Ручные оценки, не доказательства и не разрешение на выполнение. */
     val routingFacts: TaskFactsDraft = TaskFactsDraft(),
+    /** Явный выбор отправить эту задачу разрешённому проектному API-исполнителю. */
+    val routeApi: Boolean = false,
+    val apiRole: com.dpsmpx.dpai.accounts.ModelRole = com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER,
 ) {
     /** Исполнитель ревью этой задачи (D-100). */
     val reviewer: Executor get() = reviewExecutor ?: executor
@@ -63,7 +66,11 @@ data class TaskPolicy(
 
     init {
         require(reviews.isEmpty() || taskClass != TaskClass.TRIVIAL) { "у простых задач ревью нет: смените класс или снимите роли" }
-        require(model == null || NAME.matches(model)) { "модель — 1…100 знаков: буквы, цифры, «.», «-», «_», «[», «]»" }
+        require(model == null || if (routeApi) model.length in 1..128 && model.none { it.isISOControl() || it.isWhitespace() }
+            else NAME.matches(model)) { "недопустимый идентификатор модели" }
+        require(apiRole in API_TASK_ROLES && (routeApi || apiRole == com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER)) {
+            "роль исполнителя не поддерживается для этой задачи"
+        }
         require(effort == null || NAME.matches(effort)) { "усилие — 1…100 знаков: буквы, цифры, «.», «-», «_»" }
         require(maxRetries in 0..100) { "maxRetries — 0…100" }
         require(maxContinuations in 0..1000) { "maxContinuations — 0…1000" }
@@ -71,7 +78,11 @@ data class TaskPolicy(
         require(maxBudgetUsdCents == null || maxBudgetUsdCents > 0) { "бюджет — положительный" }
     }
 
-    private companion object {
+    companion object {
+        val API_TASK_ROLES = com.dpsmpx.dpai.accounts.ModelRole.entries.filter {
+            it !in setOf(com.dpsmpx.dpai.accounts.ModelRole.REVIEWER, com.dpsmpx.dpai.accounts.ModelRole.AUDITOR)
+        }
+
         /** Имя модели или уровня усилия — аргумент командной строки: без пробелов и управляющих знаков. */
         val NAME = Regex("[A-Za-z0-9._\\[\\]-]{1,100}")
     }

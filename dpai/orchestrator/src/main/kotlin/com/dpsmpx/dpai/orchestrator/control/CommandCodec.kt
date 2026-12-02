@@ -53,6 +53,8 @@ object CommandCodec {
                 str("reviewExecutor", c.policy.reviewExecutor?.key)
                 if (c.policy.minimumDifficulty != com.dpsmpx.dpai.tasks.TaskDifficulty.TRIVIAL) str("minimumDifficulty", c.policy.minimumDifficulty.name)
                 if (!c.policy.routingFacts.empty) f["routingFacts"] = c.policy.routingFacts.json()
+                if (c.policy.routeApi) f["routeApi"] = JsonBool(true)
+                if (c.policy.apiRole != com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER) str("apiRole", c.policy.apiRole.name)
                 if (c.scope.isNotEmpty()) f["scope"] = JsonArray(c.scope.sorted().map(::JsonString))
                 if (c.dependencies.isNotEmpty()) f["dependsOn"] = JsonArray(c.dependencies.map { JsonString(it.value) }.sortedBy { it.value })
                 if (!c.earlierChatTokens.empty) f["earlierChatTokens"] = c.earlierChatTokens.toJson()
@@ -64,6 +66,9 @@ object CommandCodec {
                 id("task", c.task); str("taskClass", c.taskClass.name); str("model", c.model); str("effort", c.effort)
                 c.maxBudgetUsdCents?.let { f["budgetCents"] = JsonNumber.of(it) }
                 c.reviews?.let { f["reviews"] = roles(it) }
+                str("minimumDifficulty", c.minimumDifficulty?.name)
+                c.routingFacts?.let { f["routingFacts"] = it.json() }
+                str("apiRole", c.apiRole?.name)
             }
             is Command.Hold -> id("task", c.task)
             is Command.Resume -> id("task", c.task)
@@ -157,6 +162,9 @@ object CommandCodec {
                         TaskPolicy(
                             taskClass = cls, model = f.optString("model"), effort = f.optString("effort"), maxBudgetUsdCents = f.optLong("budgetCents"), reviews = r,
                             executor = executor, reviewExecutor = reviewExecutor, minimumDifficulty = minimum, routingFacts = routingFacts,
+                            routeApi = if (f.has("routeApi")) f.boolean("routeApi") == true else false,
+                            apiRole = enum("apiRole", com.dpsmpx.dpai.accounts.ModelRole.entries.toTypedArray(), required = false)
+                                ?: com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER,
                         )
                     }
                         .getOrElse { d.error(DiagCode.VALUE_INVALID, it.message ?: "политика недопустима", "$"); null }
@@ -173,7 +181,10 @@ object CommandCodec {
                 val cls = enum("taskClass", TaskClass.entries.toTypedArray())
                 // Нет поля — роли как были; есть — ровно эти, пустой список снимает все. Неверная роль — ошибка в `d`.
                 val reviews = if (f.has("reviews")) reviews(required = true) else null
-                cls?.let { Command.SetPolicy(t, it, f.optString("model"), f.optString("effort"), f.optLong("budgetCents"), reviews, key) }
+                cls?.let { Command.SetPolicy(t, it, f.optString("model"), f.optString("effort"), f.optLong("budgetCents"), reviews, key,
+                    minimumDifficulty = enum("minimumDifficulty", com.dpsmpx.dpai.tasks.TaskDifficulty.entries.toTypedArray(), required = false),
+                    routingFacts = f.optObj("routingFacts")?.let(com.dpsmpx.dpai.tasks.TaskFactsDraft::read),
+                    apiRole = enum("apiRole", com.dpsmpx.dpai.accounts.ModelRole.entries.toTypedArray(), required = false)) }
             }
             "task.hold" -> task()?.let { Command.Hold(it, key) }
             "task.resume" -> task()?.let { Command.Resume(it, key) }

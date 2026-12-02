@@ -1,6 +1,7 @@
 package com.dpsmpx.dpai.android
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -12,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.dpsmpx.dpai.core.ids.TaskId
+import com.dpsmpx.dpai.core.ids.SessionId
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.tasks.ApiQueueRoute
 import com.dpsmpx.dpai.tasks.ModelRouteRejection
@@ -69,4 +71,45 @@ internal fun ApiQueueRouteSection(model: DemoModel, task: TaskId) {
             }
         }
     }
+}
+
+@Composable
+internal fun ApiTaskActions(model: DemoModel, session: SessionId) {
+    val scope = rememberCoroutineScope()
+    var busy by remember(session) { mutableStateOf(false) }
+    var confirm by remember(session) { mutableStateOf(false) }
+    var error by remember(session) { mutableStateOf<String?>(null) }
+    fun perform(action: () -> Outcome<*>) {
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { action() }
+                error = (result as? Outcome.Failure)?.errors?.first()?.message
+            } finally { busy = false }
+        }
+    }
+    if (model.isApiTaskActive(session)) {
+        TextButton(enabled = !busy, onClick = { perform { model.requestApiTaskCancel(session) } }) {
+            Text(stringResource(R.string.api_task_stop))
+        }
+    } else {
+        if (!model.isApiReview(session)) {
+            TextButton(enabled = !busy, onClick = { perform { model.finishApiTaskFromUi(session, reconcile = false) } }) {
+                Text(stringResource(R.string.api_task_verify))
+            }
+        }
+        TextButton(enabled = !busy, onClick = { confirm = true }) { Text(stringResource(R.string.api_task_reconcile)) }
+    }
+    error?.let { DiagnosticText(it, color = MaterialTheme.colorScheme.error) }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text(stringResource(R.string.api_task_reconcile)) },
+        text = { Text(stringResource(R.string.api_task_reconcile_note)) },
+        confirmButton = { TextButton(onClick = {
+            confirm = false
+            perform { model.finishApiTaskFromUi(session, reconcile = true) }
+        }) { Text(stringResource(R.string.api_task_reconcile)) } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.routing_cancel)) } },
+    )
 }

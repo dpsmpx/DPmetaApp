@@ -3,7 +3,6 @@ package com.dpsmpx.dpai.tasks
 import com.dpsmpx.dpai.accounts.AiModePolicy
 import com.dpsmpx.dpai.accounts.AiModelRef
 import com.dpsmpx.dpai.accounts.ApiProfile
-import com.dpsmpx.dpai.accounts.ModelRole
 import com.dpsmpx.dpai.core.clock.Timestamp
 import com.dpsmpx.dpai.core.ids.TaskId
 
@@ -41,9 +40,11 @@ object ApiQueueRouting {
                 val allowed = task.policy.model?.let { model ->
                     policy.allowed.filter { it.api && it.model == model }.toSet()
                 }
-                val request = ModelRouteRequest(ModelRole.IMPLEMENTER, assessment,
+                val request = ModelRouteRequest(task.policy.apiRole, assessment,
                     requiresCode = true, requiresReasoning = assessment.difficulty >= TaskDifficulty.COMPLEX,
-                    allowedProfiles = allowed)
+                    allowedProfiles = allowed,
+                    confirmedAssessment = task.policy.routeApi && assessment.unknown.isEmpty() &&
+                        ReviewRole.SECURITY in task.policy.reviews)
                 ApiQueueRoute(task.id, assessment, ModelTaskRouter.select(profiles, policy, request))
             }.toList()
     }

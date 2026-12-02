@@ -1263,6 +1263,8 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
     var reviews by remember { mutableStateOf(setOf<com.dpsmpx.dpai.tasks.ReviewRole>()) }
     var executor by remember { mutableStateOf(com.dpsmpx.dpai.core.ids.Executor.CLAUDE) }
     var reviewer by remember { mutableStateOf<com.dpsmpx.dpai.core.ids.Executor?>(null) }
+    var routeApi by remember { mutableStateOf(false) }
+    var apiRole by remember { mutableStateOf(com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER) }
     var routingFacts by remember(title, objective, paths, deps, minimumDifficulty, taskClass, executor) { mutableStateOf(com.dpsmpx.dpai.tasks.TaskFactsDraft()) }
     val choices = remember { model.dependencyChoices() }
     // Ключ нажатия (D-42): повтор «Поставить» в этом диалоге — та же задача, а не вторая.
@@ -1279,8 +1281,8 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
                 title, objective, key, priority,
                 // Скрытое не уходит в политику: класс — только у Claude, усилие — не у Gemini (AI:A-10).
                 if (com.dpsmpx.dpai.ui.ExecutorOptions.hasClass(executor)) taskClass else com.dpsmpx.dpai.tasks.TaskClass.NORMAL_ENGINEERING,
-                modelName, effort.takeIf { com.dpsmpx.dpai.ui.ExecutorOptions.efforts(executor).isNotEmpty() }.orEmpty(),
-                budget, paths, deps, reviews, executor, reviewer, minimumDifficulty, routingFacts,
+                modelName, effort.takeIf { routeApi || com.dpsmpx.dpai.ui.ExecutorOptions.efforts(executor).isNotEmpty() }.orEmpty(),
+                budget, paths, deps, reviews, executor, reviewer, minimumDifficulty, routingFacts, routeApi, apiRole,
             )
             val r = when (form) {
                 is Outcome.Failure -> form
@@ -1322,6 +1324,19 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
                     // Исполнитель задачи и ревью (D-100): у предела — следующий по кругу с контекстом.
                     // Он — первым: от него зависят класс, модель и усилие ниже (AI:A-10).
                     Text("Исполнитель", style = MaterialTheme.typography.labelSmall)
+                    androidx.compose.material3.FilterChip(selected = routeApi, onClick = {
+                        routeApi = !routeApi
+                        modelName = ""
+                        effort = ""
+                        if (!routeApi) apiRole = com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER
+                    }, label = { Text(stringResource(R.string.api_task_route)) })
+                    if (routeApi) {
+                        Text(stringResource(R.string.api_task_consent), style = MaterialTheme.typography.bodySmall)
+                        ApiTaskRolePicker(apiRole) { apiRole = it }
+                        OutlinedTextField(modelName, { modelName = it }, label = { Text(stringResource(R.string.api_task_exact_model)) }, singleLine = true)
+                        OutlinedTextField(effort, { effort = it }, label = { Text(stringResource(R.string.api_task_effort)) }, singleLine = true)
+                    }
+                    if (!routeApi) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (x in com.dpsmpx.dpai.core.ids.Executor.entries) {
                             androidx.compose.material3.FilterChip(selected = executor == x, onClick = { executor = x }, label = { Text(x.title) })
@@ -1346,12 +1361,15 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
                         val byClass = if (com.dpsmpx.dpai.ui.ExecutorOptions.hasClass(executor)) "по классу" else "по умолчанию"
                         Pick("Усилие", effort.ifEmpty { byClass }, listOf("" to byClass) + com.dpsmpx.dpai.ui.ExecutorOptions.efforts(executor).map { it to it }) { effort = it }
                     }
+                    }
                     OutlinedTextField(budget, { budget = it }, label = { Text("Предел стоимости хода, $ (пусто — без предела)") }, singleLine = true)
                     ReviewChips(reviews) { reviews = it }
                     if (reviews.isNotEmpty()) {
                         Text("Ревьюер", style = MaterialTheme.typography.labelSmall)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            androidx.compose.material3.FilterChip(selected = reviewer == null, onClick = { reviewer = null }, label = { Text("как задача") })
+                            androidx.compose.material3.FilterChip(selected = reviewer == null, onClick = { reviewer = null }, label = {
+                                Text(if (routeApi) stringResource(R.string.api_task_review_route) else "как задача")
+                            })
                             for (x in com.dpsmpx.dpai.core.ids.Executor.entries) {
                                 androidx.compose.material3.FilterChip(selected = reviewer == x, onClick = { reviewer = x }, label = { Text(x.title) })
                             }
@@ -1360,7 +1378,7 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
                     OutlinedTextField(paths, { paths = it }, label = { Text("Область: пути в репозитории, через запятую или с новой строки") }, minLines = 2)
                     TaskDifficultyPreview(model, paths, minimumDifficulty, { minimumDifficulty = it },
                         if (com.dpsmpx.dpai.ui.ExecutorOptions.hasClass(executor)) taskClass else com.dpsmpx.dpai.tasks.TaskClass.NORMAL_ENGINEERING,
-                        !busy, routingFacts, { routingFacts = it })
+                        !busy, routingFacts, { routingFacts = it }, apiRole)
                     if (choices.isNotEmpty()) {
                         Text("Зависит от (начнётся после них)", style = MaterialTheme.typography.labelSmall)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1377,6 +1395,23 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
                 error?.let { DiagnosticText(it, color = MaterialTheme.colorScheme.error) }
             }
     }
+}
+
+@Composable
+internal fun ApiTaskRolePicker(role: com.dpsmpx.dpai.accounts.ModelRole, select: (com.dpsmpx.dpai.accounts.ModelRole) -> Unit) {
+    val choices = com.dpsmpx.dpai.tasks.TaskPolicy.API_TASK_ROLES.map { it.name to stringResource(apiTaskRoleLabel(it)) }
+    Pick(stringResource(R.string.api_task_role), stringResource(apiTaskRoleLabel(role)), choices) {
+        select(com.dpsmpx.dpai.accounts.ModelRole.valueOf(it))
+    }
+}
+
+private fun apiTaskRoleLabel(role: com.dpsmpx.dpai.accounts.ModelRole): Int = when (role) {
+    com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER -> R.string.api_task_implementer
+    com.dpsmpx.dpai.accounts.ModelRole.ARCHITECT -> R.string.api_task_architect
+    com.dpsmpx.dpai.accounts.ModelRole.RESEARCHER -> R.string.api_task_researcher
+    com.dpsmpx.dpai.accounts.ModelRole.DEBUGGER -> R.string.api_task_debugger
+    com.dpsmpx.dpai.accounts.ModelRole.COORDINATOR -> R.string.api_task_coordinator
+    com.dpsmpx.dpai.accounts.ModelRole.REVIEWER, com.dpsmpx.dpai.accounts.ModelRole.AUDITOR -> R.string.api_task_review_route
 }
 
 /** Выбор из вариантов (AI:A-9, A-10): «Подпись: выбранное ▾», меню — по касанию. */

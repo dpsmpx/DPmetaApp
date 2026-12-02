@@ -17,6 +17,7 @@ import com.dpsmpx.dpai.core.serialization.JsonNumber
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.storage.document.DocumentStore
+import com.dpsmpx.dpai.tasks.TaskDifficulty
 import com.dpsmpx.dpai.verification.Verdict
 import com.dpsmpx.dpai.verification.VerifyLevel
 import com.dpsmpx.dpai.verification.VerifyStep
@@ -31,15 +32,24 @@ data class ApiTaskRunIdentity(
     val model: AiModelRef,
     val bindingHash: String,
     val baseHead: String? = null,
+    val difficulty: TaskDifficulty? = null,
 ) {
-    init { require(model.api && model.model != null && bindingHash.matches(Regex("[a-f0-9]{64}")) && (baseHead == null || validHead(baseHead))) }
+    init {
+        require(model.api && model.model != null && bindingHash.matches(Regex("[a-f0-9]{64}")) &&
+            (baseHead == null || validHead(baseHead)) && (difficulty == null || baseHead != null))
+    }
 
     companion object {
         fun validHead(head: String): Boolean = head.matches(Regex("(?:[a-f0-9]{40}|[a-f0-9]{64})"))
+
+        fun binding(contextRevision: String, scope: Set<String>): String =
+            Hashing.sha256(contextRevision + "\u0000" + scope.sorted().joinToString("\u0000")).hex
     }
 }
 
 enum class ApiTaskRunPhase {
+    /** Дерево и привязка сохранены, провайдер ещё не получал разрешения. */
+    PREPARED,
     /** Намерение записано до сетевого вызова; после смерти процесса исход неизвестен. */
     STARTED,
     /** Модель вернула нормальный ответ; не результат проверки и не DONE. */
@@ -71,6 +81,7 @@ data class ApiTaskAcceptanceIntent(
     val branch: String,
     val treeHash: String,
     val commitHash: String,
+    val gatesPassed: Boolean = false,
 ) {
     init {
         require(receipt.identity.baseHead != null && receipt.verdict == Verdict.PASSED)
@@ -108,7 +119,13 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
     fun begin(identity: ApiTaskRunIdentity): Outcome<Unit> = synchronized(lock) {
         when (val previous = readLocked(identity.session)) {
             is Outcome.Failure -> return@synchronized previous
-            is Outcome.Success -> if (previous.value != null) return@synchronized conflict()
+            is Outcome.Success -> previous.value?.let { record ->
+                if (record != ApiTaskRunRecord(identity, ApiTaskRunPhase.PREPARED)) return@synchronized conflict()
+                return@synchronized when (val marker = readTaskLocked(identity.task)) {
+                    is Outcome.Failure -> marker
+                    is Outcome.Success -> if (marker.value == record) save(key(identity.session), record.copy(phase = ApiTaskRunPhase.STARTED)) else conflict()
+                }
+            }
         }
         when (val previous = readTaskLocked(identity.task)) {
             is Outcome.Failure -> return@synchronized previous
@@ -123,12 +140,40 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
         }
     }
 
+    internal fun recordPrepared(identity: ApiTaskRunIdentity): Outcome<Unit> = synchronized(lock) {
+        when (val existing = readLocked(identity.session)) {
+            is Outcome.Failure -> return@synchronized existing
+            is Outcome.Success -> if (existing.value != null) return@synchronized conflict()
+        }
+        when (val marker = readTaskLocked(identity.task)) {
+            is Outcome.Failure -> return@synchronized marker
+            is Outcome.Success -> if (marker.value != null) return@synchronized conflict()
+        }
+        when (val fenced = save(taskKey(identity.task), ApiTaskRunRecord(identity, ApiTaskRunPhase.STARTED))) {
+            is Outcome.Failure -> fenced
+            is Outcome.Success -> save(key(identity.session), ApiTaskRunRecord(identity, ApiTaskRunPhase.PREPARED))
+        }
+    }
+
+    /** Только после сверки исходной ветки и явного отказа от принятия или до сети. */
+    internal fun abandon(run: ApiTaskRunRecord, reason: DiagCode): Outcome<ApiTaskRunRecord> = synchronized(lock) {
+        when (val current = readTaskLocked(run.identity.task)) {
+            is Outcome.Failure -> return@synchronized current
+            is Outcome.Success -> if (current.value != run) return@synchronized conflict()
+        }
+        val closed = run.copy(phase = ApiTaskRunPhase.RECONCILE, reason = reason)
+        when (val saved = save(key(run.identity.session), closed)) {
+            is Outcome.Failure -> saved
+            is Outcome.Success -> Outcome.success(closed, saved.diagnostics)
+        }
+    }
+
     /**
      * Закрытая подготовка без сетевого намерения. Под тем же lock, что begin:
      * либо поздний begin уже записал намерение (отказ), либо этот маркер
      * запрещает ему запуск. Сессия остаётся в истории и после снятия маркера.
      */
-    internal fun recordUnsentCancellation(identity: ApiTaskRunIdentity): Outcome<Unit> = synchronized(lock) {
+    internal fun recordUnsentCancellation(identity: ApiTaskRunIdentity, reason: DiagCode = DiagCode.CANCELLED_BY_USER): Outcome<Unit> = synchronized(lock) {
         if (identity.baseHead == null) return@synchronized conflict()
         when (val previous = readLocked(identity.session)) {
             is Outcome.Failure -> return@synchronized previous
@@ -142,7 +187,7 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
         when (val saved = save(taskKey(identity.task), fence)) {
             is Outcome.Failure -> saved
             is Outcome.Success -> save(key(identity.session), ApiTaskRunRecord(identity,
-                ApiTaskRunPhase.RECONCILE, DiagCode.CANCELLED_BY_USER))
+                ApiTaskRunPhase.RECONCILE, reason))
         }
     }
 
@@ -267,19 +312,39 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
             is Outcome.Failure -> return@synchronized existing
             is Outcome.Success -> existing.value
         }
-        if (previous != null && previous != intent) return@synchronized conflict()
+        if (intent.gatesPassed || previous != null && previous.copy(gatesPassed = false) != intent) return@synchronized conflict()
         when (val saved = readVerification(identity, receipt.fingerprint, receipt.profileHash)) {
             is Outcome.Failure -> return@synchronized saved
             is Outcome.Success -> if (saved.value != receipt) return@synchronized conflict()
         }
-        val document = JsonObject.of("format" to JsonString("dpai.api-task-acceptance"), "version" to JsonNumber.of(1),
+        if (previous != null) return@synchronized Outcome.success(Unit)
+        saveAcceptance(intent)
+    }
+
+    internal fun approveAcceptance(expected: ApiTaskAcceptanceIntent): Outcome<Unit> = synchronized(lock) {
+        val receipt = expected.receipt
+        val identity = receipt.identity
+        when (val current = readAcceptanceLocked(identity)) {
+            is Outcome.Failure -> return@synchronized current
+            is Outcome.Success -> if (current.value != expected) return@synchronized conflict()
+        }
+        when (val saved = readVerification(identity, receipt.fingerprint, receipt.profileHash)) {
+            is Outcome.Failure -> return@synchronized saved
+            is Outcome.Success -> if (saved.value != receipt) return@synchronized conflict()
+        }
+        saveAcceptance(expected.copy(gatesPassed = true))
+    }
+
+    private fun saveAcceptance(intent: ApiTaskAcceptanceIntent): Outcome<Unit> {
+        val receipt = intent.receipt
+        val identity = receipt.identity
+        val document = JsonObject.of("format" to JsonString("dpai.api-task-acceptance"), "version" to JsonNumber.of(2),
             "run" to encode(ApiTaskRunRecord(identity, ApiTaskRunPhase.REPORTED)),
             "level" to JsonString(receipt.level.name), "reportHash" to JsonString(receipt.reportHash),
             "fingerprint" to JsonString(receipt.fingerprint), "profileHash" to JsonString(receipt.profileHash),
-            "branch" to JsonString(intent.branch), "treeHash" to JsonString(intent.treeHash), "commitHash" to JsonString(intent.commitHash))
-        // Никогда не переписываем уже зафиксированное намерение даже теми же данными.
-        if (previous == intent) return@synchronized Outcome.success(Unit)
-        when (val saved = documents.write(acceptanceKey(identity.session), document)) {
+            "branch" to JsonString(intent.branch), "treeHash" to JsonString(intent.treeHash), "commitHash" to JsonString(intent.commitHash),
+            "gatesPassed" to JsonBool(intent.gatesPassed))
+        return when (val saved = documents.write(acceptanceKey(identity.session), document)) {
             is Outcome.Failure -> saved
             is Outcome.Success -> Outcome.success(Unit, saved.diagnostics)
         }
@@ -296,14 +361,17 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
         }
         return try {
             val o = document.content
-            require(o.fields.keys == setOf("format", "version", "run", "level", "reportHash", "fingerprint",
-                "profileHash", "branch", "treeHash", "commitHash"))
+            val v1 = o["version"] == JsonNumber.of(1)
+            val fields = setOf("format", "version", "run", "level", "reportHash", "fingerprint",
+                "profileHash", "branch", "treeHash", "commitHash")
+            require(o.fields.keys == if (v1) fields else fields + "gatesPassed")
             fun text(name: String) = (o[name] as JsonString).value
-            require(text("format") == "dpai.api-task-acceptance" && o["version"] == JsonNumber.of(1))
+            require(text("format") == "dpai.api-task-acceptance" && (v1 || o["version"] == JsonNumber.of(2)))
             require(decode(o["run"] as JsonObject) == ApiTaskRunRecord(identity, ApiTaskRunPhase.REPORTED))
             val receipt = ApiTaskVerificationReceipt(identity, VerifyLevel.valueOf(text("level")), Verdict.PASSED,
                 text("reportHash"), text("fingerprint"), text("profileHash"))
-            Outcome.success(ApiTaskAcceptanceIntent(receipt, text("branch"), text("treeHash"), text("commitHash")))
+            Outcome.success(ApiTaskAcceptanceIntent(receipt, text("branch"), text("treeHash"), text("commitHash"),
+                !v1 && (o["gatesPassed"] as JsonBool).value))
         } catch (_: RuntimeException) {
             Outcome.failure(DiagCode.STORAGE_CORRUPTED, "неверное намерение принятия API-задачи")
         }
@@ -315,11 +383,30 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
      */
     internal fun clearCancelledTaskFence(identity: ApiTaskRunIdentity): Outcome<Unit> = synchronized(lock) {
         val expected = ApiTaskRunRecord(identity, ApiTaskRunPhase.RECONCILE, DiagCode.CANCELLED_BY_USER)
-        when (val run = readLocked(identity.session)) {
-            is Outcome.Failure -> return@synchronized run
-            is Outcome.Success -> if (run.value != expected) return@synchronized conflict()
+        clearTaskFence(expected)
+    }
+
+    internal fun clearFailedTaskFence(run: ApiTaskRunRecord): Outcome<Unit> = synchronized(lock) {
+        if (run.phase != ApiTaskRunPhase.RECONCILE) return@synchronized conflict()
+        clearTaskFence(run)
+    }
+
+    internal fun clearAcceptedTaskFence(intent: ApiTaskAcceptanceIntent): Outcome<Unit> = synchronized(lock) {
+        val identity = intent.receipt.identity
+        when (val saved = readAcceptanceLocked(identity)) {
+            is Outcome.Failure -> return@synchronized saved
+            is Outcome.Success -> if (!intent.gatesPassed || saved.value != intent) return@synchronized conflict()
         }
-        when (val marker = readTaskLocked(identity.task)) {
+        clearTaskFence(ApiTaskRunRecord(identity, ApiTaskRunPhase.REPORTED))
+    }
+
+    private fun clearTaskFence(expected: ApiTaskRunRecord): Outcome<Unit> {
+        val identity = expected.identity
+        when (val run = readLocked(identity.session)) {
+            is Outcome.Failure -> return run
+            is Outcome.Success -> if (run.value != expected) return conflict()
+        }
+        return when (val marker = readTaskLocked(identity.task)) {
             is Outcome.Failure -> marker
             is Outcome.Success -> when (marker.value) {
                 null -> Outcome.success(Unit)
@@ -367,24 +454,26 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
     }
 
     private fun encode(r: ApiTaskRunRecord): JsonObject = with(r.identity) {
-        val encoded = JsonObject.of("format" to JsonString("dpai.api-task-run"), "version" to JsonNumber.of(if (baseHead == null) 1 else 2),
+        val version = when { difficulty != null -> 3; baseHead != null -> 2; else -> 1 }
+        val encoded = JsonObject.of("format" to JsonString("dpai.api-task-run"), "version" to JsonNumber.of(version),
             "project" to JsonString(project.value), "task" to JsonString(task.value), "session" to JsonString(session.value),
             "tree" to JsonString(tree.value), "target" to JsonString(target.value), "model" to model.json(),
             "binding" to JsonString(bindingHash), "phase" to JsonString(r.phase.name), "reason" to (r.reason?.name?.let(::JsonString) ?: JsonNull))
-        if (baseHead == null) encoded else JsonObject(encoded.fields + ("baseHead" to JsonString(baseHead)))
+        JsonObject(encoded.fields + listOfNotNull(baseHead?.let { "baseHead" to JsonString(it) },
+            difficulty?.let { "difficulty" to JsonString(it.name) }))
     }
 
     private fun decode(o: JsonObject): ApiTaskRunRecord {
-        val v2 = o["version"] == JsonNumber.of(2)
+        val version = (o["version"] as JsonNumber).toLongExact()
         val keys = setOf("format", "version", "project", "task", "session", "tree", "target", "model", "binding", "phase", "reason")
-        require(o.fields.keys == if (v2) keys + "baseHead" else keys)
+        require(o.fields.keys == when (version) { 1L -> keys; 2L -> keys + "baseHead"; 3L -> keys + "baseHead" + "difficulty"; else -> error("версия") })
         fun text(name: String) = (o[name] as JsonString).value
-        require(text("format") == "dpai.api-task-run" && (v2 || o["version"] == JsonNumber.of(1)))
+        require(text("format") == "dpai.api-task-run")
         val identity = ApiTaskRunIdentity(
             IdKinds.PROJECT.parse(text("project")).valueOrNull()!!, IdKinds.TASK.parse(text("task")).valueOrNull()!!,
             IdKinds.SESSION.parse(text("session")).valueOrNull()!!, IdKinds.WORKTREE.parse(text("tree")).valueOrNull()!!,
             IdKinds.TARGET.parse(text("target")).valueOrNull()!!, AiModelRef.read(o["model"]!!), text("binding"),
-            if (v2) text("baseHead") else null)
+            if (version == 1L) null else text("baseHead"), if (version == 3L) TaskDifficulty.valueOf(text("difficulty")) else null)
         return ApiTaskRunRecord(identity, ApiTaskRunPhase.valueOf(text("phase")),
             if (o["reason"] == JsonNull) null else DiagCode.valueOf(text("reason")))
     }

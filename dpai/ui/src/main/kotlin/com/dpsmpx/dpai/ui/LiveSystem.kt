@@ -222,7 +222,7 @@ class LiveSystem(
         entries.filter { it.inApp && inAppHost == null }.map { "${it.label}: Linux в приложении не установлен — ходов нет («Targets» → «Linux в приложении»)" } +
         listOfNotNull(
             "проект: его target удалён — задачи не запускаются".takeIf { project != null && projectEntry == null },
-            "проект: у target хода нет каталога Claude — задачи не запускаются".takeIf { project != null && projectEntry != null && working.isEmpty() },
+            "проект: CLI-задачи ждут настроенный слот".takeIf { project != null && projectEntry != null && working.isEmpty() },
         )
     val problems = mutableListOf<Diagnostic>()
 
@@ -267,7 +267,7 @@ class LiveSystem(
                 integrationBranch = project.integrationBranch, remote = remote, contextProfile = contextProfile, contextSources = contextSources,
                 chatArtifactRevision = projectTarget?.let { target -> { task, tree, profile ->
                     WorkspaceLocation.task(project, task, tree).contextRevision(project, target, profile.revision)
-                } })
+                } }, apiTarget = projectTarget?.let { TargetSlot(it.id, emptySet(), it.sessions.coerceIn(TargetForm.SESSIONS), it.label) })
         } else {
             ProjectConfig(HOME_PROJECT, null, null, null)
         }
@@ -479,7 +479,10 @@ class LiveSystem(
         }
     }
 
-    override fun step() {
+    override fun step() = step(null)
+
+    fun step(apiReady: ((com.dpsmpx.dpai.tasks.TaskRecord) -> Unit)?,
+        apiReviewReady: ((com.dpsmpx.dpai.tasks.TaskRecord, com.dpsmpx.dpai.tasks.ReviewRole, Int) -> Unit)? = null) {
         if (externalPause()) return
         if (!probesStarted) {
             probesStarted = true
@@ -522,7 +525,7 @@ class LiveSystem(
             lastGitCheck = clock.now().epochMillis
             orchestrator.checkGit()
         }
-        orchestrator.tick()
+        orchestrator.tick(apiReady, apiReviewReady)
         if (problems.size > MAX_PROBLEMS) problems.subList(0, problems.size - MAX_PROBLEMS).clear()
     }
 
