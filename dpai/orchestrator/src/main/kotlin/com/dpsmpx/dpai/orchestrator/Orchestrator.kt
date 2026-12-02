@@ -1058,18 +1058,18 @@ class Orchestrator(
         val scope = task.scope ?: return denied("нет области записи")
         val g = git ?: return denied("Git недоступен")
         if (run.phase != ApiTaskRunPhase.REPORTED) return denied("нормальный ответ API не подтверждён")
-        val status = when (val observed = g.status(tree.path)) {
+        val (status, fingerprint) = when (val observed = g.apiFingerprint(tree.path, scope)) {
             is Outcome.Failure -> return observed
             is Outcome.Success -> observed.value
         }
-        return ApiTaskResultEvidence.inspect(run, tree.branch, scope, status)
+        return ApiTaskResultEvidence.inspect(run, tree.branch, scope, status, fingerprint)
     }
 
     /**
      * Явно вызванный прогон штатного профиля проверки API-результата.
      * Под замком контура, с повторной сверкой до и после. Не выдаёт
      * полномочий на коммит, не снимает маркер и не меняет состояние задачи:
-     * наблюдаемые пути не являются отпечатком содержимого всех файлов.
+     * отпечаток Git не охватывает всю ФС и игнорируемые файлы.
      */
     fun verifyReportedApiTask(expected: ApiTaskResultEvidence): Outcome<VerificationReport> {
         val identity = expected.run.identity
@@ -1077,7 +1077,7 @@ class Orchestrator(
             is Outcome.Failure -> return checked
             is Outcome.Success -> checked.value
         }
-        if (current != expected) return Outcome.failure(DiagCode.STATE_CONFLICT, "свидетельство API-результата устарело")
+        if (current != expected || current.fingerprint == null) return Outcome.failure(DiagCode.STATE_CONFLICT, "свидетельство API-результата устарело")
         val profile = config.profile ?: return Outcome.failure(DiagCode.VERIFICATION_PROFILE_MISSING, "нет профиля проверки API-задачи")
         if (profile.project != identity.project)
             return Outcome.failure(DiagCode.STATE_CONFLICT, "профиль проверки другого проекта")
@@ -1097,7 +1097,7 @@ class Orchestrator(
         }
         if (after != current)
             return Outcome.failure(DiagCode.STATE_CONFLICT, "наблюдаемое состояние дерева изменилось во время проверки")
-        return when (val saved = ApiTaskRunStore(store).recordVerification(identity, report)) {
+        return when (val saved = ApiTaskRunStore(store).recordVerification(identity, report, current.fingerprint)) {
             is Outcome.Failure -> saved
             is Outcome.Success -> Outcome.success(report, saved.diagnostics)
         }
