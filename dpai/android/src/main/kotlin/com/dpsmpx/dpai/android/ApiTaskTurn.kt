@@ -5,6 +5,7 @@ import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.Redactor
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.hashing.Hashing
+import com.dpsmpx.dpai.core.ids.SessionId
 import com.dpsmpx.dpai.orchestrator.ApiTaskRunIdentity
 import com.dpsmpx.dpai.orchestrator.ApiTaskRunStore
 import com.dpsmpx.dpai.orchestrator.PreparedApiTask
@@ -20,6 +21,39 @@ import com.dpsmpx.dpai.providers.ToolResult
 import com.dpsmpx.dpai.providers.ToolSpec
 import com.dpsmpx.dpai.ui.ApiTaskBinding
 import com.dpsmpx.dpai.ui.ApiTaskFileRuntime
+
+/**
+ * Только локальные сигналы отмены живых ходов. Сессии и владельцев
+ * дерева меняет оркестратор после долговечной сверки, не этот реестр.
+ * Токен отдельный для каждого хода; hooks транспорта вне замка реестра.
+ */
+internal class ApiTaskTurns {
+    private val active = mutableMapOf<SessionId, Cancel>()
+
+    fun <T> run(session: SessionId, parent: Cancel, action: (Cancel) -> Outcome<T>): Outcome<T> {
+        val token = Cancel { parent.cancelled }
+        synchronized(active) {
+            if (session in active) return Outcome.failure(DiagCode.STATE_CONFLICT, "API-ход этой сессии уже выполняется")
+            active[session] = token
+        }
+        try {
+            parent.onCancel { token.cancel() }
+            return action(token)
+        } finally {
+            synchronized(active) {
+                if (active[session] === token) active.remove(session)
+            }
+        }
+    }
+
+    /** Успех означает отправленный сигнал, а не завершённый сетевой ход. */
+    fun requestCancel(session: SessionId): Outcome<Unit> {
+        val token = synchronized(active) { active[session] }
+            ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет активного API-хода этой сессии")
+        token.cancel()
+        return Outcome.success(Unit)
+    }
+}
 
 /** Один инструментальный ход будущей API-сессии. Не меняет состояние задачи и не подтверждает её выполнение. */
 internal object ApiTaskTurn {

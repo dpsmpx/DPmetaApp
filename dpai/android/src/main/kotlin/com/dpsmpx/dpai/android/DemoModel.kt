@@ -88,6 +88,7 @@ class DemoModel(
     private val context: android.content.Context? = null,
 ) {
     private val lock = ReentrantLock()
+    private val apiTaskTurns = ApiTaskTurns()
     private var demo: DemoSystem? = null
     /** Контур выбранного рабочего проекта — его показывают экраны (D-179). */
     private var live: LiveSystem? = null
@@ -641,6 +642,19 @@ class DemoModel(
         cancel: com.dpsmpx.dpai.providers.Cancel,
         beforeMutation: (com.dpsmpx.dpai.providers.ToolCall) -> Outcome<Unit>,
         onText: (String) -> Unit = {},
+    ): Outcome<com.dpsmpx.dpai.providers.ChatReply> = apiTaskTurns.run(prepared.session, cancel) { turnCancel ->
+        runBoundPreparedApiTask(prepared, request, turnCancel, beforeMutation, onText)
+    }
+
+    /** Сигнал живому ходу; не ждёт завершения и не снимает владельца дерева. */
+    internal fun requestApiTaskCancel(session: SessionId): Outcome<Unit> = apiTaskTurns.requestCancel(session)
+
+    private fun runBoundPreparedApiTask(
+        prepared: com.dpsmpx.dpai.orchestrator.PreparedApiTask,
+        request: com.dpsmpx.dpai.providers.ChatRequest,
+        cancel: com.dpsmpx.dpai.providers.Cancel,
+        beforeMutation: (com.dpsmpx.dpai.providers.ToolCall) -> Outcome<Unit>,
+        onText: (String) -> Unit,
     ): Outcome<com.dpsmpx.dpai.providers.ChatReply> = prepared.use {
         val app = context ?: return@use Outcome.failure(DiagCode.STATE_CONFLICT, "нет контекста приложения")
         ModelsStore.init(app)

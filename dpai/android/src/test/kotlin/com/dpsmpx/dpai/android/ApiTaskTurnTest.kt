@@ -155,6 +155,62 @@ class ApiTaskTurnTest {
         assertEquals(com.dpsmpx.dpai.orchestrator.ApiTaskRunPhase.RECONCILE, journal().read(session).valueOrNull()!!.phase)
     }
 
+    @Test fun activeCancellationTargetsOnlyTheSessionAndSettlesBeforeRelease() {
+        val turns = ApiTaskTurns()
+        val parent = Cancel()
+        val other = ids.next(IdKinds.SESSION)
+        val files = runtime()
+        var disconnected = false
+        assertIs<Outcome.Failure>(turns.requestCancel(session))
+        val result = turns.run(session, parent) { token ->
+            token.onCancel { disconnected = true }
+            val p = provider { req, _, run ->
+                assertTrue(req.beforeSend!!.invoke().isSuccess)
+                assertEquals(1, gate.active())
+                assertIs<Outcome.Failure>(turns.requestCancel(other))
+                assertFalse(token.cancelled)
+                assertIs<Outcome.Failure>(turns.run(session, Cancel()) { error("дублирующий ход") })
+                assertTrue(turns.requestCancel(session).isSuccess)
+                assertTrue(disconnected)
+                assertTrue(token.cancelled)
+                assertFalse(parent.cancelled)
+                assertEquals(1, gate.active(), "сигнал не освобождает резерв провайдера")
+                assertTrue(run(call("write_file")).isError)
+                assertIs<Outcome.Failure>(req.beforeSend!!.invoke())
+                reply()
+            }
+            ApiTaskTurn.run(binding, files, p, preparation(), request, token, journal(),
+                { Outcome.success(Unit) }, { error("отменённый ход не запрашивает запись") })
+        }
+        assertEquals(DiagCode.CANCELLED_BY_USER, assertIs<Outcome.Failure>(result).errors.first().code)
+        assertEquals(com.dpsmpx.dpai.orchestrator.ApiTaskRunPhase.RECONCILE, journal().readTask(task).valueOrNull()!!.phase)
+        assertEquals(DiagCode.CANCELLED_BY_USER, journal().readTask(task).valueOrNull()!!.reason)
+        assertEquals("old", dir.resolve("tree/a.kt").toFile().readText())
+        assertEquals(0, gate.active())
+        assertIs<Outcome.Failure>(turns.requestCancel(session))
+    }
+
+    @Test fun parentCancellationAndExceptionDoNotLeaveRegisteredTurn() {
+        val turns = ApiTaskTurns()
+        val parent = Cancel()
+        var disconnected = false
+        assertTrue(turns.run(session, parent) { token ->
+            token.onCancel { disconnected = true }
+            parent.cancel()
+            assertTrue(token.cancelled)
+            assertTrue(disconnected)
+            Outcome.success(Unit)
+        }.isSuccess)
+        kotlin.test.assertFailsWith<IllegalStateException> {
+            turns.run<Unit>(session, Cancel()) { error("fixture") }
+        }
+        assertIs<Outcome.Failure>(turns.requestCancel(session))
+        assertTrue(turns.run(session, Cancel()) { token ->
+            assertFalse(token.cancelled)
+            Outcome.success(Unit)
+        }.isSuccess)
+    }
+
     @Test fun rejectedInitialRouteReleasesPreparationWithoutProviderCall() {
         val files = runtime()
         val p = provider { _, _, _ -> error("провайдер не должен вызываться") }
