@@ -970,8 +970,9 @@ class Orchestrator(
             openSessions(id).any { it.id != session.id })
             return denied("сессия больше не является исполнителем задачи")
         val tree = taskWorktree(id) ?: return denied("дерево задачи исчезло")
-        if (tree != prepared.tree || tree.owner != session.id || tree.repository != config.repository?.id ||
-            config.repository?.target != plan.target || tree.path == config.repository?.root ||
+        val repository = config.repository ?: return denied("репозиторий исчез")
+        if (tree != prepared.tree || tree.owner != session.id || tree.repository != repository.id ||
+            repository.target != plan.target || tree.path == repository.root ||
             tree.branch == config.integrationBranch || plan.target in control.disabledTargets)
             return denied("рабочее дерево или target изменены")
         val profile = when (val p = config.contextProfile()) { is Outcome.Failure -> return p; is Outcome.Success -> p.value }
