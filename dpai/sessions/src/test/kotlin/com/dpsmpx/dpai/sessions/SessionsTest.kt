@@ -182,7 +182,7 @@ class SessionsTest {
         val task = ids.next(IdKinds.TASK)
         val s = newSession(task, key = "задача-1:попытка-1")
         // Повтор того же запроса: та же сессия, событий нет.
-        val again = sessionsLogic.create(state, accounts, ids.next(IdKinds.SESSION), "задача-1:попытка-1", task, state.sessions.getValue(s).slot, state.sessions.getValue(s).target, ProviderSessionId.newUuid(RandomSource.seeded(1)), clock.now())
+        val again = sessionsLogic.create(state, accounts, ids.next(IdKinds.SESSION), "задача-1:попытка-1", task, requireNotNull(state.sessions.getValue(s).slot), state.sessions.getValue(s).target, ProviderSessionId.newUuid(RandomSource.seeded(1)), clock.now())
         assertEquals(s, again.valueOrNull()!!.session)
         assertEquals(emptyList(), again.valueOrNull()!!.events)
         assertTrue(again.diagnostics.any { it.code == DiagCode.SESSION_ALREADY_EXISTS })
@@ -198,9 +198,9 @@ class SessionsTest {
         val lease = accountsLogic.lease(accounts, cont, task, clock.now()).valueOrNull()!!
         accounts = Accounts.applyAll(accounts, lease.events)
         val target = accounts.slots.getValue(lease.slot).targetId
-        val c1 = sessionsLogic.create(state, accounts, cont, "задача-1:продолжение", task, lease.slot, target, prev.provider, clock.now(), continues = s).valueOrNull()!!
+        val c1 = sessionsLogic.create(state, accounts, cont, "задача-1:продолжение", task, lease.slot, target, requireNotNull(prev.provider), clock.now(), continues = s).valueOrNull()!!
         apply(c1.events)
-        val c2 = sessionsLogic.create(state, accounts, ids.next(IdKinds.SESSION), "задача-1:продолжение-повтор", task, lease.slot, target, prev.provider, clock.now(), continues = s)
+        val c2 = sessionsLogic.create(state, accounts, ids.next(IdKinds.SESSION), "задача-1:продолжение-повтор", task, lease.slot, target, requireNotNull(prev.provider), clock.now(), continues = s)
         assertEquals(cont, c2.valueOrNull()!!.session, "второе продолжение той же сессии — то же")
         scenarios[cont] = MockScenario.SUCCESS
         step(driver.launch(state, accounts, cont, ClaudeRequest("продолжай")))
@@ -213,7 +213,7 @@ class SessionsTest {
     fun sessionCannotUseAnotherSessionsSlot() {
         val (slotA, slotB) = slots(2)
         val a = newSession()
-        val aSlot = state.sessions.getValue(a).slot
+        val aSlot = requireNotNull(state.sessions.getValue(a).slot)
         val other = if (aSlot == slotA) slotB else slotA
         // Создать сессию на неарендованном ею слоте нельзя.
         val stray = ids.next(IdKinds.SESSION)
@@ -306,7 +306,7 @@ class SessionsTest {
         val json = CanonicalJson.write(SessionCodec.encodeState(state))
         assertEquals(state, SessionCodec.decodeState(JsonParser().parse(json).valueOrNull() as JsonObject).valueOrNull())
         val work = state.sessions.getValue(id).copy(review = null)
-        val v3 = CanonicalJson.write(SessionCodec.encodeState(SessionsState(mapOf(id to work)))).replace("\"version\":${SessionCodec.STATE_VERSION}", "\"version\":3")
+        val v3 = CanonicalJson.write(SessionCodec.encodeState(SessionsState(mapOf(id to work)))).replace("\"version\":5", "\"version\":3")
         assertEquals(work, SessionCodec.decodeState(JsonParser().parse(v3).valueOrNull() as JsonObject).valueOrNull()!!.sessions.getValue(id))
     }
 
@@ -339,7 +339,7 @@ class SessionsTest {
         assertEquals(state, SessionCodec.decodeState(JsonParser().parse(json).valueOrNull() as JsonObject).valueOrNull())
         // Снимок v1 (до D-40) читается: расхода в нём нет.
         val bare = SessionsState(state.sessions.mapValues { it.value.copy(usage = UsageTotals.EMPTY) })
-        val v1 = CanonicalJson.write(SessionCodec.encodeState(bare)).replace("\"version\":${SessionCodec.STATE_VERSION}", "\"version\":1")
+        val v1 = CanonicalJson.write(SessionCodec.encodeState(bare)).replace("\"version\":5", "\"version\":1")
         assertEquals(bare, SessionCodec.decodeState(JsonParser().parse(v1).valueOrNull() as JsonObject).valueOrNull())
     }
 
@@ -383,7 +383,7 @@ class SessionsTest {
         assertEquals(state, SessionCodec.decodeState(JsonParser().parse(json).valueOrNull() as JsonObject).valueOrNull())
         // Снимок v2 (D-40, до D-41) читается: инструментов в нём нет.
         val noTools = SessionsState(state.sessions.mapValues { it.value.copy(usage = it.value.usage.copy(tools = ToolTotals.EMPTY)) })
-        val v2 = CanonicalJson.write(SessionCodec.encodeState(noTools)).replace("\"version\":${SessionCodec.STATE_VERSION}", "\"version\":2")
+        val v2 = CanonicalJson.write(SessionCodec.encodeState(noTools)).replace("\"version\":5", "\"version\":2")
         assertEquals(noTools, SessionCodec.decodeState(JsonParser().parse(v2).valueOrNull() as JsonObject).valueOrNull())
         // Испорченный замер — ошибка чтения, а не нули.
         val bad = SessionCodec.payload(SessionEvent.TurnTools(s, 3, t2, clock.now())).let { p ->
