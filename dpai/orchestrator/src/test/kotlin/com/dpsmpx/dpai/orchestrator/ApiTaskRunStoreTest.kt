@@ -87,6 +87,42 @@ class ApiTaskRunStoreTest {
         assertIs<Outcome.Failure>(store().begin(run.copy(session = ids.next(IdKinds.SESSION))))
     }
 
+    @Test fun acceptancePinsOnePassedReceiptAndCommitAcrossRestart() {
+        val run = identity.copy(baseHead = "c".repeat(40))
+        val fingerprint = "e".repeat(64)
+        val profileHash = "9".repeat(64)
+        val report = VerificationReport(run.project, VerifyLevel.FULL, run.baseHead, emptyList(), Verdict.PASSED, emptyList())
+        val receipt = ApiTaskVerificationReceipt(run, report.level, report.verdict, report.hash.hex, fingerprint, profileHash)
+        val intent = ApiTaskAcceptanceIntent(receipt, "task/api", "d".repeat(40), "f".repeat(40))
+        assertIs<Outcome.Success<*>>(store().begin(run))
+        assertIs<Outcome.Failure>(store().beginAcceptance(intent))
+        assertIs<Outcome.Success<*>>(store().settle(run, null))
+        assertIs<Outcome.Failure>(store().beginAcceptance(intent))
+        assertIs<Outcome.Success<*>>(store().recordVerification(run, report, fingerprint, profileHash))
+        assertIs<Outcome.Failure>(store().beginAcceptance(intent.copy(receipt = receipt.copy(reportHash = "0".repeat(64)))))
+        val raw = NioVfs(dir)
+        val failing = object : com.dpsmpx.dpai.storage.vfs.Vfs by raw {
+            override fun write(path: String, bytes: ByteArray) {
+                if (path.contains("api-accept-")) throw java.io.IOException("simulated failure")
+                raw.write(path, bytes)
+            }
+        }
+        assertIs<Outcome.Failure>(ApiTaskRunStore(DocumentStore(failing, "runs")).beginAcceptance(intent))
+        assertEquals(null, store().readAcceptance(run).valueOrNull())
+        assertIs<Outcome.Success<*>>(store().beginAcceptance(intent))
+        assertEquals(intent, store().readAcceptance(run).valueOrNull())
+        assertIs<Outcome.Success<*>>(store().beginAcceptance(intent))
+        assertIs<Outcome.Failure>(store().beginAcceptance(intent.copy(commitHash = "b".repeat(40))))
+        assertIs<Outcome.Failure>(store().invalidateVerification(run))
+        assertIs<Outcome.Failure>(store().recordVerification(run, report, fingerprint, profileHash))
+        assertIs<Outcome.Failure>(store().begin(run.copy(session = ids.next(IdKinds.SESSION))))
+        assertIs<Outcome.Failure>(store().clearCancelledTaskFence(run))
+        dir.resolve("runs/api-accept-" + run.session.value.lowercase()).toFile().writeText("broken")
+        assertIs<Outcome.Failure>(store().readAcceptance(run))
+        assertIs<Outcome.Failure>(store().beginAcceptance(intent))
+        assertIs<Outcome.Failure>(store().invalidateVerification(run))
+    }
+
     @Test fun interruptedReverificationNeverResurrectsPreviousPassedReceipt() {
         val run = identity.copy(baseHead = "c".repeat(40))
         val fingerprint = "e".repeat(64)

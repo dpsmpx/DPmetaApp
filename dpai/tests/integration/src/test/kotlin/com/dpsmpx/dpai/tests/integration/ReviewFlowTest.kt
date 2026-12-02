@@ -282,6 +282,18 @@ class ReviewFlowTest {
         val commitObject = orchestrator.prepareVerifiedApiCommit(receiptForCommit).valueOrNull()!!
         assertTrue(commitObject.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}")))
         assertTrue(commitObject != prepared.baseHead)
+        assertTrue(orchestrator.recordVerifiedApiAcceptance(receiptForCommit, prepared.baseHead!!) is Outcome.Failure)
+        val intent = orchestrator.recordVerifiedApiAcceptance(receiptForCommit, commitObject).valueOrNull()!!
+        assertEquals(commitObject, intent.commitHash)
+        assertEquals(capturedTree, intent.treeHash)
+        assertEquals(intent, prepared.journal.readAcceptance(receiptForCommit.identity).valueOrNull())
+        assertEquals(intent, orchestrator.recordVerifiedApiAcceptance(receiptForCommit, commitObject).valueOrNull())
+        assertTrue(orchestrator.prepareVerifiedApiCommit(receiptForCommit) is Outcome.Failure)
+        assertTrue(orchestrator.stageReportedApiTask(staged) is Outcome.Failure)
+        assertTrue(orchestrator.verifyReportedApiTask(staged) is Outcome.Failure)
+        boot()
+        orchestrator.recover { null }
+        assertEquals(intent, prepared.journal.readAcceptance(receiptForCommit.identity).valueOrNull())
         assertEquals(prepared.session, orchestrator.taskWorktree(task)!!.owner)
         assertEquals(com.dpsmpx.dpai.orchestrator.ApiTaskRunPhase.REPORTED, prepared.journal.readTask(task).valueOrNull()!!.phase)
         assertEquals(staged, orchestrator.inspectReportedApiTask(prepared.session, bindingHash, requireStaged = true).valueOrNull())

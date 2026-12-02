@@ -62,6 +62,26 @@ data class ApiTaskVerificationReceipt(
     val profileHash: String,
 )
 
+/**
+ * Намерение закрепить именно этот проверенный объект. Не доказывает
+ * продвижение ветки, прохождение automation gates или завершение задачи.
+ */
+data class ApiTaskAcceptanceIntent(
+    val receipt: ApiTaskVerificationReceipt,
+    val branch: String,
+    val treeHash: String,
+    val commitHash: String,
+) {
+    init {
+        require(receipt.identity.baseHead != null && receipt.verdict == Verdict.PASSED)
+        require(listOf(receipt.reportHash, receipt.fingerprint, receipt.profileHash).all { it.matches(Regex("[a-f0-9]{64}")) })
+        require(branch.isNotBlank() && branch.length <= 1024 && !branch.startsWith("-") && branch.none(Char::isISOControl))
+        require(ApiTaskRunIdentity.validHead(treeHash) && ApiTaskRunIdentity.validHead(commitHash))
+        require(treeHash.length == receipt.identity.baseHead.length && commitHash.length == treeHash.length)
+        require(commitHash != receipt.identity.baseHead && commitHash != treeHash)
+    }
+}
+
 /** Точный порядок и параметры шагов, без сохранения самих команд в свидетельстве. */
 internal fun apiVerificationProfileHash(project: ProjectId, level: VerifyLevel, steps: List<VerifyStep>): String =
     Hashing.sha256(JsonObject.of(
@@ -143,6 +163,10 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
      * после сбоя записи тоже должно быть отказом, а не PASSED.
      */
     internal fun invalidateVerification(identity: ApiTaskRunIdentity): Outcome<Unit> = synchronized(lock) {
+        when (val intent = readAcceptanceLocked(identity)) {
+            is Outcome.Failure -> return@synchronized intent
+            is Outcome.Success -> if (intent.value != null) return@synchronized conflict()
+        }
         when (val run = readTaskLocked(identity.task)) {
             is Outcome.Failure -> return@synchronized run
             is Outcome.Success -> if (run.value != ApiTaskRunRecord(identity, ApiTaskRunPhase.REPORTED))
@@ -159,6 +183,10 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
 
     /** Свидетельство проверочного прогона, не разрешение на снятие маркера. */
     fun recordVerification(identity: ApiTaskRunIdentity, report: com.dpsmpx.dpai.verification.VerificationReport, fingerprint: String, profileHash: String): Outcome<Unit> = synchronized(lock) {
+        when (val intent = readAcceptanceLocked(identity)) {
+            is Outcome.Failure -> return@synchronized intent
+            is Outcome.Success -> if (intent.value != null) return@synchronized conflict()
+        }
         when (val run = readTaskLocked(identity.task)) {
             is Outcome.Failure -> return@synchronized run
             is Outcome.Success -> {
@@ -223,6 +251,61 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
             Outcome.success(ApiTaskVerificationReceipt(identity, level, verdict, hash, fingerprint, profileHash))
         } catch (_: RuntimeException) {
             Outcome.failure(DiagCode.STORAGE_CORRUPTED, "неверное свидетельство API-проверки")
+        }
+    }
+
+    /** Чтение намерения не зависит от текущего HEAD: он мог уже измениться. */
+    fun readAcceptance(identity: ApiTaskRunIdentity): Outcome<ApiTaskAcceptanceIntent?> = synchronized(lock) {
+        readAcceptanceLocked(identity)
+    }
+
+    /** Только точное актуальное PASSED; повтор допустим лишь для той же записи. */
+    internal fun beginAcceptance(intent: ApiTaskAcceptanceIntent): Outcome<Unit> = synchronized(lock) {
+        val receipt = intent.receipt
+        val identity = receipt.identity
+        val previous = when (val existing = readAcceptanceLocked(identity)) {
+            is Outcome.Failure -> return@synchronized existing
+            is Outcome.Success -> existing.value
+        }
+        if (previous != null && previous != intent) return@synchronized conflict()
+        when (val saved = readVerification(identity, receipt.fingerprint, receipt.profileHash)) {
+            is Outcome.Failure -> return@synchronized saved
+            is Outcome.Success -> if (saved.value != receipt) return@synchronized conflict()
+        }
+        val document = JsonObject.of("format" to JsonString("dpai.api-task-acceptance"), "version" to JsonNumber.of(1),
+            "run" to encode(ApiTaskRunRecord(identity, ApiTaskRunPhase.REPORTED)),
+            "level" to JsonString(receipt.level.name), "reportHash" to JsonString(receipt.reportHash),
+            "fingerprint" to JsonString(receipt.fingerprint), "profileHash" to JsonString(receipt.profileHash),
+            "branch" to JsonString(intent.branch), "treeHash" to JsonString(intent.treeHash), "commitHash" to JsonString(intent.commitHash))
+        // Никогда не переписываем уже зафиксированное намерение даже теми же данными.
+        if (previous == intent) return@synchronized Outcome.success(Unit)
+        when (val saved = documents.write(acceptanceKey(identity.session), document)) {
+            is Outcome.Failure -> saved
+            is Outcome.Success -> Outcome.success(Unit, saved.diagnostics)
+        }
+    }
+
+    private fun readAcceptanceLocked(identity: ApiTaskRunIdentity): Outcome<ApiTaskAcceptanceIntent?> {
+        val document = when (val result = documents.read(acceptanceKey(identity.session))) {
+            is Outcome.Failure -> return result
+            is Outcome.Success -> {
+                if (result.diagnostics.any { it.code == DiagCode.STORAGE_RECOVERED_LKG } || result.value?.fromLastKnownGood == true)
+                    return Outcome.failure(DiagCode.STORAGE_CORRUPTED, "версия намерения принятия восстановлена; требуется сверка")
+                result.value ?: return Outcome.success(null)
+            }
+        }
+        return try {
+            val o = document.content
+            require(o.fields.keys == setOf("format", "version", "run", "level", "reportHash", "fingerprint",
+                "profileHash", "branch", "treeHash", "commitHash"))
+            fun text(name: String) = (o[name] as JsonString).value
+            require(text("format") == "dpai.api-task-acceptance" && o["version"] == JsonNumber.of(1))
+            require(decode(o["run"] as JsonObject) == ApiTaskRunRecord(identity, ApiTaskRunPhase.REPORTED))
+            val receipt = ApiTaskVerificationReceipt(identity, VerifyLevel.valueOf(text("level")), Verdict.PASSED,
+                text("reportHash"), text("fingerprint"), text("profileHash"))
+            Outcome.success(ApiTaskAcceptanceIntent(receipt, text("branch"), text("treeHash"), text("commitHash")))
+        } catch (_: RuntimeException) {
+            Outcome.failure(DiagCode.STORAGE_CORRUPTED, "неверное намерение принятия API-задачи")
         }
     }
 
@@ -309,6 +392,7 @@ class ApiTaskRunStore(private val documents: DocumentStore) {
     private fun <T> conflict(): Outcome<T> = Outcome.failure(DiagCode.STATE_CONFLICT, "намерение API-сессии уже существует или не соответствует ходу")
     private fun key(session: SessionId) = "api-run-" + session.value.lowercase()
     private fun verificationKey(session: SessionId) = "api-verify-" + session.value.lowercase()
+    private fun acceptanceKey(session: SessionId) = "api-accept-" + session.value.lowercase()
     private fun taskKey(task: TaskId) = "api-task-" + task.value.lowercase()
 
     companion object { private val lock = Any() }
