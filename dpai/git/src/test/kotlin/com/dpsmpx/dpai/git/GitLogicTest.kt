@@ -69,6 +69,21 @@ class GitLogicTest {
         assertIs<Outcome.Failure>(c.argv(GitOp.API_UNTRACKED_DIFF, "/project", listOf("./a", "./b"), clock.now()))
     }
 
+    @Test fun apiCommitTreeUsesExactObjectsAndMessageOnStdin() {
+        val c = GitCommands(ApprovalLedger())
+        val tree = "a".repeat(40)
+        val parent = "b".repeat(40)
+        val argv = c.argv(GitOp.API_COMMIT_TREE, "/project", listOf(tree, parent, "private message"), clock.now()).valueOrNull()!!
+        assertEquals(listOf("commit-tree", tree, "-p", parent, "--no-gpg-sign", "-F", "-"), argv.takeLast(7))
+        assertTrue("private message" !in argv && "--no-replace-objects" in argv)
+        assertIs<Outcome.Failure>(c.argv(GitOp.API_COMMIT_TREE, "/project", listOf(tree, "HEAD", "message"), clock.now()))
+        assertIs<Outcome.Failure>(c.argv(GitOp.API_COMMIT_TREE, "/project", listOf(tree, parent, ""), clock.now()))
+        val shape = c.argv(GitOp.API_COMMIT_SHAPE, "/project", listOf(parent), clock.now()).valueOrNull()!!
+        assertTrue("--no-replace-objects" in shape && "--no-optional-locks" in shape)
+        assertTrue("--format=%T%n%P" in shape)
+        assertIs<Outcome.Failure>(c.argv(GitOp.API_COMMIT_SHAPE, "/project", listOf("HEAD"), clock.now()))
+    }
+
     @Test fun apiTreeDiffRequiresExactObjectIds() {
         val c = GitCommands(ApprovalLedger())
         val head = "a".repeat(40)
@@ -170,6 +185,8 @@ class GitLogicTest {
                 GitOp.DIFF_FILES -> listOf("a".repeat(40), "./file")
                 GitOp.API_UNTRACKED_DIFF -> listOf("./file")
                 GitOp.API_TREE_DIFF -> listOf("a".repeat(40), "b".repeat(40))
+                GitOp.API_COMMIT_TREE -> listOf("a".repeat(40), "b".repeat(40), "message")
+                GitOp.API_COMMIT_SHAPE -> listOf("a".repeat(40))
                 else -> emptyList()
             }
             val argv = c.argv(op, "/w", args, clock.now()).valueOrNull() ?: error("$op")

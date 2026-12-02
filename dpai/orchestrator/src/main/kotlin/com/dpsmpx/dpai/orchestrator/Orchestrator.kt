@@ -1220,6 +1220,40 @@ class Orchestrator(
     }
 
     /**
+     * Создаёт объект коммита проверенного дерева без изменения ссылки.
+     * Не является разрешением на принятие: ещё нужны automation gates,
+     * долговечное намерение и CAS продвижения ветки. Вызов под замком.
+     */
+    fun prepareVerifiedApiCommit(expected: ApiTaskVerificationReceipt): Outcome<String> {
+        val identity = expected.identity
+        val before = when (val checked = inspectVerifiedApiTask(identity.session, identity.bindingHash, requireStaged = true)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value
+        }
+        if (before != expected)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "свидетельство проверенного индекса устарело")
+        val hash = when (val captured = materializeVerifiedApiTree(identity.session, identity.bindingHash)) {
+            is Outcome.Failure -> return captured
+            is Outcome.Success -> captured.value
+        }
+        val tree = taskWorktree(identity.task) ?: return Outcome.failure(DiagCode.WORKTREE_MISSING, "нет дерева API-задачи")
+        val task = tasks.tasks[identity.task] ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет задачи")
+        val base = identity.baseHead ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет исходного HEAD")
+        val g = git ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "Git недоступен")
+        val commit = when (val created = g.apiCommitTree(worktrees, tree.id, identity.session, hash, base, "dpai: ${task.title}")) {
+            is Outcome.Failure -> return created
+            is Outcome.Success -> created.value
+        }
+        val after = when (val checked = inspectVerifiedApiTask(identity.session, identity.bindingHash, requireStaged = true)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value
+        }
+        if (after != before)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "свидетельство изменилось при создании объекта коммита")
+        return Outcome.success(commit)
+    }
+
+    /**
      * Отмена до записи сетевого намерения. Только с исходной подготовкой,
      * после её закрытия и выхода исполнителя; не выводится из отсутствия
      * документа при восстановлении. Под замком основного контура.

@@ -153,6 +153,12 @@ class GitServiceTest {
         assertTrue(git.checkApiTree(path, scope, head, treeHash, staged.second).isSuccess)
         assertIs<Outcome.Failure>(git.checkApiTree(path, scope, head, head, staged.second))
         assertIs<Outcome.Failure>(git.checkApiTree(path, scope, head, treeHash, "0".repeat(64)))
+        assertIs<Outcome.Failure>(git.apiCommitTree(state, wt, ids.next(IdKinds.SESSION), treeHash, head, "test"))
+        val commit = git.apiCommitTree(state, wt, session, treeHash, head, "test").valueOrNull()!!
+        assertTrue(git.checkApiCommit(path, commit, treeHash, head).isSuccess)
+        assertIs<Outcome.Failure>(git.checkApiCommit(path, commit, head, head))
+        assertIs<Outcome.Failure>(git.checkApiCommit(path, commit, treeHash, commit))
+        assertEquals(head, git.status(path).valueOrNull()!!.head)
         assertEquals(staged, git.apiFingerprint(path, scope, requireStaged = true).valueOrNull())
         File(path, "a[1].txt").appendText("unstaged\n")
         assertIs<Outcome.Failure>(git.checkApiTree(path, scope, head, treeHash, staged.second))

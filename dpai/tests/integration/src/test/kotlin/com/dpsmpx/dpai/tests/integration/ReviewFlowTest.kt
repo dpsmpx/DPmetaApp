@@ -277,6 +277,13 @@ class ReviewFlowTest {
         val capturedTree = orchestrator.materializeVerifiedApiTree(prepared.session, bindingHash).valueOrNull()!!
         assertTrue(capturedTree.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}")))
         assertEquals(capturedTree, orchestrator.materializeVerifiedApiTree(prepared.session, bindingHash).valueOrNull())
+        val receiptForCommit = orchestrator.inspectVerifiedApiTask(prepared.session, bindingHash, requireStaged = true).valueOrNull()!!
+        assertTrue(orchestrator.prepareVerifiedApiCommit(receiptForCommit.copy(reportHash = "0".repeat(64))) is Outcome.Failure)
+        val commitObject = orchestrator.prepareVerifiedApiCommit(receiptForCommit).valueOrNull()!!
+        assertTrue(commitObject.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}")))
+        assertTrue(commitObject != prepared.baseHead)
+        assertEquals(prepared.session, orchestrator.taskWorktree(task)!!.owner)
+        assertEquals(com.dpsmpx.dpai.orchestrator.ApiTaskRunPhase.REPORTED, prepared.journal.readTask(task).valueOrNull()!!.phase)
         assertEquals(staged, orchestrator.inspectReportedApiTask(prepared.session, bindingHash, requireStaged = true).valueOrNull())
         assertEquals(prepared.baseHead, staged.head)
         assertEquals(original, readme.readText())

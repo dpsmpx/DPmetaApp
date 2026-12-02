@@ -31,7 +31,7 @@ class GitService(private val host: ProcessHost, private val commands: GitCommand
     fun run(op: GitOp, path: String, args: List<String> = emptyList(), approval: Approval? = null, maxStdoutChars: Int = 1024 * 1024,
         allowTruncated: Boolean = false, timeoutOverride: Duration? = null): Outcome<Completed> =
         commands.argv(op, path, args, clock.now(), approval).then { argv ->
-            host.run(ProcessSpec(argv, stdin = if (op == GitOp.COMMIT) args.single() else null), timeoutOverride ?: timeout, maxStdoutChars = maxStdoutChars).then { done ->
+            host.run(ProcessSpec(argv, stdin = when (op) { GitOp.COMMIT -> args.single(); GitOp.API_COMMIT_TREE -> args.last(); else -> null }), timeoutOverride ?: timeout, maxStdoutChars = maxStdoutChars).then { done ->
                 if (done.truncated && !op.writes && !allowTruncated) {
                     // Частичный diff/log не доказывает, что ревью увидело все изменения (O-05).
                     Outcome.failure(DiagCode.GIT_OUTPUT_INVALID, "вывод Git больше предела; полный результат неизвестен", path)
@@ -170,6 +170,29 @@ class GitService(private val host: ProcessHost, private val commands: GitCommand
                 Outcome.failure(DiagCode.GIT_OUTPUT_INVALID, "Git не вернул точный хеш дерева индекса")
             else Outcome.success(hash)
         }
+
+    /** Проверяет единственного родителя и tree-object по неизменяемому хешу коммита. */
+    fun checkApiCommit(path: String, commit: String, treeHash: String, parent: String): Outcome<Unit> =
+        run(GitOp.API_COMMIT_SHAPE, path, listOf(commit)).then { done ->
+            if (done.stdout == listOf(treeHash, parent)) Outcome.success(Unit)
+            else Outcome.failure(DiagCode.GIT_OUTPUT_INVALID, "коммит не соответствует точному дереву и родителю")
+        }
+
+    /** Создаёт только объект, не меняет HEAD, индекс и refs. */
+    fun apiCommitTree(state: WorktreesState, worktree: WorktreeId, session: SessionId,
+        treeHash: String, parent: String, message: String): Outcome<String> {
+        val owner = when (val checked = Worktrees.checkWriter(state, worktree, session)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value
+        }
+        val hash = when (val result = write(state, worktree, session, GitOp.API_COMMIT_TREE, listOf(treeHash, parent, message))) {
+            is Outcome.Failure -> return result
+            is Outcome.Success -> result.value.takeUnless { it.truncated }?.stdout?.singleOrNull()
+                ?.takeIf { it.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}")) }
+                ?: return Outcome.failure(DiagCode.GIT_OUTPUT_INVALID, "Git не вернул точный хеш коммита")
+        }
+        return checkApiCommit(owner.path, hash, treeHash, parent).then { Outcome.success(hash) }
+    }
 
     /** Изменение дерева сессией: только владелец; чтение — любому. */
     fun write(state: WorktreesState, worktree: WorktreeId, session: SessionId, op: GitOp, args: List<String> = emptyList(), approval: Approval? = null): Outcome<Completed> {
