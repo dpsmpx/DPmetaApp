@@ -910,6 +910,7 @@ class Orchestrator(
         }
         if (plan != expected) return Outcome.failure(DiagCode.STATE_CONFLICT, "маршрут, факты или задача изменились после выбора")
         val store = documents ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет хранилища API-намерений")
+        val g = git ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет Git для подготовки API-задачи")
         val task = plan.task.id
         val session = ids.next(IdKinds.SESSION)
         val reservation = when (val reserved = aiAdmission.prepareApi("task:" + session.value, plan.model, plan.modeRevision)) {
@@ -930,6 +931,15 @@ class Orchestrator(
                 failLaunch(task, session, DiagCode.WORKTREE_MISSING, countAttempt = false)
                 return Outcome.failure(DiagCode.WORKTREE_MISSING, "изолированное дерево не подготовлено")
             }
+            val status = when (val observed = g.status(path)) {
+                is Outcome.Failure -> { failLaunch(task, session, DiagCode.GIT_COMMAND_FAILED, countAttempt = false); return observed }
+                is Outcome.Success -> observed.value
+            }
+            val baseHead = status.head
+            if (baseHead == null || !ApiTaskRunIdentity.validHead(baseHead) || status.branch != tree.branch || !status.clean) {
+                failLaunch(task, session, DiagCode.STATE_CONFLICT, countAttempt = false)
+                return Outcome.failure(DiagCode.STATE_CONFLICT, "для первого API-хода требуется чистое дерево с подтверждённым HEAD")
+            }
             val started = when (val e = tasksLogic.start(tasks, task, clock.now())) {
                 is Outcome.Failure -> { failLaunch(task, session, DiagCode.STATE_CONFLICT, countAttempt = false); return e }
                 is Outcome.Success -> e.value
@@ -944,7 +954,7 @@ class Orchestrator(
             }
             lastWaiting.remove(task)
             handed = true
-            return Outcome.success(PreparedApiTask(plan, session, tree, reservation, ApiTaskRunStore(store)))
+            return Outcome.success(PreparedApiTask(plan, session, tree, reservation, ApiTaskRunStore(store), baseHead))
         } finally {
             if (!handed) reservation.close()
         }
@@ -993,11 +1003,66 @@ class Orchestrator(
             is Outcome.Success -> run.value?.let {
                 if (it.phase != ApiTaskRunPhase.STARTED || it.identity.project != plan.project ||
                     it.identity.task != id || it.identity.session != session.id || it.identity.tree != tree.id ||
-                    it.identity.target != plan.target || it.identity.model != plan.model)
+                    it.identity.target != plan.target || it.identity.model != plan.model || it.identity.baseHead != prepared.baseHead)
                     return denied("намерение API-задачи не соответствует живому ходу")
             }
         }
         return Outcome.success(Unit)
+    }
+
+    /** Проверка непосредственно перед первым сетевым запросом; изменение HEAD или грязное дерево — отказ. */
+    fun checkPreparedApiBaseline(prepared: PreparedApiTask): Outcome<Unit> {
+        val tree = taskWorktree(prepared.plan.task.id)
+        if (tree == null || tree != prepared.tree || tree.owner != prepared.session)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "дерево API-задачи изменилось")
+        val g = git ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "Git недоступен")
+        return when (val status = g.status(tree.path)) {
+            is Outcome.Failure -> status
+            is Outcome.Success -> if (status.value.clean && status.value.head == prepared.baseHead && status.value.branch == tree.branch)
+                Outcome.success(Unit)
+            else Outcome.failure(DiagCode.STATE_CONFLICT, "исходный HEAD или чистота дерева API-задачи изменены")
+        }
+    }
+
+    /**
+     * Сверка нормального ответа, только чтение. Не освобождает дерево,
+     * не запускает проверочные команды и не меняет RUNNING.
+     * expectedBindingHash собирает доверенный адаптер из свежей привязки места.
+     */
+    fun inspectReportedApiTask(session: SessionId, expectedBindingHash: String): Outcome<ApiTaskResultEvidence> {
+        fun denied(message: String): Outcome<ApiTaskResultEvidence> = Outcome.failure(DiagCode.STATE_CONFLICT, message)
+        if (journal.isBroken || pending != null || externalPause() || aiAdmission.active() != 0)
+            return denied("контур или модель ещё заняты")
+        val record = sessions.sessions[session] ?: return denied("API-сессия отсутствует")
+        val model = record.apiModel ?: return denied("сессия не API")
+        val task = tasks.tasks[record.task] ?: return denied("задача отсутствует")
+        if (task.state != TaskState.RUNNING || task.held || task.archived ||
+            record.state !in setOf(SessionState.RUNNING, SessionState.RECOVERY_PENDING) ||
+            openSessions(task.id).any { it.id != session })
+            return denied("состояние задачи не допускает сверку")
+        val repository = config.repository ?: return denied("репозиторий отсутствует")
+        val tree = taskWorktree(task.id) ?: return denied("дерево отсутствует")
+        if (tree.removed || tree.owner != session || tree.repository != repository.id ||
+            record.target != repository.target || tree.path == repository.root || tree.branch == config.integrationBranch)
+            return denied("дерево больше не принадлежит исходной API-сессии")
+        val store = documents ?: return denied("нет хранилища намерений")
+        val run = when (val result = ApiTaskRunStore(store).readTask(task.id)) {
+            is Outcome.Failure -> return result
+            is Outcome.Success -> result.value ?: return denied("намерение API-сессии отсутствует")
+        }
+        val identity = run.identity
+        if (identity.project != config.project || identity.task != task.id || identity.session != session ||
+            identity.tree != tree.id || identity.target != record.target || identity.model != model ||
+            identity.bindingHash != expectedBindingHash)
+            return denied("долговечное намерение не соответствует исходной привязке")
+        val scope = task.scope ?: return denied("нет области записи")
+        val g = git ?: return denied("Git недоступен")
+        if (run.phase != ApiTaskRunPhase.REPORTED) return denied("нормальный ответ API не подтверждён")
+        val status = when (val observed = g.status(tree.path)) {
+            is Outcome.Failure -> return observed
+            is Outcome.Success -> observed.value
+        }
+        return ApiTaskResultEvidence.inspect(run, tree.branch, scope, status)
     }
 
     private fun apiRouteOverlapAllows(task: TaskRecord): Boolean {
