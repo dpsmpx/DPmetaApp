@@ -199,6 +199,10 @@ class ReviewFlowTest {
         other.release()
         orchestrator.prepareApiLaunch(plan, profiles, facts).valueOrNull()!!.use { ready ->
             assertEquals(1, gate.active())
+            assertTrue(orchestrator.checkPreparedApiTask(ready, profiles).isSuccess)
+            assertTrue(orchestrator.checkPreparedApiTask(ready, emptyList()) is Outcome.Failure)
+            assertTrue(orchestrator.checkPreparedApiTask(ready, listOf(p.copy(capabilities = caps.copy(contextTokens = com.dpsmpx.dpai.core.measure.Measure.observed(16000L))))) is Outcome.Failure)
+            assertTrue(orchestrator.checkPreparedApiTask(ready.copy(tree = ready.tree.copy(path = "/wrong")), profiles) is Outcome.Failure)
             assertEquals(ready.session, ready.tree.owner)
             assertTrue(File(ready.tree.path, "README.md").isFile)
             val record = orchestrator.sessions.sessions.getValue(ready.session)
