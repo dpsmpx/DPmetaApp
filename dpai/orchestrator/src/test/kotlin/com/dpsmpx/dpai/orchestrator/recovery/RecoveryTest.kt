@@ -178,6 +178,11 @@ class RecoveryTest {
         assertEquals(TaskState.READY, Tasks.applyAll(ts, report.taskFixes).tasks.getValue(task).state)
         assertEquals(1, report.questions.size, "чужой процесс — вопрос пользователю, а не самовольная остановка")
         assertEquals(DiagCode.ORPHAN_FOUND, report.questions.single().code)
+        val fenced = OrphanScan(com.dpsmpx.dpai.accounts.Accounts(), tasks).scan(h.sessions, accounts, ts, wt, setOf(strayRun), h.clock.now(),
+            protectedTasks = setOf(task), protectedTrees = setOf(tree))
+        assertEquals(1, fenced.accountFixes.size, "не связанная с API аренда освобождается штатно")
+        assertTrue(fenced.taskFixes.isEmpty(), "нельзя повторно запустить задачу с неопределённым API-исходом")
+        assertTrue(fenced.worktreeFixes.isEmpty(), "дерево сохраняется до сверки")
     }
 
     // ---- хаос (ТЗ, §95) ----
