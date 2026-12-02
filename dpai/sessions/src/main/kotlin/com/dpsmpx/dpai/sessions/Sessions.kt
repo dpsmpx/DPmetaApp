@@ -66,6 +66,24 @@ class Sessions(val policy: SessionPolicy = SessionPolicy()) {
         return Outcome.success(Created(id, listOf(created, changed(id, SessionState.CREATED, SessionState.QUEUED, null, now))))
     }
 
+    /** API-сессия принадлежит тому же реестру, но не арендует CLI-аккаунт.
+     * Вызывающий обязан подтвердить API-резерв, рабочее дерево и политику до запуска.
+     */
+    fun createApi(state: SessionsState, id: SessionId, key: String, task: TaskId,
+        target: ExecutionTargetId, model: com.dpsmpx.dpai.accounts.AiModelRef, now: Timestamp): Outcome<Created> {
+        if (key.isBlank() || key.length > 200 || !model.api || model.model == null)
+            return Outcome.failure(DiagCode.VALUE_INVALID, "неверная привязка API-сессии")
+        state.byKey(key)?.let { old ->
+            return if (old.id == id && old.task == task && old.target == target && old.apiModel == model)
+                Outcome.success(Created(old.id, emptyList()), listOf(repeated(old.id)))
+            else Outcome.failure(DiagCode.STATE_CONFLICT, "ключ уже связан с другой сессией")
+        }
+        if (id in state.sessions || state.sessions.values.any { it.task == task && !it.terminal })
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "у задачи уже есть живая сессия или id занят")
+        val created = SessionEvent.Created(id, key, task, null, null, target, null, null, null, now, apiModel = model)
+        return Outcome.success(Created(id, listOf(created, changed(id, SessionState.CREATED, SessionState.QUEUED, null, now))))
+    }
+
     /** Окружение хода для слота: что задать и что удалить в окружении агента target. */
     /** Окружение хода из слота сессии и исполнитель слота (D-100): ход идёт тем CLI, в который вошёл слот. */
     data class SlotBinding(val setEnv: Map<String, String>, val unsetEnv: List<String>, val executor: Executor = Executor.CLAUDE)
@@ -81,6 +99,7 @@ class Sessions(val policy: SessionPolicy = SessionPolicy()) {
      */
     fun bindingFor(state: SessionsState, accounts: AccountsState, id: SessionId): Outcome<SlotBinding> {
         val r = state.sessions[id] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой сессии", "session $id")
+        if (r.apiModel != null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "API-сессия не запускается через CLI-слот")
         val slot = accounts.slots[r.slot] ?: return Outcome.failure(DiagCode.SESSION_BINDING_MISMATCH, "слот сессии исчез", "session $id")
         val problems = buildList {
             if (id !in slot.sessions) add("слот ${slot.id} не арендован этой сессией")
@@ -166,7 +185,7 @@ class Sessions(val policy: SessionPolicy = SessionPolicy()) {
             when (e) {
                 is SessionEvent.Created -> sessions[e.session] = SessionRecord(
                     e.session, e.key, e.task, e.slot, e.subscription, e.target, e.configDir, e.provider, e.continues,
-                    createdAt = e.at, updatedAt = e.at, review = e.review,
+                    createdAt = e.at, updatedAt = e.at, review = e.review, apiModel = e.apiModel,
                 )
                 is SessionEvent.StateChanged -> sessions.computeIfPresent(e.session) { _, r ->
                     check(SessionLifecycle.table.isAllowed(r.state, e.to, TransitionMode.EXPLICIT)) { "сессия ${e.session}: ${r.state} → ${e.to}" }
