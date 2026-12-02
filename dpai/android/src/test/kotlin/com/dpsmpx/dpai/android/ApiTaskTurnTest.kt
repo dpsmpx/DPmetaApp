@@ -65,6 +65,7 @@ class ApiTaskTurnTest {
     private val ref = AiModelRef.api(account)
     private val gate = AiAdmission().also { it.configure("unconfigured", AiModePolicy(AiMode.SINGLE, listOf(ref)), true) }
     private val request = ChatRequest("model-a", listOf(ChatMessage(ChatRole.USER, "Исправить файл")))
+    private fun journal() = com.dpsmpx.dpai.orchestrator.ApiTaskRunStore(com.dpsmpx.dpai.storage.document.DocumentStore(NioVfs(dir), "api-runs"))
     private fun preparation() = gate.prepareApi("task:" + session.value, ref).valueOrNull()!!
     private fun runtime(): ApiTaskFileRuntime {
         val root = dir.resolve("tree").toFile().apply { mkdirs(); resolve("a.kt").writeText("old") }
@@ -90,6 +91,7 @@ class ApiTaskTurnTest {
         var mutations = 0
         val files = runtime()
         val p = provider { req, tools, run ->
+            assertEquals(com.dpsmpx.dpai.orchestrator.ApiTaskRunPhase.STARTED, journal().read(session).valueOrNull()!!.phase)
             assertEquals(1, gate.active())
             assertEquals(binding.profile.maxTokens, req.inputBudget!!.maxTokens)
             assertFalse(tools.any { it.name == "run_profile" })
@@ -99,12 +101,16 @@ class ApiTaskTurnTest {
             assertTrue(run(call("write_file")).isError)
             reply()
         }
-        assertIs<Outcome.Success<*>>(ApiTaskTurn.run(binding, files, p, preparation(), request, Cancel(),
+        assertIs<Outcome.Success<*>>(ApiTaskTurn.run(binding, files, p, preparation(), request, Cancel(), journal(),
             { Outcome.success(Unit) }, { mutations++; denied() }))
         assertEquals(1, mutations)
         assertEquals("old", dir.resolve("tree/a.kt").toFile().readText())
         assertEquals(0, gate.active())
         assertEquals("RUNNING", view.tasks.single().state, "ответ модели не подтверждает задачу")
+        assertEquals(com.dpsmpx.dpai.orchestrator.ApiTaskRunPhase.REPORTED, journal().read(session).valueOrNull()!!.phase)
+        val never = provider { _, _, _ -> error("повтор не должен отправляться") }
+        assertIs<Outcome.Failure>(ApiTaskTurn.run(binding, files, never, preparation(), request, Cancel(), journal(), { Outcome.success(Unit) }, { denied() }))
+        assertEquals(0, gate.active())
     }
 
     @Test fun revocationBlocksNextRoundAndInvalidatesEvenNormalReply() {
@@ -116,14 +122,16 @@ class ApiTaskTurnTest {
             assertIs<Outcome.Failure>(req.beforeSend!!.invoke())
             reply()
         }
-        assertIs<Outcome.Failure>(ApiTaskTurn.run(binding, files, p, preparation(), request, Cancel(), { Outcome.success(Unit) }, { denied() }))
+        assertIs<Outcome.Failure>(ApiTaskTurn.run(binding, files, p, preparation(), request, Cancel(), journal(), { Outcome.success(Unit) }, { denied() }))
         assertEquals(0, gate.active())
+        assertEquals(com.dpsmpx.dpai.orchestrator.ApiTaskRunPhase.RECONCILE, journal().read(session).valueOrNull()!!.phase)
     }
 
     @Test fun rejectedInitialRouteReleasesPreparationWithoutProviderCall() {
         val files = runtime()
         val p = provider { _, _, _ -> error("провайдер не должен вызываться") }
-        assertIs<Outcome.Failure>(ApiTaskTurn.run(binding, files, p, preparation(), request, Cancel(), { denied() }, { denied() }))
+        assertIs<Outcome.Failure>(ApiTaskTurn.run(binding, files, p, preparation(), request, Cancel(), journal(), { denied() }, { denied() }))
         assertEquals(0, gate.active())
+        assertEquals(null, journal().read(session).valueOrNull())
     }
 }
