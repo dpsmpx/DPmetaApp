@@ -49,7 +49,7 @@ object Invariants {
         // Каждая активная сессия — на одном известном target.
         for (s in active) if (s.target !in i.targets) fail("session-has-target", "session ${s.id}", "target ${s.target} неизвестен")
         // У каждой активной сессии есть слот аккаунта, и слот её держит.
-        for (s in active) {
+        for (s in active.filter { it.apiModel == null }) {
             val slot = i.accounts.slots[s.slot]
             when {
                 slot == null -> fail("session-has-account", "session ${s.id}", "слота ${s.slot} нет")
