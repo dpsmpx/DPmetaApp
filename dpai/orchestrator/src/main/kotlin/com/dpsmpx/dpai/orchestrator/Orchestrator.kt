@@ -836,7 +836,7 @@ class Orchestrator(
         aiAdmission.failure()?.let { return Outcome.failure(DiagCode.STATE_CONFLICT, "режим ИИ не прочитан: $it") }
         val policy = aiAdmission.snapshot().policy ?: return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "общий режим ИИ не настроен")
         return Outcome.success(com.dpsmpx.dpai.tasks.ApiQueueRouting.plan(tasksLogic, tasks, clock.now(), profiles, policy, fresh,
-            eligible = { t -> openSessions(t.id).isEmpty() && pinned(t.id) == null &&
+            eligible = { t -> apiRecoveryReason(t.id) == null && openSessions(t.id).isEmpty() && pinned(t.id) == null &&
                 t.lastReason != DiagCode.CHAT_POLL_WAITING && apiRouteOverlapAllows(t) }))
     }
 
@@ -869,7 +869,33 @@ class Orchestrator(
         return open.sortedWith(compareBy<ExecutionTargetId>({ !ownSlot(it) }, { it != planned }, { it.value }))
     }
 
+    /** Маркер API-задачи — не доказательство завершения. Отказ чтения также блокирует автоматические действия. */
+    private fun apiRecoveryReason(task: TaskId): String? {
+        val store = documents ?: return null
+        return when (val run = ApiTaskRunStore(store).readTask(task)) {
+            is Outcome.Failure -> "API-задача требует сверки: " + run.errors.first().message
+            is Outcome.Success -> run.value?.let { record ->
+                val tree = taskWorktree(task)
+                val same = tree != null && tree.id == record.identity.tree && tree.owner == record.identity.session &&
+                    config.repository?.target == record.identity.target
+                if (!same) "API-задача требует сверки привязки рабочего дерева"
+                else when (record.phase) {
+                    ApiTaskRunPhase.STARTED -> "исход API-хода не подтверждён; требуется сверка"
+                    ApiTaskRunPhase.REPORTED -> "API-модель ответила; требуется штатная проверка"
+                    ApiTaskRunPhase.RECONCILE -> "API-ход прерван; требуется сверка рабочего дерева"
+                }
+            }
+        }
+    }
+
+    private fun apiRecoveryWaiting(task: TaskId): Boolean {
+        val reason = apiRecoveryReason(task) ?: return false
+        waiting(task, reason, DiagCode.OPERATION_NOT_ALLOWED)
+        return true
+    }
+
     private fun modelAdmissionWaiting(task: TaskId): Boolean {
+        if (apiRecoveryWaiting(task)) return true
         val gate = aiAdmission
         val reason = gate.failure()?.let { "настройка ИИ не прочитана: $it" } ?: gate.snapshot().policy?.let { p ->
             when {
@@ -1404,7 +1430,7 @@ class Orchestrator(
         for (id in tasks.tasks.values.filter { it.state == TaskState.VERIFIED && it.policy.reviews.isNotEmpty() }.map { it.id }.sortedBy { it.value }) {
             runCommands()
             val t = tasks.tasks[id] ?: continue
-            if (t.state != TaskState.VERIFIED || t.held || openSessions(id).isNotEmpty()) continue
+            if (t.state != TaskState.VERIFIED || t.held || openSessions(id).isNotEmpty() || apiRecoveryWaiting(id)) continue
             if (t.reviews.values.any { it.verdict == ReviewVerdict.BLOCKED }) {
                 settleReviews(id)
                 continue
@@ -2056,7 +2082,14 @@ class Orchestrator(
         resumeFinish()
         // Сироты (ТЗ, §119; `docs/RECOVERY.md`, §5): аренды и деревья завершённых сессий, задачи
         // RUNNING без живой сессии — безопасные починки сразу, остальное — вопросом.
-        val orphans = OrphanScan(accountsLogic, tasksLogic).scan(sessions, accounts, tasks, worktrees, emptySet(), clock.now())
+        // API-намерение не считается потерянным CLI-процессом. Не освобождаем
+        // его дерево и не возвращаем задачу RUNNING в READY до отдельной сверки.
+        val protectedTasks = tasks.tasks.values.filter {
+            it.state == TaskState.RUNNING || it.state == TaskState.VERIFIED || taskWorktree(it.id)?.owner != null
+        }.map { it.id }.filter { apiRecoveryWaiting(it) }.toSet()
+        val protectedTrees = protectedTasks.mapNotNull { taskWorktree(it)?.id }.toSet()
+        val orphans = OrphanScan(accountsLogic, tasksLogic).scan(sessions, accounts, tasks, worktrees, emptySet(), clock.now(),
+            protectedTasks = protectedTasks, protectedTrees = protectedTrees)
         batch {
             commitAccounts(orphans.accountFixes)
             commitWorktrees(orphans.worktreeFixes)
@@ -2078,6 +2111,7 @@ class Orchestrator(
         val live = sessions.sessions.values.filter { !it.terminal }.map { it.task }.toSet()
         val stuck = tasks.tasks.values.filter { (it.state == TaskState.RUNNING || it.state == TaskState.VERIFIED) && it.id !in live }
         for (t in stuck.sortedBy { it.id.value }) {
+            if (apiRecoveryWaiting(t.id)) continue
             val last = sessions.sessions.values.filter { it.task == t.id }
                 .maxWithOrNull(compareBy<com.dpsmpx.dpai.sessions.SessionRecord>({ it.createdAt.epochMillis }, { it.turn }, { it.id.value }))
             if (last?.state != SessionState.COMPLETED) continue
