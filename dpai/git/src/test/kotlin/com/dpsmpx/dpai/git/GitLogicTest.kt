@@ -43,6 +43,32 @@ class GitLogicTest {
         assertEquals(ActionLevel.READ, GitOp.DIFF_FILES.level)
     }
 
+    @Test fun apiFingerprintCommandsAreReadOnlyAndRequireExplicitUntrackedPath() {
+        val c = GitCommands(ApprovalLedger())
+        val operations = listOf(GitOp.API_STATUS, GitOp.API_DIFF, GitOp.API_INDEX_DIFF, GitOp.API_UNTRACKED_DIFF)
+        for (op in operations) {
+            val args = if (op == GitOp.API_UNTRACKED_DIFF) listOf("./file") else emptyList()
+            val argv = c.argv(op, "/project", args, clock.now()).valueOrNull()!!
+            assertEquals(ActionLevel.READ, op.level)
+            assertTrue("--no-optional-locks" in argv)
+            assertTrue(!op.writes && !op.destructive)
+            if (op != GitOp.API_STATUS) {
+                for (flag in listOf("--binary", "--full-index", "--no-ext-diff", "--no-textconv"))
+                    assertTrue(flag in argv, "$op: $flag")
+            }
+        }
+        val status = c.argv(GitOp.API_STATUS, "/project", emptyList(), clock.now()).valueOrNull()!!
+        for (flag in listOf("--no-renames", "--untracked-files=all", "--ignore-submodules=none"))
+            assertTrue(flag in status)
+        val index = c.argv(GitOp.API_INDEX_DIFF, "/project", emptyList(), clock.now()).valueOrNull()!!
+        assertTrue("--cached" in index)
+        assertEquals(listOf("--", "/dev/null", "./file"),
+            c.argv(GitOp.API_UNTRACKED_DIFF, "/project", listOf("./file"), clock.now()).valueOrNull()!!.takeLast(3))
+        assertIs<Outcome.Failure>(c.argv(GitOp.API_UNTRACKED_DIFF, "/project", emptyList(), clock.now()))
+        assertIs<Outcome.Failure>(c.argv(GitOp.API_UNTRACKED_DIFF, "/project", listOf("--unsafe"), clock.now()))
+        assertIs<Outcome.Failure>(c.argv(GitOp.API_UNTRACKED_DIFF, "/project", listOf("./a", "./b"), clock.now()))
+    }
+
     @Test
     fun porcelainV2IsParsedStrictly() {
         val lines = listOf(
@@ -119,6 +145,7 @@ class GitLogicTest {
                 GitOp.MERGE_BASE, GitOp.MERGES_BETWEEN -> listOf("main", "HEAD")
                 GitOp.DIFF_FROM, GitOp.DIFF_STAT_FROM, GitOp.REV_PARSE -> listOf("main")
                 GitOp.DIFF_FILES -> listOf("a".repeat(40), "./file")
+                GitOp.API_UNTRACKED_DIFF -> listOf("./file")
                 else -> emptyList()
             }
             val argv = c.argv(op, "/w", args, clock.now()).valueOrNull() ?: error("$op")
