@@ -35,7 +35,7 @@ class GitService(private val host: ProcessHost, private val commands: GitCommand
                 if (done.truncated && !op.writes && !allowTruncated) {
                     // Частичный diff/log не доказывает, что ревью увидело все изменения (O-05).
                     Outcome.failure(DiagCode.GIT_OUTPUT_INVALID, "вывод Git больше предела; полный результат неизвестен", path)
-                } else if (done.ok) {
+                } else if (done.ok || op == GitOp.API_UNTRACKED_DIFF && done.exitCode == 1) {
                     Outcome.success(done)
                 } else {
                     val tail = (done.stderr + done.stdout).lastOrNull { it.isNotBlank() }?.take(300) ?: "без вывода"
@@ -68,6 +68,56 @@ class GitService(private val host: ProcessHost, private val commands: GitCommand
             Outcome.failure(DiagCode.GIT_OUTPUT_INVALID, "Git не вернул ветку и HEAD; состояние неизвестно", path)
         }
         else GitStatus.parse(it.stdout)
+    }
+
+    /**
+     * Отпечаток наблюдаемого Git-вывода, не снимок всей ФС. Не пишет индекс.
+     * Ограничение объёма и числа файлов: неполный вывод не принимается.
+     */
+    fun apiFingerprint(path: String, scope: Set<String>): Outcome<Pair<GitStatus, String>> {
+        fun denied(message: String): Outcome<Pair<GitStatus, String>> = Outcome.failure(DiagCode.GIT_OUTPUT_INVALID, message)
+        val first = when (val r = run(GitOp.API_STATUS, path)) {
+            is Outcome.Failure -> return r
+            is Outcome.Success -> r.value.stdout
+        }
+        if (first.count { it.startsWith("# branch.oid ") } != 1 || first.count { it.startsWith("# branch.head ") } != 1 ||
+            first.any { it.startsWith("2 ") || it.startsWith("u ") })
+            return denied("неоднозначный статус дерева API-задачи")
+        val status = when (val r = GitStatus.parse(first)) {
+            is Outcome.Failure -> return r
+            is Outcome.Success -> r.value
+        }
+        val paths = (status.changed + status.untracked).distinct()
+        if (paths.size > 500 || status.untracked.size > 64 || paths.any { p ->
+            p !in scope || p.startsWith("-") || p.any { it.isISOControl() || it == '\\' || it == '"' } ||
+                p.split('/').any { it.isEmpty() || it == "." || it == ".." }
+        }) return denied("неоднозначные пути, превышение предела или изменение вне области API-задачи")
+        // Hash полного patch с границами строк, а не длины или списка путей.
+        val hashes = mutableListOf<String>()
+        fun digest(lines: List<String>) = com.dpsmpx.dpai.core.hashing.Hashing.sha256(
+            com.dpsmpx.dpai.core.serialization.JsonArray(lines.map { com.dpsmpx.dpai.core.serialization.JsonString(it) })).hex
+        for (op in listOf(GitOp.API_DIFF, GitOp.API_INDEX_DIFF)) {
+            when (val r = run(op, path, maxStdoutChars = 4 * 1024 * 1024)) {
+                is Outcome.Failure -> return r
+                is Outcome.Success -> hashes += digest(r.value.stdout)
+            }
+        }
+        for (file in status.untracked.sorted()) {
+            when (val r = run(GitOp.API_UNTRACKED_DIFF, path, listOf(file), maxStdoutChars = 256 * 1024)) {
+                is Outcome.Failure -> return r
+                is Outcome.Success -> {
+                    if (r.value.exitCode != 1 || r.value.stdout.none { it.startsWith("diff --git ") })
+                        return denied("новый файл не удалось однозначно сверить")
+                    hashes += digest(r.value.stdout)
+                }
+            }
+        }
+        val after = when (val r = run(GitOp.API_STATUS, path)) {
+            is Outcome.Failure -> return r
+            is Outcome.Success -> r.value.stdout
+        }
+        if (first != after) return denied("статус дерева изменился во время получения отпечатка")
+        return Outcome.success(status to digest(listOf(digest(first)) + hashes))
     }
 
     /** Изменение дерева сессией: только владелец; чтение — любому. */
