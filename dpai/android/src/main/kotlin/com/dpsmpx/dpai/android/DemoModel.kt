@@ -630,6 +630,78 @@ class DemoModel(
         } finally { lock.unlock() }
     }
 
+    /**
+     * Мост подготовленной сессии к инструментам. Не запускается из tick или UI.
+     * Сетевой цикл вне замка, проверка и файловые операции — под ним.
+     * Вызывающий отвечает за допуск изменения и последующую сверку результата.
+     */
+    internal fun runPreparedApiTask(
+        prepared: com.dpsmpx.dpai.orchestrator.PreparedApiTask,
+        request: com.dpsmpx.dpai.providers.ChatRequest,
+        cancel: com.dpsmpx.dpai.providers.Cancel,
+        beforeMutation: (com.dpsmpx.dpai.providers.ToolCall) -> Outcome<Unit>,
+        onText: (String) -> Unit = {},
+    ): Outcome<com.dpsmpx.dpai.providers.ChatReply> = prepared.use {
+        val app = context ?: return@use Outcome.failure(DiagCode.STATE_CONFLICT, "нет контекста приложения")
+        ModelsStore.init(app)
+        if (!lock.tryLock()) return@use Outcome.failure(DiagCode.WORKTREE_OWNED, "контур занят")
+        val bound = try {
+            val p = controller.project() ?: return@use Outcome.failure(DiagCode.STATE_CONFLICT, "проект не выбран")
+            val view = workspaceLocked(p)
+            val target = view.target ?: return@use Outcome.failure(DiagCode.STATE_CONFLICT, "target недоступен")
+            val scope = prepared.plan.task.scope ?: return@use Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "нет области записи")
+            val location = com.dpsmpx.dpai.ui.WorkspaceLocation.task(p, prepared.plan.task.id, prepared.tree)
+            val binding = com.dpsmpx.dpai.ui.ApiTaskBinding(p, target, location, prepared.session, prepared.plan.context, scope)
+            val allowed = binding.check(view, prepared.plan.context, scope)
+            if (allowed is Outcome.Failure) return@use allowed
+            val o = (built as? LiveSystem)?.orchestrator
+                ?: return@use Outcome.failure(DiagCode.STATE_CONFLICT, "контур недоступен")
+            val checked = o.checkPreparedApiTask(prepared, ModelsStore.profiles.value)
+            if (checked is Outcome.Failure) return@use checked
+            val profile = ModelsStore.profiles.value.singleOrNull { it.model.isNotBlank() &&
+                com.dpsmpx.dpai.accounts.AiModelRef.api(it) == prepared.plan.model }
+                ?: return@use Outcome.failure(DiagCode.STATE_CONFLICT, "API-профиль отсутствует")
+            if (!ModelsStore.ready.value || ModelsStore.problem.value != null)
+                return@use Outcome.failure(DiagCode.STATE_CONFLICT, "хранилище моделей не готово")
+            val provider = ModelsStore.provider(profile) as? com.dpsmpx.dpai.providers.PreparedToolChat
+                ?: return@use Outcome.failure(DiagCode.UNSUPPORTED, "провайдер не поддерживает подготовленный API-ход")
+            Triple(binding, o, provider)
+        } finally { lock.unlock() }
+        val (binding, orchestrator, provider) = bound
+        val p = binding.project
+        val target = binding.target
+        fun current(): com.dpsmpx.dpai.ui.ProjectWorkspaceView? =
+            if (controller.project() == p && (built as? LiveSystem)?.orchestrator === orchestrator) workspaceLocked(p) else null
+        fun checkRoute(): Outcome<Unit> {
+            if (!lock.tryLock()) return Outcome.failure(DiagCode.WORKTREE_OWNED, "контур занят")
+            return try {
+                if (current() == null || !ModelsStore.ready.value || ModelsStore.problem.value != null ||
+                    !Drafts.recovery.value.ready || Drafts.dirtyIn(binding.location, target.inApp))
+                    Outcome.failure(DiagCode.STATE_CONFLICT, "изменился контур, профиль или есть несохранённые правки")
+                else orchestrator.checkPreparedApiTask(prepared, ModelsStore.profiles.value)
+            } finally { lock.unlock() }
+        }
+        val files = com.dpsmpx.dpai.ui.ApiTaskFileRuntime(lock, binding, ::current,
+            profile = {
+                when (val loaded = ProjectContexts.store(app, p, target).load()) {
+                    is Outcome.Failure -> loaded
+                    is Outcome.Success -> Outcome.success(loaded.value.profile)
+                }
+            },
+            scope = { orchestrator.tasks.tasks[prepared.plan.task.id]?.scope },
+            open = { location ->
+                if (target.inApp) {
+                    val relative = com.dpsmpx.dpai.ui.WorkspacePaths.homeRelative(target, location.path)
+                    if (relative.isNullOrEmpty()) Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "дерево вне домашней папки")
+                    else Outcome.success(com.dpsmpx.dpai.files.SubTree(GuestPaths.homeTree(app), relative))
+                } else controller.pcFiles(target, location.path, writable = true)
+            },
+            changes = com.dpsmpx.dpai.ui.WorkspaceChanges(controller.workspaceChanges),
+            cancelled = { cancel.cancelled },
+        )
+        ApiTaskTurn.runPrepared(prepared, binding, files, provider, request, cancel, ::checkRoute, beforeMutation, onText)
+    }
+
     /** Лист задачи (D-42): состояние и доступные действия — из неизменяемого состояния контура, без замка. */
     fun taskDetail(task: TaskId): com.dpsmpx.dpai.ui.TaskDetail? = runCatching {
         val o = built?.orchestrator ?: return null
