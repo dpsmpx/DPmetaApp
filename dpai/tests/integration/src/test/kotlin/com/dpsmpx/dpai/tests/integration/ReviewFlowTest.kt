@@ -282,7 +282,7 @@ class ReviewFlowTest {
         val commitObject = orchestrator.prepareVerifiedApiCommit(receiptForCommit).valueOrNull()!!
         assertTrue(commitObject.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}")))
         assertTrue(commitObject != prepared.baseHead)
-        assertTrue(orchestrator.recordVerifiedApiAcceptance(receiptForCommit, prepared.baseHead!!) is Outcome.Failure)
+        assertTrue(orchestrator.recordVerifiedApiAcceptance(receiptForCommit, prepared.baseHead) is Outcome.Failure)
         val intent = orchestrator.recordVerifiedApiAcceptance(receiptForCommit, commitObject).valueOrNull()!!
         assertEquals(commitObject, intent.commitHash)
         assertEquals(capturedTree, intent.treeHash)
