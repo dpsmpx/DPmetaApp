@@ -145,6 +145,11 @@ class GitServiceTest {
         assertIs<Outcome.Failure>(git.apiFingerprint(path, scope, requireStaged = true))
         assertTrue(other.delete())
         val staged = git.apiFingerprint(path, scope, requireStaged = true).valueOrNull()!!
+        assertIs<Outcome.Failure>(git.apiWriteTree(state, wt, ids.next(IdKinds.SESSION)))
+        val treeHash = git.apiWriteTree(state, wt, session).valueOrNull()!!
+        assertTrue(treeHash.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}")))
+        assertEquals(treeHash, git.apiWriteTree(state, wt, session).valueOrNull())
+        assertEquals(staged, git.apiFingerprint(path, scope, requireStaged = true).valueOrNull())
         File(path, "a[1].txt").appendText("unstaged\n")
         assertIs<Outcome.Failure>(git.apiFingerprint(path, scope, requireStaged = true))
         assertTrue(staged.second != git.apiFingerprint(path, scope).valueOrNull()!!.second)

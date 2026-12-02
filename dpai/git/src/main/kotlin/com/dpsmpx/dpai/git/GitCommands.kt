@@ -54,6 +54,8 @@ enum class GitOp(val level: ActionLevel) {
     API_STATUS(ActionLevel.READ), API_DIFF(ActionLevel.READ), API_INDEX_DIFF(ActionLevel.READ), API_UNTRACKED_DIFF(ActionLevel.READ),
     /** Индекс API-задачи — только явно названные буквальные пути. */
     API_ADD(ActionLevel.REVERSIBLE),
+    /** Материализация точного индекса в объект Git без изменения ссылки. */
+    API_WRITE_TREE(ActionLevel.REVERSIBLE),
     ;
 
     /** Прежние признаки для вызывающего кода, вычисляются из единого уровня. */
@@ -110,6 +112,7 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
             GitOp.REV_PARSE -> listOf("rev-parse", "--verify", "--quiet", "${args.single()}^{commit}")
             GitOp.GREP -> listOf("grep", "-n", "-I", "--no-color", "--full-name", "-w", "-E", "-e", args[0], "--") + args.drop(1)
             GitOp.FETCH -> listOf("fetch", "--no-recurse-submodules", "--") + args
+            GitOp.API_WRITE_TREE -> listOf("write-tree")
             GitOp.ADD, GitOp.API_ADD -> listOf("add", "--") + args
             // Сообщение передаёт GitService через stdin: Windows shell не раскрывает текст задачи (O-06).
             GitOp.COMMIT -> listOf("commit", "--no-verify", "-F", "-")
@@ -163,7 +166,7 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
          */
         private val ARITY: Map<GitOp, IntRange> = mapOf(
             GitOp.DIFF_FILES to 2..51,
-            GitOp.API_STATUS to 0..0, GitOp.API_DIFF to 0..0, GitOp.API_INDEX_DIFF to 0..0, GitOp.API_UNTRACKED_DIFF to 1..1, GitOp.API_ADD to 1..500,
+            GitOp.API_STATUS to 0..0, GitOp.API_DIFF to 0..0, GitOp.API_INDEX_DIFF to 0..0, GitOp.API_UNTRACKED_DIFF to 1..1, GitOp.API_ADD to 1..500, GitOp.API_WRITE_TREE to 0..0,
             GitOp.STATUS to 0..0, GitOp.DIFF to 0..50, GitOp.LOG to 0..0, GitOp.HEAD to 0..0, GitOp.MERGE_BASE to 2..2, GitOp.DIFF_FROM to 1..2, GitOp.DIFF_STAT_FROM to 1..2, GitOp.MERGES_BETWEEN to 2..2, GitOp.WORKTREE_LIST to 0..0, GitOp.REV_PARSE to 1..1, GitOp.GREP to 1..51, GitOp.FETCH to 0..2,
             GitOp.ADD to 1..1000, GitOp.COMMIT to 1..1, GitOp.BRANCH_CREATE to 1..2, GitOp.WORKTREE_ADD to 2..3,
             GitOp.WORKTREE_REMOVE to 1..1, GitOp.MERGE to 1..1, GitOp.MERGE_ABORT to 0..0, GitOp.PUSH to 1..2, GitOp.RESET_HARD to 0..1,

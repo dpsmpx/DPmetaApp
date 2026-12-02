@@ -1177,6 +1177,38 @@ class Orchestrator(
     }
 
     /**
+     * Материализует проверенный индекс в неизменяемый объект Git.
+     * Не меняет HEAD, не принимает задачу. Вызывается под замком контура.
+     */
+    fun materializeVerifiedApiTree(session: SessionId, expectedBindingHash: String): Outcome<String> {
+        val before = when (val checked = inspectVerifiedApiTask(session, expectedBindingHash, requireStaged = true)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value
+        }
+        if (aiAdmission.failure() != null)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "контур допуска не сверён")
+        val tree = taskWorktree(before.identity.task)
+            ?: return Outcome.failure(DiagCode.WORKTREE_MISSING, "нет дерева API-задачи")
+        val g = git ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "Git недоступен")
+        val hash = when (val written = g.apiWriteTree(worktrees, tree.id, session)) {
+            is Outcome.Failure -> return written
+            is Outcome.Success -> written.value
+        }
+        val after = when (val checked = inspectVerifiedApiTask(session, expectedBindingHash, requireStaged = true)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value
+        }
+        if (before != after)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "свидетельство изменилось при материализации индекса")
+        // Повторная материализация обнаруживает изменение индекса между наблюдениями.
+        return when (val repeated = g.apiWriteTree(worktrees, tree.id, session)) {
+            is Outcome.Failure -> repeated
+            is Outcome.Success -> if (repeated.value == hash) Outcome.success(hash)
+                else Outcome.failure(DiagCode.STATE_CONFLICT, "дерево индекса изменилось")
+        }
+    }
+
+    /**
      * Отмена до записи сетевого намерения. Только с исходной подготовкой,
      * после её закрытия и выхода исполнителя; не выводится из отсутствия
      * документа при восстановлении. Под замком основного контура.

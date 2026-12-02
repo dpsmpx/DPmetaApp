@@ -130,6 +130,15 @@ class GitService(private val host: ProcessHost, private val commands: GitCommand
         return Outcome.success(status to digest(listOf(digest(first)) + hashes))
     }
 
+    /** Материализует индекс, не меняя HEAD. Только владелец дерева. */
+    fun apiWriteTree(state: WorktreesState, worktree: WorktreeId, session: SessionId): Outcome<String> =
+        write(state, worktree, session, GitOp.API_WRITE_TREE).then { done ->
+            val hash = done.stdout.singleOrNull()
+            if (done.truncated || hash == null || !hash.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}")))
+                Outcome.failure(DiagCode.GIT_OUTPUT_INVALID, "Git не вернул точный хеш дерева индекса")
+            else Outcome.success(hash)
+        }
+
     /** Изменение дерева сессией: только владелец; чтение — любому. */
     fun write(state: WorktreesState, worktree: WorktreeId, session: SessionId, op: GitOp, args: List<String> = emptyList(), approval: Approval? = null): Outcome<Completed> {
         if (!op.writes) return Outcome.failure(DiagCode.VALUE_INVALID, "${op.name} не изменяет дерево: это чтение", "worktree $worktree")
