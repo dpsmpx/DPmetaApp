@@ -121,7 +121,7 @@ object GlobalSearch {
         add(Kind.TASK, tasks.values.filter { t -> m(t.id.value) || m(t.title) || m(t.objective) || t.scope.orEmpty().any(::m) }
             .map { Hit(Kind.TASK, it.title, "${Words.task(it.state.name)} · ${it.id.value}" + if (it.archived) " · в архиве" else "", DeepLink.of(DeepLink.Kind.TASK, it.id), it.updatedAt) })
 
-        add(Kind.SESSION, source.sessions.sessions.values.filter { s -> m(s.id.value) || m(s.provider.value) || m(s.configDir) || m(s.task.value) || m(s.target.value) }
+        add(Kind.SESSION, source.sessions.sessions.values.filter { s -> m(s.id.value) || m(s.provider?.value) || m(s.apiModel?.model) || m(s.configDir) || m(s.task.value) || m(s.target.value) }
             .map { Hit(Kind.SESSION, taskTitle(it.task), "${Words.session(it.state.name)} · ход ${it.turn} · ${it.id.value}", DeepLink.of(DeepLink.Kind.SESSION, it.id), it.updatedAt) })
 
         add(Kind.SUBSCRIPTION, source.accounts.subscriptions.values.filter { s -> m(s.id.value) || m(s.label) || m(s.plan) }
