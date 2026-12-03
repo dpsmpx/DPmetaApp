@@ -413,6 +413,8 @@ class ReviewFlowTest {
             regressionRisk = com.dpsmpx.dpai.core.measure.Measure.observed(false),
         )
         assertTrue(orchestrator.previewApiLaunch(task, architectRef, listOf(architect), facts) is Outcome.Failure)
+        assertEquals(architectRef, orchestrator.apiQueueRoutes(profiles, fresh = { facts }, only = task)
+            .valueOrNull()?.single()?.selection?.candidates?.single()?.ref)
         val plan = orchestrator.previewApiLaunch(task, architectRef, profiles, facts).valueOrNull()!!
         val prepared = orchestrator.prepareApiLaunch(plan, profiles, facts).valueOrNull()!!
         val identity = prepared.journal.readTask(task).valueOrNull()!!.identity

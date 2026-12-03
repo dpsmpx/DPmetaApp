@@ -44,7 +44,7 @@ object ApiQueueRouting {
                     requiresCode = true, requiresReasoning = assessment.difficulty >= TaskDifficulty.COMPLEX,
                     allowedProfiles = allowed,
                     confirmedAssessment = task.policy.routeApi && assessment.unknown.isEmpty() &&
-                        ReviewRole.SECURITY in task.policy.reviews)
+                        ReviewRole.SECURITY in task.policy.plannedReviews())
                 ApiQueueRoute(task.id, assessment, ModelTaskRouter.select(profiles, policy, request))
             }.toList()
     }
