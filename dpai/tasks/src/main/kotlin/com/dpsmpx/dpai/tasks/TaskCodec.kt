@@ -29,7 +29,8 @@ import kotlin.time.Duration.Companion.milliseconds
 object TaskCodec {
     const val STATE_FORMAT = "dpai.tasks-state"
     /**
-     * v11 — явный маршрут задачи через API; v10 — ручные оценки сложности (routingFacts);
+     * v12 — статус эскалации первичного аудита; v11 — явный маршрут задачи через API;
+     * v10 — ручные оценки сложности (routingFacts);
      * v9 — явный нижний предел сложности для маршрутизации (D-198);
      * v8 — исполнитель задачи и ревью в политике (`executor`,
      * `reviewExecutor`, D-100; пишутся, только если не Claude и если
@@ -42,7 +43,7 @@ object TaskCodec {
      * если заданы); v2 — заявленная область задачи (`scope`); v1 читается,
      * область неизвестна.
      */
-    const val STATE_VERSION = 11
+    const val STATE_VERSION = 12
 
     fun type(e: TaskEvent): EventType = when (e) {
         is TaskEvent.Created -> EventType.TASK_CREATED
@@ -184,7 +185,8 @@ object TaskCodec {
 
     fun encodeState(s: TasksState): JsonObject = JsonObject(
         linkedMapOf(*FormatHeader.write(STATE_FORMAT, when {
-            s.tasks.values.any { it.policy.routeApi } -> STATE_VERSION
+            s.tasks.values.any { it.reviews[ReviewRole.CODE]?.verdict == ReviewVerdict.NEEDS_EXPERT } -> STATE_VERSION
+            s.tasks.values.any { it.policy.routeApi } -> 11
             s.tasks.values.any { !it.policy.routingFacts.empty } -> 10
             s.tasks.values.any { it.policy.minimumDifficulty != TaskDifficulty.TRIVIAL } -> 9
             else -> 8

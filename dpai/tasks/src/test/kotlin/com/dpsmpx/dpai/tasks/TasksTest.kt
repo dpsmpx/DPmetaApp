@@ -78,7 +78,9 @@ class TasksTest {
         assertEquals(AcceptanceVerdict.NEEDS_REVIEW, state.tasks.getValue(id).acceptance().verdict)
         ok(tasks.recordReview(state, id, ReviewRecord(ReviewRole.CODE, ReviewVerdict.NEEDS_EXPERT, 1, null,
             reason = "нужна оценка архитектуры"), clock.now()))
-        val replay = TaskCodec.decodeState(TaskCodec.encodeState(state)).valueOrNull()!!
+        val snapshot = TaskCodec.encodeState(state)
+        assertEquals(com.dpsmpx.dpai.core.serialization.JsonNumber.of(12), snapshot["version"])
+        val replay = TaskCodec.decodeState(snapshot).valueOrNull()!!
         assertEquals(listOf(ReviewRole.SECURITY), replay.tasks.getValue(id).acceptance().pendingReviews)
         assertIs<Outcome.Failure>(tasks.complete(replay, id, clock.now()))
         assertIs<Outcome.Failure>(tasks.waiveReview(replay, id, ReviewRole.SECURITY, "владелец", "пропустить", clock.now()))
