@@ -361,6 +361,7 @@ private fun ProjectsCard(controller: Controller, model: DemoModel, targets: List
     val scope = rememberCoroutineScope()
     var asking by remember { mutableStateOf<ProjectEntry?>(null) }
     var editingChecks by remember { mutableStateOf<ProjectEntry?>(null) }
+    var editingEconomy by remember { mutableStateOf<ProjectEntry?>(null) }
     var failed by remember { mutableStateOf<String?>(null) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
@@ -389,6 +390,9 @@ private fun ProjectsCard(controller: Controller, model: DemoModel, targets: List
                     TextButton(onClick = { editingChecks = p }) {
                         Text(androidx.compose.ui.res.stringResource(R.string.verification_task_profile))
                     }
+                    TextButton(onClick = { editingEconomy = p }) {
+                        Text(androidx.compose.ui.res.stringResource(R.string.task_economy_title))
+                    }
                     Row {
                         if (p != current) TextButton(onClick = {
                             scope.launch {
@@ -407,6 +411,9 @@ private fun ProjectsCard(controller: Controller, model: DemoModel, targets: List
     }
     editingChecks?.let { p ->
         VerificationProfileDialog(model, p, dismiss = { editingChecks = null }, saved = { editingChecks = null; onChanged() })
+    }
+    editingEconomy?.let { p ->
+        TaskEconomyDialog(model, p, dismiss = { editingEconomy = null }, saved = { editingEconomy = null; onChanged() })
     }
     asking?.let { p ->
         ConfirmDialog(

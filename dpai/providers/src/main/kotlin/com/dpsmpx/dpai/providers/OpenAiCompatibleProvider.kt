@@ -71,6 +71,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
         var stop: String? = null
         var input: Long? = null
         var output: Long? = null
+        var cacheRead: Long? = null
         var done = false
         val r = stream(call, cancel) { _, o, raw ->
             if (raw.trim() == "[DONE]") {
@@ -88,13 +89,14 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             o["usage"].obj()?.let { u ->
                 u["prompt_tokens"].long()?.let { input = it }
                 outputTokens(u, MessageFormat.CHAT)?.let { output = it }
+                u["prompt_tokens_details"].obj()?.get("cached_tokens").long()?.let { cacheRead = it }
             }
             true
         }
         if (r is Outcome.Failure) return r
         // Не все совместимые серверы шлют [DONE]: конец ответа — и причина остановки.
         if (!done && stop == null) return Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "поток оборвался без причины остановки", subject)
-        return Outcome.success(ChatReply(text.toString(), stopKind(stop), stop, ChatUsage.of(input, output)))
+        return Outcome.success(ChatReply(text.toString(), stopKind(stop), stop, ChatUsage.of(input, output, cacheRead)))
     }
 
     /** Проектные инструменты используют тот же транспорт/список адресов, ключ не уходит в процессы (D-214). */
@@ -136,8 +138,11 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             if (request.image != null) {
                 usage?.get("prompt_tokens_details").obj()?.get("image_tokens").long()?.let { visualTokens = maxOf(visualTokens, it) }
             }
-            Outcome.success(ToolLoop.Round(message["content"].str().orEmpty(), stopKind(reason), reason, usage?.get("prompt_tokens").long(), usage?.let { outputTokens(it, MessageFormat.CHAT) }, message, calls, reason == "tool_calls"))
-        }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("role" to jstr("tool"), "tool_call_id" to jstr(call.id), "content" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) }, execute = run, onUsage = request.onToolRoundUsage)
+            Outcome.success(ToolLoop.Round(message["content"].str().orEmpty(), stopKind(reason), reason, usage?.get("prompt_tokens").long(),
+                usage?.let { outputTokens(it, MessageFormat.CHAT) }, message, calls, reason == "tool_calls",
+                usage?.get("prompt_tokens_details").obj()?.get("cached_tokens").long()))
+        }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("role" to jstr("tool"), "tool_call_id" to jstr(call.id), "content" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) },
+            execute = run, onUsage = request.onToolRoundUsage, onRequestUsage = request.onRequestUsage, failedRoundLimit = request.failedToolRoundLimit)
     }
 
     private fun messages(request: ChatRequest, format: MessageFormat): List<JsonValue> = buildList {
@@ -247,7 +252,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             is Outcome.Success -> {
                 val final = round.value
                 if (text.isEmpty() && final.text.isNotEmpty()) onText(final.text)
-                Outcome.success(ChatReply(final.text, final.stop, final.reason, ChatUsage.of(final.input, final.output)))
+                Outcome.success(ChatReply(final.text, final.stop, final.reason, ChatUsage.of(final.input, final.output, final.cacheRead)))
             }
         }
     }
@@ -272,7 +277,8 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
                 }
             }
             responseRound(reply)
-        }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("type" to jstr("function_call_output"), "call_id" to jstr(call.id), "output" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) }, execute = run, onUsage = request.onToolRoundUsage)
+        }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("type" to jstr("function_call_output"), "call_id" to jstr(call.id), "output" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) },
+            execute = run, onUsage = request.onToolRoundUsage, onRequestUsage = request.onRequestUsage, failedRoundLimit = request.failedToolRoundLimit)
     }
 
     private fun responseRound(reply: JsonObject, streamedText: String = "", streamedRefusal: Boolean = false): Outcome<ToolLoop.Round> {
@@ -305,7 +311,8 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
         val usage = reply["usage"].obj()
         val stop = if (refused) StopKind.REFUSAL else if (status == "incomplete") StopKind.LENGTH else StopKind.END
         return Outcome.success(ToolLoop.Round(text, stop, status, usage?.get("input_tokens").long(),
-            usage?.let { outputTokens(it, MessageFormat.RESPONSES) }, items, calls, useTools))
+            usage?.let { outputTokens(it, MessageFormat.RESPONSES) }, items, calls, useTools,
+            usage?.get("input_tokens_details").obj()?.get("cached_tokens").long()))
     }
 
     companion object {

@@ -57,7 +57,7 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
         val messages = JsonArray(messages(request))
         return when (val t = turn(request, messages, emptyList(), cancel, onText)) {
             is Outcome.Failure -> t
-            is Outcome.Success -> Outcome.success(ChatReply(t.value.text, stopKind(t.value.stop), t.value.stop, ChatUsage.of(t.value.input, t.value.output)))
+            is Outcome.Success -> Outcome.success(ChatReply(t.value.text, stopKind(t.value.stop), t.value.stop, t.value.usage))
         }
     }
 
@@ -76,6 +76,7 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
         var input: Long? = null
         var output: Long? = null
         var newRound = false
+        val repeated = FailedToolRounds(request.failedToolRoundLimit)
         while (true) {
             if (cancel.cancelled) return Outcome.failure(DiagCode.CANCELLED_BY_USER, "ответ прерван", subject)
             val t = when (val r = turn(request, JsonArray(messages), tools, cancel) { piece ->
@@ -92,9 +93,12 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
                 is Outcome.Success -> r.value
             }
             newRound = true
-            request.onToolRoundUsage?.invoke(t.input, t.output)
-            input = sum(input, t.input)
-            output = sum(output, t.output)
+            val roundInput = t.usage.input.orNull()
+            val roundOutput = t.usage.output.orNull()
+            request.onToolRoundUsage?.invoke(roundInput, roundOutput)
+            request.onRequestUsage?.invoke(t.usage)
+            input = sum(input, roundInput)
+            output = sum(output, roundOutput)
             fun reply(stop: String?) = Outcome.success(ChatReply(text.toString(), stopKind(stop), stop, ChatUsage.of(input, output)))
             val calls = t.blocks.filter { it.type == "tool_use" }
             if (t.stop != "tool_use" || calls.isEmpty()) return reply(t.stop)
@@ -116,16 +120,20 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
                     tools.none { it.name == name } -> ToolResult("нет такого инструмента: $name", isError = true)
                     else -> runCatching { run(ToolCall(id, name, parsed)) }.getOrElse { e -> ToolResult("сбой инструмента: ${e.javaClass.simpleName}", isError = true) }
                 }
+                ToolCall(id, name, parsed ?: JsonObject.of()) to result.copy(text = result.text.take(MAX_TOOL_RESULT))
+            }
+            repeated.check(results)?.let { return it }
+            val blocks = results.map { (call, result) ->
                 JsonObject(
                     linkedMapOf<String, JsonValue>(
                         "type" to jstr("tool_result"),
-                        "tool_use_id" to jstr(id),
-                        "content" to jstr(result.text.take(MAX_TOOL_RESULT).ifEmpty { "(пусто)" }),
+                        "tool_use_id" to jstr(call.id),
+                        "content" to jstr(result.text.ifEmpty { "(пусто)" }),
                     ).also { if (result.isError) it["is_error"] = JsonBool(true) },
                 )
             }
             messages += message(ChatRole.ASSISTANT, JsonArray(t.blocks.mapNotNull { it.echo() }))
-            messages += message(ChatRole.USER, JsonArray(results))
+            messages += message(ChatRole.USER, JsonArray(blocks))
         }
     }
 
@@ -179,7 +187,7 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
         }
     }
 
-    private class Turn(val blocks: List<Block>, val text: String, val stop: String?, val input: Long?, val output: Long?)
+    private class Turn(val blocks: List<Block>, val text: String, val stop: String?, val usage: ChatUsage)
 
     /** Один запрос Messages API потоком: блоки ответа, текст, причина остановки и расход. */
     private fun turn(request: ChatRequest, messages: JsonArray, tools: List<ToolSpec>, cancel: Cancel, onText: (String) -> Unit): Outcome<Turn> {
@@ -221,11 +229,19 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
         var stop: String? = null
         var input: Long? = null
         var output: Long? = null
+        var cacheRead: Long? = null
+        var cacheWrite: Long? = null
+        fun usage(o: JsonObject?) {
+            o?.get("input_tokens").long()?.let { input = it }
+            o?.get("output_tokens").long()?.let { output = it }
+            o?.get("cache_read_input_tokens").long()?.let { cacheRead = it }
+            o?.get("cache_creation_input_tokens").long()?.let { cacheWrite = it }
+        }
         var finished = false
         val r = stream(call, cancel) { _, o, _ ->
             when (o?.get("type").str()) {
                 "message_start" -> {
-                    input = inputTokens(o?.get("message").obj()?.get("usage").obj())
+                    usage(o?.get("message").obj()?.get("usage").obj())
                     true
                 }
                 "content_block_start" -> {
@@ -252,9 +268,7 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
                 }
                 "message_delta" -> {
                     o?.get("delta").obj()?.get("stop_reason").str()?.let { stop = it }
-                    val u = o?.get("usage").obj()
-                    u?.get("output_tokens").long()?.let { output = it }
-                    inputTokens(u)?.let { input = it }
+                    usage(o?.get("usage").obj())
                     true
                 }
                 "message_stop" -> {
@@ -267,13 +281,10 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
         }
         if (r is Outcome.Failure) return r
         if (!finished) return Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "поток оборвался до message_stop", subject)
-        return Outcome.success(Turn(blocks.values.toList(), text.toString(), stop, input, output))
-    }
-
-    private fun inputTokens(u: JsonObject?): Long? {
-        val o = u ?: return null
-        val base = o["input_tokens"].long() ?: return null
-        return base + (o["cache_creation_input_tokens"].long() ?: 0) + (o["cache_read_input_tokens"].long() ?: 0)
+        val total = input?.let { base ->
+            runCatching { Math.addExact(Math.addExact(base, cacheRead ?: 0), cacheWrite ?: 0) }.getOrNull()
+        }
+        return Outcome.success(Turn(blocks.values.toList(), text.toString(), stop, ChatUsage.of(total, output, cacheRead, cacheWrite)))
     }
 
     companion object {

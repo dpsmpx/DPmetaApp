@@ -368,9 +368,14 @@ class Controller(private val root: File, val version: String?, workspaceCopyRoot
 
     @Synchronized
     internal fun updateProjectChecks(p: ProjectEntry, steps: List<com.dpsmpx.dpai.verification.VerifyStep>): Outcome<Unit> {
+        return updateProject(p, p.copy(checks = steps))
+    }
+
+    @Synchronized
+    internal fun updateProject(p: ProjectEntry, replacement: ProjectEntry): Outcome<Unit> {
         val current = projects()
         if (p !in current.projects) return Outcome.failure(DiagCode.STATE_CONFLICT, "рабочий проект изменился")
-        return writeProjects(current.copy(projects = current.projects.map { if (it == p) p.copy(checks = steps) else it }))
+        return writeProjects(current.copy(projects = current.projects.map { if (it == p) replacement else it }))
     }
 
     /** [claudeOn] — где идёт ход Claude, если не на [target] (D-50); ключ и known_hosts — пути на нём. */

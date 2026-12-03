@@ -172,6 +172,7 @@ fun TaskSheet(
                     style = MaterialTheme.typography.labelSmall,
                 )
                 d.usage?.let { Text("расход: $it", style = MaterialTheme.typography.labelSmall) }
+                d.cycleUsage?.let { TaskCycleUsageRows(d.id.value, it) }
                 d.scope?.let { Text("область: ${it.sorted().joinToString(", ")}", style = MaterialTheme.typography.labelSmall) }
                 if (d.dependencies.isNotEmpty()) {
                     Text("зависит от: ${d.dependencies.joinToString(" · ") { "${it.title} (${Words.task(it.state)})" }}", style = MaterialTheme.typography.labelSmall)

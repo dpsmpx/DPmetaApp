@@ -102,6 +102,8 @@ internal object UsageJson {
         "lastPrompt" to (t.lastPrompt?.let(::prompt) ?: JsonNull),
         "tools" to (t.tools.takeIf { it != ToolTotals.EMPTY }?.let(::toolTotals) ?: JsonNull),
         "chatTokenTotal" to (t.chatTokenTotal?.toJson() ?: JsonNull),
+        "costTurns" to (t.costTurns.takeIf { it > 0 }?.let { JsonNumber.of(it) } ?: JsonNull),
+        "costObservedUsd" to (t.costObservedUsd?.let { JsonNumber(it.toPlainString()) } ?: JsonNull),
     )
 
     fun readTotals(f: JsonFields, version: Int): UsageTotals? {
@@ -129,10 +131,13 @@ internal object UsageJson {
         val toolsField = f.optObj("tools")
         val tools = toolsField?.let(::readToolTotals)
         val chatTotal = if (version >= 5) f.optObj("chatTokenTotal")?.let(ChatTokens::read) else null
+        val costTurns = if (version >= 7) f.optLong("costTurns") ?: 0L else 0L
+        val observed = if (version >= 7) decimal(f, "costObservedUsd") else null
         f.finish()
         if (turns == null || unknown == null || longs.values.any { it == null } || cost == null || estimated == null || models == null ||
             models.values.any { it == null } || compacted == null || prompts == null || promptTokens == null || omitted == null || reused == null ||
-            (toolsField != null && tools == null)
+            (toolsField != null && tools == null) || costTurns !in 0L..minOf(Int.MAX_VALUE.toLong(), turns.toLong() + unknown)
+            || observed != null && (observed.signum() < 0 || observed > cost)
         ) {
             return null
         }
@@ -140,7 +145,7 @@ internal object UsageJson {
             turns, unknown, longs.getValue("inputTokens")!!, longs.getValue("outputTokens")!!, longs.getValue("cacheReadTokens")!!,
             longs.getValue("cacheCreationTokens")!!, longs.getValue("thinkingTokens")!!, longs.getValue("apiCalls")!!, longs.getValue("subagents")!!,
             longs.getValue("durationMs")!!, cost, estimated, models.mapValues { it.value!! }, lastContext, window, compacted,
-            prompts, promptTokens, omitted, reused, last, tools ?: ToolTotals.EMPTY, chatTotal,
+            prompts, promptTokens, omitted, reused, last, tools ?: ToolTotals.EMPTY, chatTotal, costTurns.toInt(), observed,
         )
     }
 

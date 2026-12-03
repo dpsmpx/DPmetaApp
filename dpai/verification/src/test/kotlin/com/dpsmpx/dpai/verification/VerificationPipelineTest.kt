@@ -10,6 +10,8 @@ import com.dpsmpx.dpai.execution.process.Completed
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotEquals
+import kotlin.time.Duration.Companion.seconds
 
 class VerificationPipelineTest {
     private val clock = ManualClock()
@@ -42,5 +44,16 @@ class VerificationPipelineTest {
         assertEquals(Verdict.INCOMPLETE, run(optional).verdict)
         assertEquals(Verdict.INCOMPLETE, run(mechanics.copy(command = listOf("timeout"))).verdict)
         assertEquals(Verdict.FAILED, run(mechanics.copy(command = listOf("timeout")), optional.copy(required = true)).verdict)
+    }
+
+    @Test
+    fun failureIdentitySurvivesNewCommitAndTimestamp() {
+        val step = VerifyStep("тест", listOf("fails"))
+        val profile = VerificationProfile(project, mapOf(VerifyLevel.NORMAL to listOf(step)))
+        val first = verifier.verify(profile, VerifyLevel.NORMAL, "/a", "base")
+        clock.advance(10.seconds)
+        val second = verifier.verify(profile, VerifyLevel.NORMAL, "/b", "changed")
+        assertNotEquals(first.hash, second.hash)
+        assertEquals(first.failureFingerprint("/a"), second.failureFingerprint("/b"))
     }
 }

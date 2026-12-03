@@ -17,6 +17,7 @@ import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.core.serialization.JsonValue
 import com.dpsmpx.dpai.git.Repository
+import com.dpsmpx.dpai.tasks.TaskEconomy
 import com.dpsmpx.dpai.verification.VerificationProfile
 import com.dpsmpx.dpai.verification.VerifyLevel
 import com.dpsmpx.dpai.verification.VerifyStage
@@ -41,6 +42,7 @@ data class ProjectEntry(
     val integrationBranch: String,
     val checks: List<VerifyStep>,
     val claude: ClaudeRoute? = null,
+    val economy: TaskEconomy = TaskEconomy.DEFAULT,
 ) {
     fun repository(): Repository = Repository(repository, target, root)
 
@@ -173,11 +175,11 @@ object ProjectForm {
 object ProjectBook {
     const val FORMAT = "dpai.app-project"
     /** v3 — этап, обязательность и таймаут шага; v1 и v2 читаются с прежними значениями. */
-    const val VERSION = 3
+    const val VERSION = 4
 
     fun toJson(p: ProjectEntry): JsonObject = JsonObject(
         linkedMapOf<String, JsonValue>(
-            *FormatHeader.write(FORMAT, VERSION),
+            *FormatHeader.write(FORMAT, if (p.economy == TaskEconomy.DEFAULT) 3 else VERSION),
             "project" to JsonString(p.project.value), "repository" to JsonString(p.repository.value), "target" to JsonString(p.target.value),
             "root" to JsonString(p.root), "worktreeRoot" to JsonString(p.worktreeRoot), "integrationBranch" to JsonString(p.integrationBranch),
             "checks" to JsonArray(p.checks.map { s -> JsonObject.of(
@@ -186,6 +188,7 @@ object ProjectBook {
                 "timeoutSeconds" to JsonNumber.of(s.timeout.inWholeSeconds),
             ) }),
         ).also { m ->
+            if (p.economy != TaskEconomy.DEFAULT) m["economy"] = p.economy.json()
             p.claude?.let { c ->
                 m["claude"] = JsonObject(
                     linkedMapOf<String, JsonValue>("target" to JsonString(c.target.value), "identityFile" to JsonString(c.identityFile))
@@ -233,11 +236,17 @@ object ProjectBook {
         } else {
             null
         }
+        val economy = if (version >= 4) {
+            val raw = f.raw("economy") as? JsonObject
+            runCatching { TaskEconomy.read(requireNotNull(raw)) }.getOrNull().also {
+                if (it == null) d.error(DiagCode.VALUE_INVALID, "профиль расходов не читается", "$.economy")
+            }
+        } else TaskEconomy.DEFAULT
         f.finish()
-        if (d.hasErrors || project == null || repository == null || target == null || root == null || worktreeRoot == null || branch == null || checks == null) {
+        if (d.hasErrors || project == null || repository == null || target == null || root == null || worktreeRoot == null || branch == null || checks == null || economy == null) {
             return Outcome.Failure(d.all.ifEmpty { listOf(com.dpsmpx.dpai.core.diagnostics.Diagnostic.error(DiagCode.VALUE_INVALID, "проект не читается", "$")) })
         }
-        return Outcome.success(ProjectEntry(project, repository, target, root, worktreeRoot, branch, checks, claude))
+        return Outcome.success(ProjectEntry(project, repository, target, root, worktreeRoot, branch, checks, claude, economy))
     }
 }
 

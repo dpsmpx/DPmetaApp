@@ -97,12 +97,12 @@ class TaskScreensTest {
         val sessions = SessionsState(listOf(s1, s2, other).associateBy { it.id })
 
         assertEquals(
-            "ходов 2 (+1 без данных) · вход 1,0 тыс. · выход 1,5 тыс. · кеш 39,0 тыс. · \$0.12 (оценка)",
+            "ходов 2 (+1 без данных) · вход 1,0 тыс. · выход 1,5 тыс. · кеш 39,0 тыс. · стоимость ≥ \$0.1234 (оценка)",
             TaskScreens.detail(task(TaskState.RUNNING), sessions).usage,
             "сессии чужой задачи не считаются",
         )
         assertEquals(null, TaskScreens.detail(task(TaskState.READY), SessionsState.EMPTY).usage, "ходов нет — не «0 токенов»")
-        assertEquals("ходов 5 · вход 9,0 млн · выход 0 · \$3.00", TaskScreens.detail(task(TaskState.RUNNING).copy(id = other.task), sessions).usage)
+        assertEquals("ходов 5 · вход 9,0 млн · выход 0 · стоимость ≥ \$3.0000", TaskScreens.detail(task(TaskState.RUNNING).copy(id = other.task), sessions).usage)
     }
 
     @Test

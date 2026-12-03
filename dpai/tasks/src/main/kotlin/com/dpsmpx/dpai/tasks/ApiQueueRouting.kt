@@ -28,6 +28,8 @@ object ApiQueueRouting {
         fresh: (TaskRecord) -> TaskFacts = { TaskFacts() },
         eligible: (TaskRecord) -> Boolean = { true },
         limit: Int = 64,
+        economy: EconomyMode = EconomyMode.BALANCED,
+        history: (TaskRecord) -> Map<AiModelRef, RouteHistory> = { emptyMap() },
     ): List<ApiQueueRoute> {
         require(limit in 1..64)
         return tasks.ready(state, now).asSequence()
@@ -44,7 +46,9 @@ object ApiQueueRouting {
                     requiresCode = true, requiresReasoning = assessment.difficulty >= TaskDifficulty.COMPLEX,
                     allowedProfiles = allowed,
                     confirmedAssessment = task.policy.routeApi && assessment.unknown.isEmpty() &&
-                        ReviewRole.SECURITY in task.policy.plannedReviews())
+                        ReviewRole.SECURITY in task.policy.plannedReviews(),
+                    economy = economy, history = history(task),
+                    recoveringQuality = task.failures.keys.any { it.startsWith("verification:") || it.startsWith("review:") })
                 ApiQueueRoute(task.id, assessment, ModelTaskRouter.select(profiles, policy, request))
             }.toList()
     }

@@ -1,7 +1,6 @@
 package com.dpsmpx.dpai.ui
 
 import com.dpsmpx.dpai.sessions.UsageSummary
-import java.math.RoundingMode
 
 /**
  * Строка расхода для листа задачи и экрана сессии (D-42, п. 4): ходы,
@@ -17,8 +16,11 @@ object UsageText {
             parts += "вход ${compact(u.inputTokens)}"
             parts += "выход ${compact(u.outputTokens)}"
             if (u.cacheReadTokens > 0) parts += "кеш ${compact(u.cacheReadTokens)}"
-            if (u.costUsd.signum() > 0) parts += "$" + u.costUsd.setScale(2, RoundingMode.HALF_UP).toPlainString() + if (u.costEstimated) " (оценка)" else ""
         }
+        val amount = u.costUsd.takeIf { u.costTurns > 0 || it.signum() > 0 }
+        parts += "стоимость " + com.dpsmpx.dpai.monitoring.UsageReport.formatCost(
+            amount, u.costObservedUsd, u.costEstimated, u.costTurns < u.turns + u.unknownTurns, prefix = "$",
+        )
         return parts.joinToString(" · ")
     }
 

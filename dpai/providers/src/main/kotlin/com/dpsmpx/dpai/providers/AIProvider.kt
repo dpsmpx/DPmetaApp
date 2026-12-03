@@ -41,6 +41,11 @@ data class ChatRequest(
     val image: ChatImage? = null,
     /** PDF только к последней реплике человека в этом ходе. */
     val pdf: ChatPdf? = null,
+    /** Резерв непосредственно перед сетевым запросом, после локальных проверок. */
+    val beforeRequest: ((estimatedInput: Long) -> Outcome<Unit>)? = null,
+    val onRequestUsage: ((ChatUsage) -> Unit)? = null,
+    /** Для задач: остановить одинаковые последовательные раунды, целиком состоящие из ошибок. */
+    val failedToolRoundLimit: Int? = null,
 )
 
 /** Инструмент для модели (D-118): имя, когда его звать, схема входа (JSON Schema). */
@@ -81,11 +86,20 @@ data class ModelInfo(val id: String, val name: String? = null, val maxOutputToke
 enum class StopKind { END, LENGTH, REFUSAL, OTHER }
 
 /** Расход хода в токенах из ответа провайдера; не сообщил — `Measure.Unknown`, не ноль (D-13). */
-data class ChatUsage(val input: Measure<Long>, val output: Measure<Long>) {
-    companion object {
-        fun of(input: Long?, output: Long?): ChatUsage = ChatUsage(measure(input), measure(output))
+data class ChatUsage(val input: Measure<Long>, val output: Measure<Long>,
+                     val cacheRead: Long? = null, val cacheWrite: Long? = null) {
+    /** Внешний счётчик input включает кеш. Журнал хранит эти компоненты отдельно. */
+    fun uncachedInput(): Long? = input.orNull()?.let { all ->
+        val read = cacheRead ?: 0L
+        val write = cacheWrite ?: 0L
+        all.takeIf { read in 0..all && write in 0..(all - read) }?.let { it - read - write }
+    }
 
-        private fun measure(v: Long?): Measure<Long> = if (v == null) Measure.unknown("провайдер не сообщил расход") else Measure.observed(v)
+    companion object {
+        fun of(input: Long?, output: Long?, cacheRead: Long? = null, cacheWrite: Long? = null): ChatUsage =
+            ChatUsage(measure(input), measure(output), cacheRead?.takeIf { it >= 0 }, cacheWrite?.takeIf { it >= 0 })
+
+        private fun measure(v: Long?): Measure<Long> = if (v == null || v < 0) Measure.unknown("провайдер не сообщил расход") else Measure.observed(v)
     }
 }
 

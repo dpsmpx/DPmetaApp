@@ -267,7 +267,8 @@ class LiveSystem(
                 integrationBranch = project.integrationBranch, remote = remote, contextProfile = contextProfile, contextSources = contextSources,
                 chatArtifactRevision = projectTarget?.let { target -> { task, tree, profile ->
                     WorkspaceLocation.task(project, task, tree).contextRevision(project, target, profile.revision)
-                } }, apiTarget = projectTarget?.let { TargetSlot(it.id, emptySet(), it.sessions.coerceIn(TargetForm.SESSIONS), it.label) })
+                } }, apiTarget = projectTarget?.let { TargetSlot(it.id, emptySet(), it.sessions.coerceIn(TargetForm.SESSIONS), it.label) },
+                economy = project.economy)
         } else {
             ProjectConfig(HOME_PROJECT, null, null, null)
         }

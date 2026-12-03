@@ -107,6 +107,9 @@ data class UsageTotals(
     val tools: ToolTotals = ToolTotals.EMPTY,
     /** Сохраняется отдельно, когда старые поля теряют часть замера или признак неполноты. */
     val chatTokenTotal: ChatTokens? = null,
+    /** Число ходов с ценой, включая цену 0, если её сообщил провайдер. */
+    val costTurns: Int = 0,
+    val costObservedUsd: BigDecimal? = null,
 ) {
     val chatTokens: ChatTokens get() = chatTokenTotal ?: legacyChatTokens()
 
@@ -120,12 +123,11 @@ data class UsageTotals(
         fun Measure<Long>.v(): Long = orNull() ?: 0
         val chatTotal = chatTokens + u.chatTokens()
         fun UsageTotals.withChatTotal() = copy(chatTokenTotal = chatTotal.takeUnless { it == legacyChatTokens() })
-        if (u.inputTokens is Measure.Unknown && u.outputTokens is Measure.Unknown) {
-            return copy(unknownTurns = unknownTurns + 1, compacted = compacted || u.compacted).withChatTotal()
-        }
+        val unknown = u.inputTokens is Measure.Unknown && u.outputTokens is Measure.Unknown
         val cost = u.costUsd as? Measure.Known
         return copy(
-            turns = turns + 1,
+            turns = turns + if (unknown) 0 else 1,
+            unknownTurns = unknownTurns + if (unknown) 1 else 0,
             inputTokens = inputTokens + u.inputTokens.v(),
             outputTokens = outputTokens + u.outputTokens.v(),
             cacheReadTokens = cacheReadTokens + u.cacheReadTokens.v(),
@@ -136,6 +138,8 @@ data class UsageTotals(
             durationMs = durationMs + u.durationMs.v(),
             costUsd = costUsd + (cost?.value ?: BigDecimal.ZERO),
             costEstimated = costEstimated || cost?.source == MeasureSource.ESTIMATED,
+            costTurns = costTurns + if (cost == null) 0 else 1,
+            costObservedUsd = if (cost?.source == MeasureSource.OBSERVED) (costObservedUsd ?: BigDecimal.ZERO) + cost.value else costObservedUsd,
             models = u.models.fold(models) { acc, m ->
                 val t = listOfNotNull(m.inputTokens, m.outputTokens, m.cacheReadTokens, m.cacheCreationTokens).sum()
                 acc + (m.model to (acc[m.model] ?: 0) + t)
@@ -175,6 +179,8 @@ data class UsageSummary(
     val cacheReadTokens: Long,
     val costUsd: BigDecimal,
     val costEstimated: Boolean,
+    val costTurns: Int = 0,
+    val costObservedUsd: BigDecimal? = null,
 ) {
     /** Ходов ещё не было — показывать нечего. */
     val empty: Boolean get() = turns == 0 && unknownTurns == 0
@@ -188,6 +194,8 @@ data class UsageSummary(
             cacheReadTokens = totals.sumOf { it.cacheReadTokens },
             costUsd = totals.fold(BigDecimal.ZERO) { a, u -> a + u.costUsd },
             costEstimated = totals.any { it.costEstimated },
+            costTurns = totals.sumOf { it.costTurns },
+            costObservedUsd = totals.mapNotNull { it.costObservedUsd }.reduceOrNull(BigDecimal::add),
         )
     }
 }

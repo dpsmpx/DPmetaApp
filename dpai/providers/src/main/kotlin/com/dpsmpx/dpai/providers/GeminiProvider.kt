@@ -70,6 +70,7 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
         var stop: String? = null
         var input: Long? = null
         var output: Long? = null
+        var cacheRead: Long? = null
         val r = stream(call, cancel) { _, o, _ ->
             if (o == null) return@stream true
             if (o["error"] != null) streamError(o)
@@ -87,12 +88,13 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
             o["usageMetadata"].obj()?.let { u ->
                 inputTokens(u)?.let { input = it }
                 outputTokens(u)?.let { output = it }
+                u["cachedContentTokenCount"].long()?.let { cacheRead = it }
             }
             true
         }
         if (r is Outcome.Failure) return r
         if (stop == null) return Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "поток оборвался без причины остановки", subject)
-        return Outcome.success(ChatReply(text.toString(), stopKind(stop), stop, ChatUsage.of(input, output)))
+        return Outcome.success(ChatReply(text.toString(), stopKind(stop), stop, ChatUsage.of(input, output, cacheRead)))
     }
 
     /** Function calling Gemini сохраняет исходные parts, включая подписи рассуждений (D-214). */
@@ -139,13 +141,15 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
             }
             val text = parts.mapNotNull { p -> p.obj()?.takeIf { it["thought"] != JsonBool(true) }?.get("text").str() }.joinToString("")
             val usage = reply["usageMetadata"].obj()
-            Outcome.success(ToolLoop.Round(text, stopKind(reason), reason, usage?.let(::inputTokens), usage?.let(::outputTokens), content, calls, reason == "STOP"))
+            Outcome.success(ToolLoop.Round(text, stopKind(reason), reason, usage?.let(::inputTokens), usage?.let(::outputTokens), content, calls,
+                reason == "STOP", usage?.get("cachedContentTokenCount").long()))
         }, results = { values -> JsonObject.of("role" to jstr("user"), "parts" to JsonArray(values.map { (call, result) ->
             // id возвращается лишь если он действительно был в functionCall; локальный счётчик не выдаётся за id сервера.
             val fields = linkedMapOf<String, JsonValue>("name" to jstr(call.name), "response" to JsonObject.of("output" to jstr(result.text), "isError" to JsonBool(result.isError)))
             providerIds[call.id]?.let { fields["id"] = jstr(it) }
             JsonObject.of("functionResponse" to JsonObject(fields))
-        })) }, execute = run, onUsage = request.onToolRoundUsage)
+        })) }, execute = run, onUsage = request.onToolRoundUsage, onRequestUsage = request.onRequestUsage,
+            failedRoundLimit = request.failedToolRoundLimit)
     }
 
     private fun contents(request: ChatRequest): List<JsonValue> = request.messages.mapIndexed { index, message ->

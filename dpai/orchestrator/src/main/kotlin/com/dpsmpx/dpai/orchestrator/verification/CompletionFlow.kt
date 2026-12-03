@@ -54,7 +54,7 @@ class CompletionFlow(private val tasks: Tasks, private val verifier: Verifier, p
         }
         val commit = git?.status(worktree)?.valueOrNull()?.head
         val report = verifier.verify(profile, level, worktree, commit, baseline)
-        return when (val r = tasks.recordVerification(s, task, report.verdict.name, report.hash.toString(), clock.now())) {
+        return when (val r = tasks.recordVerification(s, task, report.verdict.name, report.hash.toString(), clock.now(), report.failureFingerprint(worktree))) {
             is Outcome.Failure -> r
             is Outcome.Success -> Outcome.success(Result(events + r.value, report), report.diagnostics.filterNot { it.isError })
         }

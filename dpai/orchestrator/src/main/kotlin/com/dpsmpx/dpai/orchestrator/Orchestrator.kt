@@ -184,6 +184,7 @@ data class ProjectConfig(
     val chatArtifactRevision: ((TaskId, com.dpsmpx.dpai.git.Worktree, ContextProfile) -> String)? = null,
     /** Место файлов API-задачи может работать без CLI-аккаунта. */
     val apiTarget: TargetSlot? = null,
+    val economy: com.dpsmpx.dpai.tasks.TaskEconomy = com.dpsmpx.dpai.tasks.TaskEconomy.DEFAULT,
 )
 
 /**
@@ -971,9 +972,11 @@ class Orchestrator(
         if (journal.isBroken || externalPause()) return Outcome.failure(DiagCode.STATE_CONFLICT, "контур приостановлен или журнал недоступен")
         aiAdmission.failure()?.let { return Outcome.failure(DiagCode.STATE_CONFLICT, "режим ИИ не прочитан: $it") }
         val policy = aiAdmission.snapshot().policy ?: return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "общий режим ИИ не настроен")
+        val history by lazy { com.dpsmpx.dpai.monitoring.TaskRouteHistory.build(tasks, sessions) }
         return Outcome.success(com.dpsmpx.dpai.tasks.ApiQueueRouting.plan(tasksLogic, tasks, clock.now(), profiles, policy, fresh,
             eligible = { t -> (only == null || t.id == only) && apiRecoveryReason(t.id) == null && openSessions(t.id).isEmpty() && pinned(t.id) == null &&
-                t.lastReason != DiagCode.CHAT_POLL_WAITING && apiRouteOverlapAllows(t) }))
+                t.lastReason != DiagCode.CHAT_POLL_WAITING && apiRouteOverlapAllows(t) },
+            economy = config.economy.mode, history = { history[it.policy.taskClass to it.policy.apiRole].orEmpty() }))
     }
 
     /** Предварительный выбор под замком контура. Fresh получены доверенным адаптером. */
@@ -1010,6 +1013,8 @@ class Orchestrator(
         val context = when (val p = config.contextProfile()) { is Outcome.Failure -> return p; is Outcome.Success -> p.value }
         if (scope.any { !context.allowed(it) }) return denied("область записи вне профиля контекста")
         aiAdmission.failure()?.let { return denied("режим ИИ не прочитан") }
+        val quota = checkQuota(task, null, selected.profile?.value, selected.backend)
+        if (quota is Outcome.Failure) return quota
         val mode = aiAdmission.snapshot()
         val policy = mode.policy ?: return denied("общий режим ИИ не настроен")
         if (!selected.api || t.policy.model?.let { it != selected.model } == true)
@@ -1700,7 +1705,17 @@ class Orchestrator(
         val model = record.apiModel ?: return denied("сессия не API")
         val task = tasks.tasks[record.task] ?: return denied("задача отсутствует")
         val finalSession = if (cancel) SessionState.CANCELLED else SessionState.FAILED
-        val finalTask = if (cancel) TaskState.CANCELLED else TaskState.FAILED
+        val store = documents ?: return denied("нет хранилища намерений")
+        val runs = ApiTaskRunStore(store)
+        val run = when (val r = runs.read(session)) {
+            is Outcome.Failure -> return r
+            is Outcome.Success -> r.value ?: return denied("исход API-хода отсутствует")
+        }
+        val finalTask = when {
+            cancel -> TaskState.CANCELLED
+            run.reason == DiagCode.RUN_BUDGET_EXHAUSTED || run.reason == DiagCode.LOOP_DETECTED -> TaskState.BLOCKED
+            else -> TaskState.FAILED
+        }
         val knownUnsent = record.state == SessionState.QUEUED && task.state == TaskState.READY
         val sessionFinal = record.state == finalSession
         val taskFinal = task.state == finalTask
@@ -1714,12 +1729,6 @@ class Orchestrator(
             tree.repository != repository.id || record.target != repository.target ||
             tree.path == repository.root || tree.branch == config.integrationBranch)
             return denied("дерево не принадлежит исходной API-сессии")
-        val store = documents ?: return denied("нет хранилища намерений")
-        val runs = ApiTaskRunStore(store)
-        val run = when (val r = runs.read(session)) {
-            is Outcome.Failure -> return r
-            is Outcome.Success -> r.value ?: return denied("исход API-хода отсутствует")
-        }
         val identity = run.identity
         if (knownUnsent && (!cancel || run.phase != ApiTaskRunPhase.PREPARED))
             return denied("подготовка до запуска допускает только отмену")
@@ -1775,7 +1784,12 @@ class Orchestrator(
         // При отказе удаления повтор сверяет конечные состояния и тот же ход.
         return when (val cleared = if (cancel) runs.clearCancelledTaskFence(identity) else runs.clearFailedTaskFence(settled)) {
             is Outcome.Failure -> cleared
-            is Outcome.Success -> Outcome.success(finalTask, cleared.diagnostics)
+            is Outcome.Success -> {
+                if (finalTask == TaskState.BLOCKED) askBlocked(task.id, session,
+                    if (reason == DiagCode.RUN_BUDGET_EXHAUSTED) "Измените предел расхода и продолжите задачу. Правки сохранены."
+                    else "Проверьте повторяющиеся отказы и уточните задачу. Правки сохранены.")
+                Outcome.success(finalTask, cleared.diagnostics)
+            }
         }
     }
 
@@ -1800,6 +1814,55 @@ class Orchestrator(
     fun apiTaskActionSession(task: TaskId): SessionId? =
         openSessions(task).firstOrNull { it.apiModel != null }?.id
             ?: documents?.let { ApiTaskRunStore(it).readTask(task).valueOrNull()?.identity?.session }
+
+    fun quotaUsage(): List<com.dpsmpx.dpai.monitoring.QuotaUsage> = sessions.sessions.values.map { record ->
+        com.dpsmpx.dpai.monitoring.QuotaUsage.of(record, record.subscription?.let { accounts.subscriptions[it]?.executor })
+    }
+
+    private fun checkQuota(task: TaskId, session: String?, account: String?,
+                           backend: com.dpsmpx.dpai.accounts.AiBackend, expert: Boolean = false, expectedInput: Long = 0): Outcome<Unit> {
+        val policy = config.economy
+        val (otherAccount, otherProvider) = neighbours.quotaLimits()
+        if (!policy.limited && otherAccount == null && otherProvider == null) return Outcome.success(Unit)
+        val effective = policy.copy(accountCalls = listOfNotNull(policy.accountCalls, otherAccount).minOrNull(),
+            providerCalls = listOfNotNull(policy.providerCalls, otherProvider).minOrNull())
+        val useFullLimit = expert || tasks.tasks[task]?.reviewRoles().isNullOrEmpty()
+        return com.dpsmpx.dpai.monitoring.TaskQuota.allow(effective, task, session, account, backend, useFullLimit,
+            quotaUsage(), neighbours::usage, expectedInput)
+    }
+
+    /** Намерение до HTTP-запроса. Незакрытый раунд учитывается даже при перезапуске процесса. */
+    fun startApiRound(session: SessionId, expectedInput: Long): Outcome<Unit> {
+        val record = sessions.sessions[session]
+        val model = record?.apiModel
+        if (journal.isBroken || pending != null || externalPause() || record == null || model == null ||
+            tasks.tasks[record.task]?.held != false ||
+            record.state != SessionState.RUNNING || record.turn != record.usage.turns + record.usage.unknownTurns)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "предыдущий API-запрос требует сверки")
+        val quota = checkQuota(record.task, record.id.value, model.profile?.value, model.backend, record.review == ReviewRole.SECURITY.name, expectedInput)
+        if (quota is Outcome.Failure) return quota
+        commitSessions(listOf(SessionEvent.TurnStarted(session, record.turn + 1, clock.now())))
+        return Outcome.success(Unit)
+    }
+
+    fun settleApiRound(session: SessionId, input: Long?, output: Long?, cacheRead: Long? = null, cacheWrite: Long? = null,
+                       failure: DiagCode? = null) {
+        val record = sessions.sessions[session] ?: return
+        val model = record.apiModel?.model ?: return
+        if (record.turn <= record.usage.turns + record.usage.unknownTurns) return
+        fun measured(value: Long?) = value?.takeIf { it >= 0 }?.let { Measure.observed(it) }
+            ?: Measure.unknown(com.dpsmpx.dpai.execution.claude.TurnUsage.NOT_REPORTED)
+        val now = clock.now()
+        val usage = com.dpsmpx.dpai.execution.claude.TurnUsage.unknown("нет данных API").copy(
+            inputTokens = measured(input), outputTokens = measured(output),
+            cacheReadTokens = measured(cacheRead), cacheCreationTokens = measured(cacheWrite), apiCalls = Measure.observed(1L),
+            durationMs = record.lastHeartbeat?.let { Measure.observed((now.epochMillis - it.epochMillis).coerceAtLeast(0)) }
+                ?: Measure.unknown("нет времени запуска"),
+            models = listOf(com.dpsmpx.dpai.execution.claude.ModelTokens(model, input, output, cacheRead, cacheWrite, null, null)),
+        )
+        commitSessions(listOf(SessionEvent.TurnUsage(session, record.turn, usage.recorded(), now),
+            SessionEvent.TurnFinished(session, record.turn, if (failure == null) "COMPLETED" else "INCOMPLETE", listOfNotNull(failure), now)))
+    }
 
     fun apiReply(session: SessionId, text: String, work: com.dpsmpx.dpai.core.measure.ChatWork? = null) {
         val record = sessions.sessions[session] ?: return
@@ -1975,7 +2038,7 @@ class Orchestrator(
                 route = "poll:${slotExec.key}",
             )
         } else if (slotExec == Executor.CLAUDE) {
-            router.route(t, budgetMode)
+            router.route(t, budgetMode, config.economy.mode)
         } else {
             val own = t.policy.executor == slotExec
             com.dpsmpx.dpai.orchestrator.efficiency.RouteDecision(
@@ -2014,6 +2077,11 @@ class Orchestrator(
                 continues, handoff?.takeIf { it.session == continues?.id }, sessions, slot, target, efficiency.resume, efficiency.context.defaultWindow,
             )
             val provider = continues?.provider?.takeIf { plan.reuseProvider } ?: ProviderSessionId.newUuid(random)
+            val quota = checkQuota(task, provider.value, leased.subscription.value, AiModelRef.native(slotExec, null).backend)
+            if (quota is Outcome.Failure) {
+                waiting(task, quota.errors.first().message, DiagCode.RUN_BUDGET_EXHAUSTED)
+                return
+            }
             val attempt = sessions.sessions.values.count { it.task == task } + 1
             // Пачка 1 — до вызова target: аренда и сессия с id провайдера (сверка после сбоя узнаёт поток).
             batch {
@@ -2464,7 +2532,8 @@ class Orchestrator(
                 maxOf(assessment.difficulty, com.dpsmpx.dpai.tasks.TaskDifficulty.COMPLEX)
             else minOf(assessment.difficulty, com.dpsmpx.dpai.tasks.TaskDifficulty.MODERATE)),
             minimumContextTokens = tokens, requiresCode = true, requiresReasoning = role == ReviewRole.SECURITY,
-            previousExecutors = previous, confirmedAssessment = true,
+            previousExecutors = previous, confirmedAssessment = true, economy = if (role == ReviewRole.SECURITY)
+                com.dpsmpx.dpai.tasks.EconomyMode.QUALITY else com.dpsmpx.dpai.tasks.EconomyMode.ECONOMY,
         ))
 
     /** Ревью получает только проверенный diff. Очередь и вердикты те же, что для CLI. */
@@ -2530,6 +2599,8 @@ class Orchestrator(
         val difficulty = maxOf(estimate.difficulty, identity.difficulty ?: estimate.difficulty)
         val candidate = apiReviewSelection(profiles, policy, role, estimate.copy(difficulty = difficulty), previous, tokens)
             .candidates.firstOrNull() ?: return denied("нет независимой модели для ${Review.label(role)}")
+        val quota = checkQuota(task, null, candidate.ref.profile?.value, candidate.ref.backend, role == ReviewRole.SECURITY, tokens)
+        if (quota is Outcome.Failure) return quota
         val session = ids.next(IdKinds.SESSION)
         val preparation = when (val reserved = aiAdmission.prepareApi("review:" + session.value, candidate.ref, mode.revision)) {
             is Outcome.Failure -> return reserved
@@ -2691,6 +2762,8 @@ class Orchestrator(
         val lease = accountsLogic.lease(accounts, session, task, clock.now(), target, urgent = t.priority.ordinal <= Priority.HIGH.ordinal, executor = reviewer)
         if (lease is Outcome.Failure) return waiting(task, "${Review.label(role)} ждёт слот ${reviewer.title}: ${lease.errors.first().message}")
         val slot = lease.valueOrNull()!!.slot
+        val quota = checkQuota(task, null, lease.valueOrNull()!!.subscription.value, AiModelRef.native(reviewer, null).backend, role == ReviewRole.SECURITY)
+        if (quota is Outcome.Failure) return waiting(task, quota.errors.first().message, DiagCode.RUN_BUDGET_EXHAUSTED)
         val proposed = if (reviewer == Executor.CLAUDE) {
             router.route(t, budgetMode(slot))
         } else {
@@ -4292,8 +4365,14 @@ class Orchestrator(
                 is Outcome.Success -> stored.value?.let { TaskChat.origin(it.content).valueOrNull() ?: ChatTokens(incomplete = true) }
             }
         } ?: ChatTokens()
-        return sessions.sessions.values.asSequence().filter { it.task == task }.fold(origin) { total, session ->
-            total + session.usage.chatTokens
+        val own = sessions.sessions.values.filter { it.task == task }
+        val legacy = own.filter { it.apiModel != null && it.review == null && it.turn == 0 && it.usage.chatTokens.empty }.mapTo(hashSetOf()) { it.id }
+        val initial = if (legacy.isEmpty()) origin else chat(task).asSequence().filter { it.session in legacy }
+            .mapNotNull { it.work?.tokens }.fold(origin, ChatTokens::plus)
+        return own.fold(initial) { total, session ->
+            val observed = session.usage.chatTokens
+            total + observed.copy(incomplete = observed.incomplete ||
+                session.apiModel != null && session.turn > session.usage.turns + session.usage.unknownTurns)
         }
     }
 

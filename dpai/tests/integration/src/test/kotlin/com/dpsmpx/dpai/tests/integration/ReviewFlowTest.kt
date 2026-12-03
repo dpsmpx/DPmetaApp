@@ -96,7 +96,7 @@ class ReviewFlowTest {
 
     /** [codex] — ещё слот Codex с входом аккаунтом (D-100); переход разрешён, как у подписок приложения (D-56). */
     private fun setUp(codex: Boolean = false, admission: AiAdmission = AiAdmission(), apiProject: Boolean = false,
-        recordPreparation: Boolean = false) {
+        recordPreparation: Boolean = false, economy: com.dpsmpx.dpai.tasks.TaskEconomy = com.dpsmpx.dpai.tasks.TaskEconomy.DEFAULT) {
         val root = dir.resolve("repo").toFile().apply { mkdirs() }.path
         sh("init", "-q", "-b", "main", root)
         sh("-C", root, "config", "user.email", "dpai-test@example.org")
@@ -133,7 +133,7 @@ class ReviewFlowTest {
             orchestrator = Orchestrator(
                 clock, ids, RandomSource.seeded(161), journal, ReviewRecording(runner, started) { session, request -> beforeStart(session, request) },
                 ProjectConfig(profile.project, repo, dir.resolve("trees").toString(), profile,
-                    chatArtifactRevision = if (recordPreparation) { _, _, _ -> "revision" } else null),
+                    chatArtifactRevision = if (recordPreparation) { _, _, _ -> "revision" } else null, economy = economy),
                 listOf(TargetSlot(target, emptySet(), 2)), GitService(host, GitCommands(ApprovalLedger()), clock), Verifier(ProcessStepRunner(host), clock), accountsAtStart,
                 aiAdmission = admission,
                 documents = if (apiProject) com.dpsmpx.dpai.storage.document.DocumentStore(NioVfs(dir), "documents") else null,
@@ -395,7 +395,8 @@ class ReviewFlowTest {
         val reviewerRef = AiModelRef.api(reviewer)
         val gate = AiAdmission()
         assertTrue(gate.configure("unconfigured", AiModePolicy(AiMode.MULTI_SEQUENTIAL, listOf(architectRef, auditorRef, reviewerRef)), true).isSuccess)
-        setUp(admission = gate, apiProject = true, recordPreparation = true)
+        setUp(admission = gate, apiProject = true, recordPreparation = true,
+            economy = com.dpsmpx.dpai.tasks.TaskEconomy(taskCalls = 3, sessionCalls = 1, auditReserve = 1))
         val task = orchestrator.addTask("Architecture", "Change README", scope = setOf("README.md"), policy = TaskPolicy(
             routeApi = true, apiRole = com.dpsmpx.dpai.accounts.ModelRole.ARCHITECT,
             taskClass = com.dpsmpx.dpai.tasks.TaskClass.CRITICAL_REVIEW, reviews = setOf(ReviewRole.CODE),
@@ -423,6 +424,11 @@ class ReviewFlowTest {
             assertTrue(prepared.journal.begin(identity.copy(bindingHash = "a".repeat(64))) is Outcome.Failure)
             assertTrue(prepared.journal.begin(identity).isSuccess)
             assertTrue(prepared.journal.begin(identity) is Outcome.Failure)
+            assertTrue(orchestrator.startApiRound(prepared.session, 100).isSuccess)
+            assertTrue(orchestrator.startApiRound(prepared.session, 100) is Outcome.Failure)
+            orchestrator.settleApiRound(prepared.session, 40, 20, cacheRead = 5)
+            orchestrator.settleApiRound(prepared.session, 40, 20, cacheRead = 5)
+            assertEquals(DiagCode.RUN_BUDGET_EXHAUSTED, orchestrator.startApiRound(prepared.session, 100).errors.single().code)
             assertTrue(orchestrator.reportAgentResult(prepared.session, listOf("Изменить описание"), emptyList(), emptyList()).isSuccess)
             assertTrue(orchestrator.reportAgentResult(prepared.session, listOf("Изменить описание"), emptyList(), emptyList()).isSuccess)
             assertTrue(orchestrator.requestAgentContext(prepared.session, "Сверить прошлые шаги").isSuccess)
@@ -445,23 +451,32 @@ class ReviewFlowTest {
             return requireNotNull(review)
         }
         val initial = nextAudit()
-        initial.use { assertEquals(reviewerRef, it.model) }
+        initial.use {
+            assertEquals(reviewerRef, it.model)
+            assertTrue(orchestrator.startApiRound(it.session, 30).isSuccess)
+            orchestrator.settleApiRound(it.session, 10, 5)
+        }
         assertEquals(TaskState.VERIFIED, orchestrator.finishApiReview(initial.session,
             """{"findings":[],"expertReason":"Нужна проверка архитектуры"}""", initial).valueOrNull())
         assertEquals(JsonString("NEEDS_REVIEW"), ControlSnapshot.reviews(orchestrator, task)?.get("acceptance"))
         assertTrue(orchestrator.mergesState.pending.isEmpty())
         boot()
         orchestrator.recover { null }
+        assertEquals(80L, orchestrator.chatTokens(task).known)
         val next = nextAudit()
         next.use {
             assertEquals(auditorRef, it.model)
             assertTrue(it.prompt.contains("+API architecture"))
             assertTrue(it.prompt.contains("Нужна проверка архитектуры"))
             assertTrue(gate.acquire("other", architectRef) is Outcome.Failure)
+            assertTrue(orchestrator.startApiRound(it.session, 30).isSuccess)
+            orchestrator.settleApiRound(it.session, 10, 10)
         }
         assertEquals(TaskState.DONE, orchestrator.finishApiReview(next.session, """{"findings":[]}""", next).valueOrNull())
         assertEquals(com.dpsmpx.dpai.tasks.ReviewVerdict.PASSED, task(task).reviews[ReviewRole.SECURITY]?.verdict)
         assertEquals(JsonString("PASS"), ControlSnapshot.reviews(orchestrator, task)?.get("acceptance"))
+        assertEquals(100L, orchestrator.chatTokens(task).known)
+        assertEquals(3L, orchestrator.usage().cycles.getValue(task).calls)
         assertEquals(1, orchestrator.mergesState.pending.size)
         assertTrue(started.isEmpty())
         assertEquals(emptyList(), orchestrator.invariants())

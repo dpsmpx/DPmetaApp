@@ -436,4 +436,25 @@
     <string name="acceptance_needs_review">NEEDS_REVIEW · awaiting audit</string>
     <string name="acceptance_incomplete">INCOMPLETE · unfinished</string>
     <string name="acceptance_report_hash">Report SHA-256 %1$s</string>
+    <string name="task_economy_title">AI spending on tasks</string>
+    <string name="task_economy_economy">Economy</string>
+    <string name="task_economy_balanced">Balanced</string>
+    <string name="task_economy_quality">Maximum quality</string>
+    <string name="task_economy_custom">Custom</string>
+    <string name="task_economy_hint">Leave a field blank for no limit at that level. One call is one API request or CLI turn. Account and provider limits count tasks across all working projects.</string>
+    <string name="task_economy_task_calls">Calls per task</string>
+    <string name="task_economy_session_calls">Calls per session</string>
+    <string name="task_economy_project_calls">Calls per project</string>
+    <string name="task_economy_account_calls">Calls per account</string>
+    <string name="task_economy_provider_calls">Calls per provider</string>
+    <string name="task_economy_task_tokens">Tokens per task</string>
+    <string name="task_economy_project_tokens">Tokens per project</string>
+    <string name="task_economy_audit_reserve">Calls reserved for expert audit</string>
+    <string name="task_economy_invalid">Enter positive limits. The reserve must fit within the task or project limit.</string>
+    <string name="task_economy_breakdown">Spending by stage</string>
+    <string name="task_economy_planning">Planning and research</string>
+    <string name="task_economy_work">Implementation and rework</string>
+    <string name="task_economy_primary">Primary audit</string>
+    <string name="task_economy_expert">Expert audit</string>
+    <string name="task_economy_phase">%1$s · %2$d calls · %3$s tokens · %4$d s</string>
 </resources>

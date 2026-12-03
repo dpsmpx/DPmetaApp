@@ -316,7 +316,8 @@ class Tasks(val policy: SchedulerPolicy = SchedulerPolicy()) {
      * `INCOMPLETE` → `COMPLETION_UNVERIFIED`. Из `IMPLEMENTED` сначала
      * `VERIFYING`.
      */
-    fun recordVerification(state: TasksState, id: TaskId, verdict: String, reportHash: String?, now: Timestamp): Outcome<List<TaskEvent>> {
+    fun recordVerification(state: TasksState, id: TaskId, verdict: String, reportHash: String?, now: Timestamp,
+                           failureFingerprint: String? = null): Outcome<List<TaskEvent>> {
         val t = state.tasks[id] ?: return notFound(id)
         val to = when (verdict) {
             "PASSED" -> TaskState.VERIFIED
@@ -334,7 +335,7 @@ class Tasks(val policy: SchedulerPolicy = SchedulerPolicy()) {
         }
         val record = TaskEvent.VerificationRecorded(id, VerificationRecord(verdict, reportHash), now)
         if (verdict == "FAILED") {
-            return when (val f = verificationFailed(apply(s, record), t, id, reportHash, now)) {
+            return when (val f = verificationFailed(apply(s, record), t, id, failureFingerprint ?: reportHash, now)) {
                 is Outcome.Failure -> f
                 is Outcome.Success -> Outcome.success(events + record + f.value)
             }
@@ -353,13 +354,13 @@ class Tasks(val policy: SchedulerPolicy = SchedulerPolicy()) {
     /**
      * Проверка не прошла — неудачная попытка, а не бесплатный повтор (ревью
      * 8 октября 2026): счётчик попыток, пауза перед следующим ходом и ключ
-     * петли по хешу отчёта. Тот же провал [SchedulerPolicy.loopThreshold] раз
+     * петли по отпечатку диагностик. Тот же провал [SchedulerPolicy.loopThreshold] раз
      * — `LOOP_DETECTED` (`BLOCKED`), предел попыток — `FAILED`. Раньше каждый
      * провал сразу запускал новый ход Claude с тем же промптом, расходуя
      * подписку без конца, если проверка падала стабильно.
      */
-    private fun verificationFailed(s: TasksState, t: TaskRecord, id: TaskId, reportHash: String?, now: Timestamp): Outcome<List<TaskEvent>> {
-        val loopKey = "verification:${reportHash ?: "?"}"
+    private fun verificationFailed(s: TasksState, t: TaskRecord, id: TaskId, fingerprint: String?, now: Timestamp): Outcome<List<TaskEvent>> {
+        val loopKey = "verification:${fingerprint ?: "?"}"
         val failed = TaskEvent.AttemptFailed(id, loopKey, DiagCode.VERIFICATION_FAILED, now)
         val s1 = apply(s, failed)
         val attempt = t.retries + 1

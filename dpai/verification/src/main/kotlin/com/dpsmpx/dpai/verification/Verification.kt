@@ -107,6 +107,22 @@ data class VerificationReport(
 
     val hash: ContentHash get() = Hashing.sha256(toJson())
 
+    /** Идентичность отказа между прогонами; время, HEAD и успешные шаги в неё не входят. */
+    fun failureFingerprint(worktree: String): String? {
+        val failed = steps.filter { it.required && it.result == StepResult.FAILED }
+        if (failed.isEmpty()) return null
+        return Hashing.sha256(JsonArray(failed.sortedBy { it.name }.map { step ->
+            JsonObject.of(
+                "step" to JsonString(step.name),
+                "command" to JsonArray(step.command.map(::JsonString)),
+                "exit" to (step.exitCode?.let { JsonNumber.of(it) } ?: JsonNull),
+                "diagnostics" to JsonArray(step.digest.filterNot { VOLATILE_TIME.matches(it.trim()) }.map { line ->
+                    if (worktree.length > 1) line.replace(worktree, "<worktree>") else line
+                }.distinct().sorted().map(::JsonString)),
+            )
+        })).hex
+    }
+
     /**
      * Что упало — для следующего исполнителя (D-40, п. 3;
      * `docs/EFFICIENCY.md`, §5): непрошедшие обязательные шаги с командой,
@@ -150,6 +166,7 @@ data class VerificationReport(
     companion object {
         const val FORMAT = "dpai.verification-report"
         const val VERSION = 2
+        private val VOLATILE_TIME = Regex("(?:BUILD (?:FAILED|SUCCESSFUL) in|Finished in|Total time:|Time elapsed:).*")
     }
 }
 

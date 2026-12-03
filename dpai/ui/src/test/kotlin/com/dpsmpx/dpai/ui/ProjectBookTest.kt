@@ -85,4 +85,15 @@ class ProjectBookTest {
         repeat(Projects.MAX) { many = assertIs<Outcome.Success<Projects>>(many.put(project("p$it"))).value }
         assertIs<Outcome.Failure>(many.put(project("лишний")))
     }
+
+    @Test
+    fun persistsTaskEconomyWithOlderBudgetDefaults() {
+        val original = project("economy")
+        val economy = com.dpsmpx.dpai.tasks.TaskEconomy(com.dpsmpx.dpai.tasks.EconomyMode.QUALITY, taskCalls = 12, auditReserve = 2)
+        val saved = ProjectBook.toJson(original.copy(economy = economy))
+        assertEquals(JsonNumber.of(4), saved["version"])
+        assertEquals(economy, ProjectBook.fromJson(saved).valueOrNull()?.economy)
+        assertEquals(JsonNumber.of(3), ProjectBook.toJson(original)["version"])
+        assertEquals(com.dpsmpx.dpai.tasks.TaskEconomy.DEFAULT, ProjectBook.fromJson(ProjectBook.toJson(original)).valueOrNull()?.economy)
+    }
 }

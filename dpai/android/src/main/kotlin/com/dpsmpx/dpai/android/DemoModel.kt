@@ -118,6 +118,11 @@ class DemoModel(
         private fun others() = contours.filterKeys { it != self }.values.map { it.orchestrator.sessions.sessions.values.filter { s -> !s.terminal } }
         override fun sessions(target: com.dpsmpx.dpai.core.ids.ExecutionTargetId): Int = others().sumOf { list -> list.count { it.target == target } }
         override fun total(): Int = others().sumOf { it.size }
+        override fun usage() = contours.filterKeys { it != self }.values.flatMap { it.orchestrator.quotaUsage() }
+        override fun quotaLimits(): Pair<Long?, Long?> {
+            val policies = contours.values.map { it.orchestrator.projectConfig.economy }
+            return policies.mapNotNull { it.accountCalls }.minOrNull() to policies.mapNotNull { it.providerCalls }.minOrNull()
+        }
     }
 
     /** Система, собранная последней: команды кладутся в её очередь без замка. */
@@ -481,7 +486,8 @@ class DemoModel(
                     val reply = result.value
                     o.agentDelivery(launch.session, source?.content, confirmed = true)
                     o.apiReply(launch.session, reply.text, com.dpsmpx.dpai.core.measure.ChatWork(
-                        com.dpsmpx.dpai.core.measure.ChatTokens.of(reply.usage.input.orNull(), reply.usage.output.orNull()), elapsed))
+                        o.sessions.sessions[launch.session]?.usage?.chatTokens
+                            ?: com.dpsmpx.dpai.core.measure.ChatTokens.of(reply.usage.input.orNull(), reply.usage.output.orNull()), elapsed))
                     finishApiTask(app, project, o, launch.session, reconcile = false).map { Unit }
                 }
                 is Outcome.Failure -> {
@@ -490,6 +496,8 @@ class DemoModel(
                         o.cancelUnsentPreparedApiTask(launch, binding.hash, result.errors.first().code)
                     else if (result.errors.any { it.code == DiagCode.CANCELLED_BY_USER }) o.finalizeCancelledApiTask(launch.session, binding.hash)
                     else if (run.valueOrNull()?.phase == com.dpsmpx.dpai.orchestrator.ApiTaskRunPhase.PREPARED)
+                        o.reconcileFailedApiTask(launch.session, binding.hash)
+                    else if (run.valueOrNull()?.reason in setOf(DiagCode.RUN_BUDGET_EXHAUSTED, DiagCode.LOOP_DETECTED))
                         o.reconcileFailedApiTask(launch.session, binding.hash)
                     result
                 }
@@ -529,7 +537,8 @@ class DemoModel(
             val request = com.dpsmpx.dpai.providers.ChatRequest(review.model.model.orEmpty(), listOf(
                 com.dpsmpx.dpai.providers.ChatMessage(com.dpsmpx.dpai.providers.ChatRole.USER, review.prompt)),
                 inputBudget = com.dpsmpx.dpai.providers.ContextInputBudget(review.context.maxChars, review.context.maxTokens),
-                beforeSend = ::guard)
+                beforeSend = ::guard,
+                beforeRequest = { estimate -> lock.withLock { o.startApiRound(review.session, estimate) } })
             withApiTaskTimeout(task) { cancel ->
                 apiTaskTurns.run(review.session, cancel) { provider.chatPrepared(review.preparation, request, it) }
             }
@@ -539,6 +548,8 @@ class DemoModel(
             val reply = result.valueOrNull()?.takeIf { it.stop == com.dpsmpx.dpai.providers.StopKind.END }?.text
             val error = result.errors.firstOrNull()
             val cancelled = error?.code == DiagCode.CANCELLED_BY_USER
+            val usage = result.valueOrNull()?.usage
+            o.settleApiRound(review.session, usage?.uncachedInput(), usage?.output?.orNull(), usage?.cacheRead, usage?.cacheWrite, error?.code)
             o.finishApiReview(review.session, reply, review.takeUnless { cancelled }, reason = error?.message).map { Unit }
         }
     }
@@ -633,6 +644,14 @@ class DemoModel(
                 it.state in setOf(com.dpsmpx.dpai.core.state.TaskState.VERIFIED, com.dpsmpx.dpai.core.state.TaskState.VERIFYING)
             }) return Outcome.failure(DiagCode.STATE_CONFLICT, "сохраните профиль после завершения активных операций и приёмки задач")
         controller.updateProjectChecks(project, steps)
+    }
+
+    internal fun saveTaskEconomy(project: ProjectEntry, economy: com.dpsmpx.dpai.tasks.TaskEconomy): Outcome<Unit> = lock.withLock {
+        current()
+        if (controller.manualProfiles.snapshot().active != null || contours.values.any { view ->
+                view.orchestrator.storageBroken || view.orchestrator.sessions.sessions.values.any { !it.terminal }
+            }) return Outcome.failure(DiagCode.STATE_CONFLICT, "завершите или сверьте текущие ходы перед изменением бюджета")
+        controller.updateProject(project, project.copy(economy = economy))
     }
 
     /**
@@ -1000,7 +1019,22 @@ class DemoModel(
             changes = com.dpsmpx.dpai.ui.WorkspaceChanges(controller.workspaceChanges),
             cancelled = { cancel.cancelled },
         )
-        ApiTaskTurn.runPrepared(prepared, binding, files, provider, request, cancel, ::checkRoute, beforeMutation, onText) { call ->
+        val metered = request.copy(
+            beforeRequest = { estimate ->
+                when (val previous = request.beforeRequest?.invoke(estimate)) {
+                    is Outcome.Failure -> previous
+                    else -> lock.withLock { orchestrator.startApiRound(prepared.session, estimate) }
+                }
+            },
+            onRequestUsage = { usage ->
+                lock.withLock {
+                    orchestrator.settleApiRound(prepared.session, usage.uncachedInput(), usage.output.orNull(), usage.cacheRead, usage.cacheWrite)
+                }
+                request.onRequestUsage?.invoke(usage)
+            },
+            failedToolRoundLimit = 3,
+        )
+        val result = ApiTaskTurn.runPrepared(prepared, binding, files, provider, metered, cancel, ::checkRoute, beforeMutation, onText) { call ->
             lock.withLock {
                 when (val checked = checkRoute()) {
                     is Outcome.Failure -> checked
@@ -1008,6 +1042,12 @@ class DemoModel(
                 }
             }
         }
+        val usage = result.valueOrNull()?.usage
+        lock.withLock {
+            orchestrator.settleApiRound(prepared.session, usage?.uncachedInput(), usage?.output?.orNull(),
+                usage?.cacheRead, usage?.cacheWrite, result.errors.firstOrNull()?.code)
+        }
+        result
     }
 
     /** Лист задачи (D-42): состояние и доступные действия — из неизменяемого состояния контура, без замка. */

@@ -30,13 +30,13 @@ import com.dpsmpx.dpai.core.state.SessionState
 object SessionCodec {
     const val STATE_FORMAT = "dpai.sessions-state"
     /**
-     * v6: API-сессия без CLI-привязки; без API-сессий пишется v5.
+     * v7: число ходов с указанной ценой; v6: API-сессия без CLI-привязки.
      * v5: неполные замеры токенов чата; v4: назначение сессии — роль ревью `review` (D-73), пишется, только
      * если есть; v3: инструменты ходов `usage.tools` (D-41); v2 — расход
      * сессии `usage` (D-40); прежние читаются — чего в них нет, того нет и
      * в состоянии.
      */
-    const val STATE_VERSION = 6
+    const val STATE_VERSION = 7
 
     fun type(e: SessionEvent): EventType = when (e) {
         is SessionEvent.Created -> EventType.SESSION_CREATED
@@ -169,7 +169,11 @@ object SessionCodec {
 
     fun encodeState(s: SessionsState): JsonObject = JsonObject(
         linkedMapOf(
-            *FormatHeader.write(STATE_FORMAT, if (s.sessions.values.any { it.apiModel != null }) STATE_VERSION else 5),
+            *FormatHeader.write(STATE_FORMAT, when {
+                s.sessions.values.any { it.usage.costTurns > 0 } -> STATE_VERSION
+                s.sessions.values.any { it.apiModel != null } -> 6
+                else -> 5
+            }),
             "sessions" to JsonArray(s.sessions.values.sortedBy { it.id.value }.map(::encodeRecord)),
         ),
     )

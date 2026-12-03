@@ -18,6 +18,9 @@ data class ModelRouteRequest(
     val allowedProfiles: Set<AiModelRef>? = null,
     val previousExecutors: Set<AiModelRef> = emptySet(),
     val confirmedAssessment: Boolean = false,
+    val economy: EconomyMode = EconomyMode.BALANCED,
+    val history: Map<AiModelRef, RouteHistory> = emptyMap(),
+    val recoveringQuality: Boolean = false,
 ) {
     init { require(minimumContextTokens >= 0) }
 }
@@ -29,11 +32,18 @@ enum class ModelRouteRejection {
     CODE_UNSUPPORTED, REASONING_UNSUPPORTED, VERIFICATION_FAILED,
 }
 
+/** Наблюдаемые токены полного цикла сравнимых задач, включая его провалы. */
+data class RouteHistory(val tasks: Int, val passes: Int, val tokens: Long) {
+    val tokensPerPass: Long? get() = if (tasks >= 3 && passes > 0) tokens / passes else null
+    val passRate: Int? get() = if (tasks >= 3) (100L * passes / tasks).toInt() else null
+}
+
 data class ModelRouteCandidate(
     val ref: AiModelRef,
     val verifiedAtRequiredDifficulty: Boolean,
     val relativeCost: Long?,
     val remainingCalls: Long?,
+    val capacity: Long = 0,
 )
 
 data class ModelRouteSelection(
@@ -89,19 +99,26 @@ object ModelTaskRouter {
             if (reason != null) {
                 rejected[ref] = reason
             } else if (caps != null) {
-                candidates += ModelRouteCandidate(ref, result?.passed == true, caps.relativeCost.orNull(), caps.remainingCalls.orNull())
+                candidates += ModelRouteCandidate(ref, result?.passed == true, caps.relativeCost.orNull(), caps.remainingCalls.orNull(), caps.maximumComplexity.orNull() ?: 0L)
             }
         }
-        // Сначала пригодность, затем подтверждённая проверка, известная стоимость и остаток.
-        // Неизвестное не приравнивается к бесплатному или исчерпанному.
-        val ordered = candidates.sortedWith(
-            compareByDescending<ModelRouteCandidate> { it.verifiedAtRequiredDifficulty }
-                .thenBy { it.relativeCost == null }
-                .thenBy { it.relativeCost }
-                .thenBy { it.remainingCalls == null }
-                .thenByDescending { it.remainingCalls }
-                .thenBy { policy.allowed.indexOf(it.ref) }
-        )
+        val verified = compareByDescending<ModelRouteCandidate> { it.verifiedAtRequiredDifficulty }
+        val nominal = compareBy<ModelRouteCandidate> { it.relativeCost == null }.thenBy { it.relativeCost }
+        val comparable = candidates.count { request.history[it.ref]?.tokensPerPass != null } >= 2
+        val cycleCost = if (comparable) {
+            compareBy<ModelRouteCandidate> { request.history[it.ref]?.tokensPerPass == null }
+                .thenBy { request.history[it.ref]?.tokensPerPass }
+        } else nominal
+        val order = when {
+            request.recoveringQuality || request.economy == EconomyMode.QUALITY ->
+                verified.thenByDescending { it.capacity }.thenByDescending { request.history[it.ref]?.passRate }.then(cycleCost)
+            request.economy == EconomyMode.CUSTOM -> verified
+            request.economy == EconomyMode.ECONOMY -> verified.then(cycleCost).then(nominal)
+            else -> verified.then(cycleCost).thenByDescending { request.history[it.ref]?.passRate }.then(nominal)
+        }
+        val ranked = if (request.economy == EconomyMode.CUSTOM && !request.recoveringQuality) order
+            else order.thenBy { it.remainingCalls == null }.thenByDescending { it.remainingCalls }
+        val ordered = candidates.sortedWith(ranked.thenBy { policy.allowed.indexOf(it.ref) })
         return ModelRouteSelection(ordered, rejected)
     }
 }

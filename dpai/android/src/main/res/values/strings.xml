@@ -425,4 +425,25 @@
     <string name="acceptance_needs_review">NEEDS_REVIEW · ждёт аудита</string>
     <string name="acceptance_incomplete">INCOMPLETE · не завершена</string>
     <string name="acceptance_report_hash">Отчёт SHA-256 %1$s</string>
+    <string name="task_economy_title">Расход ИИ на задачи</string>
+    <string name="task_economy_economy">Экономный</string>
+    <string name="task_economy_balanced">Сбалансированный</string>
+    <string name="task_economy_quality">Максимальное качество</string>
+    <string name="task_economy_custom">Пользовательский</string>
+    <string name="task_economy_hint">Пустое поле оставляет расход без этого предела. Обращение — один запрос API или ход CLI. Пределы аккаунта и провайдера учитывают задачи всех рабочих проектов.</string>
+    <string name="task_economy_task_calls">Обращений на задачу</string>
+    <string name="task_economy_session_calls">Обращений на сессию</string>
+    <string name="task_economy_project_calls">Обращений на проект</string>
+    <string name="task_economy_account_calls">Обращений на аккаунт</string>
+    <string name="task_economy_provider_calls">Обращений на провайдера</string>
+    <string name="task_economy_task_tokens">Токенов на задачу</string>
+    <string name="task_economy_project_tokens">Токенов на проект</string>
+    <string name="task_economy_audit_reserve">Обращений в резерве для эксперта</string>
+    <string name="task_economy_invalid">Укажите положительные пределы. Резерв должен быть меньше предела задачи или проекта.</string>
+    <string name="task_economy_breakdown">Расход по этапам</string>
+    <string name="task_economy_planning">Планирование и исследование</string>
+    <string name="task_economy_work">Работа и доработки</string>
+    <string name="task_economy_primary">Первичный аудит</string>
+    <string name="task_economy_expert">Экспертный аудит</string>
+    <string name="task_economy_phase">%1$s · %2$d обр. · %3$s ток. · %4$d с</string>
 </resources>

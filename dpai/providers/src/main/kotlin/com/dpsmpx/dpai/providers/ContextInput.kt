@@ -13,9 +13,12 @@ data class ContextInputBudget(val maxChars: Int, val maxTokens: Long) {
 
 internal fun ChatRequest.checkContext(body: JsonObject, visualTokens: Long = 0): Outcome<Unit> {
     beforeSend?.invoke()?.let { if (it is Outcome.Failure) return it }
-    val budget = inputBudget ?: return Outcome.success(Unit)
+    val budget = inputBudget
+    val reserve = beforeRequest
+    if (budget == null && reserve == null) return Outcome.success(Unit)
     val text = CanonicalJson.write(body)
-    return if (text.length > budget.maxChars || visualTokens > budget.maxTokens || TokenEstimate.of(text) > budget.maxTokens - visualTokens)
-        Outcome.failure(DiagCode.CONTEXT_BUDGET_EXCEEDED, "тело запроса с инструментами превышает бюджет контекста; завершите ход и подготовьте меньшую выборку")
-    else Outcome.success(Unit)
+    val estimated = TokenEstimate.of(text)
+    if (budget != null && (text.length > budget.maxChars || visualTokens > budget.maxTokens || estimated > budget.maxTokens - visualTokens))
+        return Outcome.failure(DiagCode.CONTEXT_BUDGET_EXCEEDED, "тело запроса с инструментами превышает бюджет контекста; завершите ход и подготовьте меньшую выборку")
+    return reserve?.invoke(estimated + visualTokens.coerceIn(0L, Long.MAX_VALUE - estimated)) ?: Outcome.success(Unit)
 }

@@ -49,6 +49,17 @@ class ModelTaskRouterTest {
         assertFalse(first.candidates.last().verifiedAtRequiredDifficulty)
     }
 
+    @Test fun balancesMeasuredCycleCostAndKeepsCustomPriority() {
+        val ar = AiModelRef.api(a)
+        val br = AiModelRef.api(b)
+        val measured = mapOf(ar to RouteHistory(4, 4, 4_000), br to RouteHistory(4, 2, 8_000))
+        val profiles = listOf(a, b)
+        val ordered = policy(b, a)
+        assertEquals(br, ModelTaskRouter.select(profiles, ordered, request).candidates.first().ref)
+        assertEquals(ar, ModelTaskRouter.select(profiles, ordered, request.copy(history = measured)).candidates.first().ref)
+        assertEquals(br, ModelTaskRouter.select(profiles, ordered, request.copy(history = measured, economy = EconomyMode.CUSTOM)).candidates.first().ref)
+    }
+
     @Test fun policyAndManualRestrictionsCannotBeBypassed() {
         val result = ModelTaskRouter.select(listOf(a, b), policy(a), request)
         assertEquals(listOf(AiModelRef.api(a)), result.candidates.map { it.ref })

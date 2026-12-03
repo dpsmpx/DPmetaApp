@@ -15,6 +15,11 @@ interface NeighbourLoad {
     /** Незавершённые сессии других контуров всего. */
     fun total(): Int
 
+    /** Известный расход других рабочих проектов для общих границ аккаунта и провайдера. */
+    fun usage(): List<com.dpsmpx.dpai.monitoring.QuotaUsage> = emptyList()
+
+    fun quotaLimits(): Pair<Long?, Long?> = null to null
+
     companion object {
         /** Соседей нет — один проект, как до D-179. */
         val NONE: NeighbourLoad = object : NeighbourLoad {

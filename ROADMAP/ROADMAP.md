@@ -611,8 +611,9 @@ Galdhold выполнены; контент и соцсети не входят 
   - [+] 6. Verification Pipeline: единая цепочка проверок, правила
         обязательного аудита, приёмка PASS/FAIL/BLOCKED/NEEDS_REVIEW/INCOMPLETE.
         [Профиль и условия приёмки](../docs/VERIFICATION_PIPELINE.md).
-  - [ ] 7. Token Optimization: учёт расходов и лимитов, оптимизация маршрутов,
+  - [+] 7. Token Optimization: учёт расходов и лимитов, оптимизация маршрутов,
         защита от бесполезных повторов.
+        [Политика расхода и отчёты](../docs/TOKEN_OPTIMIZATION.md).
   - [ ] 8. Advanced Orchestration: разбиение задач, управляемая
         параллельность, изоляция, безопасная интеграция.
   - [ ] 9. Specialization: C/C++ (Galdhold), Android/Kotlin, Python,

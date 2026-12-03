@@ -59,6 +59,10 @@ data class UsageReport(
     val durationMs: Long = 0,
     /** С какой попытки задачи проходят проверку и ревью — по классу и модели (D-73, п. 4); ключ — «КЛАСС · модель». */
     val passAtK: Map<String, PassAtK> = emptyMap(),
+    val cycles: Map<TaskId, TaskCycleUsage> = emptyMap(),
+    val unpricedTurns: Long = 0,
+    val pricedTurns: Long = 0,
+    val observedUsd: BigDecimal? = null,
 ) {
     /** Вход модели целиком: без кеша, чтение и запись кеша. */
     val totalInput: Long get() = inputTokens + cacheReadTokens + cacheCreationTokens
@@ -116,7 +120,8 @@ data class UsageReport(
         appendLine("| выход (из них размышления) | $outputTokens ($thinkingTokens) |")
         appendLine("| субагентов | $subagents |")
         appendLine("| сжатий истории | $compactedSessions |")
-        appendLine("| стоимость, USD | ${costUsd.setScale(4, RoundingMode.HALF_UP).toPlainString()}${if (costEstimated) " (оценка по прейскуранту)" else ""} |")
+        val cost = formatCost(costUsd.takeIf { pricedTurns > 0 || it.signum() > 0 }, observedUsd, costEstimated, unpricedTurns > 0)
+        appendLine("| стоимость, USD | $cost |")
         appendLine("| доля дорогих моделей (${expensive.sorted().joinToString()}) | ${pct(expensiveShare)} |")
         appendLine("| токенов на выполненную задачу | ${tokensPerDoneTask ?: "—"} |")
         appendLine()
@@ -141,6 +146,21 @@ data class UsageReport(
         appendLine("| средний контекст в конце хода | ${avgContextTokens ?: "—"} |")
         appendLine("| модели, токенов | ${models.entries.sortedByDescending { it.value }.joinToString { "${it.key} ${it.value}" }.ifEmpty { "—" }} |")
         append("| больше всех расходуют | ${topTasks.joinToString { "${it.first.value} ${it.second}" }.ifEmpty { "—" }} |")
+        if (cycles.isNotEmpty()) {
+            appendLine()
+            appendLine()
+            appendLine("## Расход по задачам")
+            appendLine()
+            appendLine("| Задача | Этап | Обращения | Токены | Время, мс | Модели | Приёмка | Повторы | Находки | Стоимость задачи, USD |")
+            append("|---|---|---|---|---|---|---|---|---|---|")
+            for ((task, cycle) in cycles) for ((index, phase) in cycle.phases.withIndex()) {
+                val tokens = phase.tokens.known?.let { (if (phase.tokens.incomplete) "≥ " else "") + it } ?: "—"
+                val total = if (index == 0) formatCost(cycle.costUsd, cycle.observedUsd, cycle.costEstimated, cycle.costPartial) else ""
+                val names = phase.models.joinToString { name -> name.filterNot { it.isISOControl() }.replace("|", "｜") }.ifEmpty { "—" }
+                append("\n| ${task.value} | ${phase.phase} | ${phase.calls} | $tokens | ${phase.durationMs} | $names |")
+                append(" ${cycle.acceptance} | ${cycle.retries} | ${cycle.reviewFindings} | $total |")
+            }
+        }
         if (tools.turns > 0) {
             val t = tools.total
             appendLine()
@@ -180,11 +200,24 @@ data class UsageReport(
     companion object {
         private fun ratio(a: Long, b: Long): Double? = if (b <= 0) null else a.toDouble() / b
 
+        fun formatCost(total: BigDecimal?, observed: BigDecimal?, estimated: Boolean, partial: Boolean, prefix: String = ""): String {
+            if (total == null) return "неизвестна"
+            fun display(amount: BigDecimal) = prefix + amount.setScale(4, RoundingMode.HALF_UP).toPlainString()
+            val parts = buildList {
+                if (observed != null) add(display(observed) + " (по данным провайдера)")
+                val rest = total - (observed ?: BigDecimal.ZERO)
+                if (observed == null || rest.signum() > 0) add(display(rest) + if (estimated) " (оценка)" else "")
+            }
+            return (if (partial) "≥ " else "") + parts.joinToString(" + ")
+        }
+
         /** Отчёт по состоянию; [top] — сколько задач с наибольшим расходом назвать. */
         fun build(sessions: SessionsState, tasks: TasksState, expensive: Set<String> = setOf("opus"), top: Int = 5): UsageReport {
             val all = sessions.sessions.values
             val u = all.map { it.usage }
-            val byTask = all.groupBy { it.task }.mapValues { (_, ss) -> ss.sumOf { it.usage.inputTokens + it.usage.cacheReadTokens + it.usage.cacheCreationTokens + it.usage.outputTokens } }
+            val groups = all.groupBy { it.task }
+            val byTask = groups.mapValues { (_, ss) -> ss.sumOf { it.usage.chatTokens.known ?: 0L } }
+            val mostUsed = byTask.entries.sortedWith(compareByDescending<Map.Entry<TaskId, Long>> { it.value }.thenBy { it.key.value })
             return UsageReport(
                 sessions = all.size,
                 turns = u.sumOf { it.turns },
@@ -210,7 +243,7 @@ data class UsageReport(
                 tasksFailed = tasks.tasks.values.count { it.state == TaskState.FAILED },
                 retries = tasks.tasks.values.sumOf { it.retries },
                 continuations = tasks.tasks.values.sumOf { it.continuations },
-                topTasks = byTask.entries.filter { it.value > 0 }.sortedWith(compareByDescending<Map.Entry<TaskId, Long>> { it.value }.thenBy { it.key.value }).take(top).map { it.key to it.value },
+                topTasks = mostUsed.filter { it.value > 0 }.take(top).map { it.key to it.value },
                 expensive = expensive,
                 tools = all.fold(ToolTotals.EMPTY) { acc, r -> acc.merge(r.usage.tools) },
                 toolCallsByMode = all.filter { it.usage.tools.turns > 0 && it.usage.lastPrompt != null }
@@ -219,6 +252,11 @@ data class UsageReport(
                 contextTokensAtEnd = u.mapNotNull { it.lastContextTokens },
                 durationMs = u.sumOf { it.durationMs },
                 passAtK = passAtK(all, tasks),
+                cycles = mostUsed.take(top).mapNotNull { (id, _) -> tasks.tasks[id]?.let { id to TaskCycleUsage.build(it, groups.getValue(id)) } }
+                    .filter { (_, cycle) -> cycle.phases.isNotEmpty() }.toMap(),
+                unpricedTurns = all.sumOf { (maxOf(it.turn, it.usage.turns + it.usage.unknownTurns) - it.usage.costTurns).coerceAtLeast(0).toLong() },
+                pricedTurns = u.sumOf { it.costTurns.toLong() },
+                observedUsd = u.mapNotNull { it.costObservedUsd }.reduceOrNull(BigDecimal::add),
             )
         }
 
@@ -240,7 +278,8 @@ data class UsageReport(
                     t.state == TaskState.DONE && t.verification?.verdict == "PASSED" && t.reviews.values.none { it.verdict == ReviewVerdict.WAIVED } -> true
                     else -> return@mapNotNull null
                 }
-                val model = lastWork[t.id]?.usage?.lastPrompt?.model ?: "по умолчанию"
+                val session = lastWork[t.id]
+                val model = session?.apiModel?.model ?: session?.usage?.lastPrompt?.model ?: "по умолчанию"
                 "${t.policy.taskClass} · $model" to (if (passed) t.retries + 1 else null)
             }.groupBy({ it.first }, { it.second }).mapValues { (_, attempts) ->
                 PassAtK(attempts.size, attempts.count { it != null && it <= 1 }, attempts.count { it != null && it <= 3 })

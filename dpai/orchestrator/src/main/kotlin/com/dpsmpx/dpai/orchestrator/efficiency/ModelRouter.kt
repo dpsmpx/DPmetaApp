@@ -3,6 +3,7 @@ package com.dpsmpx.dpai.orchestrator.efficiency
 import com.dpsmpx.dpai.tasks.TaskRecord
 import com.dpsmpx.dpai.tasks.TaskDifficulty
 import com.dpsmpx.dpai.tasks.TaskClass
+import com.dpsmpx.dpai.tasks.EconomyMode
 
 /**
  * Маршрут хода: модель, усилие, запасная модель, право на субагентов и
@@ -31,7 +32,7 @@ data class RouteDecision(
  *   случай перегрузки или недоступности модели на плане подписки.
  */
 class ModelRouter(private val policy: RoutingPolicy) {
-    fun route(task: TaskRecord, mode: BudgetMode): RouteDecision {
+    fun route(task: TaskRecord, mode: BudgetMode, economy: EconomyMode = EconomyMode.BALANCED): RouteDecision {
         val p = task.policy
         if (p.model != null || p.effort != null) return RouteDecision(p.model, p.effort, null, subagents = true, route = "pinned")
         if (!policy.enabled) return RouteDecision(null, null, null, subagents = true, route = "legacy")
@@ -51,13 +52,18 @@ class ModelRouter(private val policy: RoutingPolicy) {
         var effort = if (steps > 0) upEffort(base.effort, steps) else base.effort
         var route = if (steps > 0) "escalated:$steps" else if (routeClass != p.taskClass) "difficulty:${floor.name}" else "class"
         var downgraded = false
-        if (!protected && mode == BudgetMode.FRUGAL && p.taskClass in policy.downgradable && failures == 0) {
+        if (!protected && (mode == BudgetMode.FRUGAL || economy == EconomyMode.ECONOMY) &&
+            economy != EconomyMode.QUALITY && p.taskClass in policy.downgradable && failures == 0) {
             val cheap = policy.ladder.first()
             val low = policy.efforts.first()
             downgraded = model != cheap || effort != low
             model = cheap
             effort = low
             route = "budget"
+        }
+        if (economy == EconomyMode.QUALITY && p.taskClass !in policy.downgradable) {
+            effort = policy.efforts.last()
+            route = "quality"
         }
         val fallback = model?.takeUnless { protected }?.let { m -> policy.ladder.indexOf(m).takeIf { it > 0 }?.let { policy.ladder[it - 1] } }
         return RouteDecision(model, effort, fallback, base.subagents, route, downgraded)
