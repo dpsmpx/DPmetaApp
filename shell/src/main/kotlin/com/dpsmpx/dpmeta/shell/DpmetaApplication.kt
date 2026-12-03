@@ -150,6 +150,11 @@ class DpmetaApplication : DpaiApplication() {
         android.content.Intent(this, DpmetaActivity::class.java).putExtra(com.dpsmpx.dpmeta.app.PultActivity.EXTRA_SECTION, section.name)
             .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
+    override fun projectCardIntent(id: com.dpsmpx.dpai.core.ids.ProjectId): android.content.Intent =
+        android.content.Intent(this, DpmetaActivity::class.java)
+            .putExtra(com.dpsmpx.dpmeta.app.PultActivity.EXTRA_WORKSPACE_CARD, id.value)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+
     /** «AI» открывается над пультом, «назад» из неё — в пульт (D-73, UX-1). */
     override fun parentIntent(): android.content.Intent = android.content.Intent(this, DpmetaActivity::class.java)
 }

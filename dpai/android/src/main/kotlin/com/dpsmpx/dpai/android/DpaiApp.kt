@@ -137,11 +137,13 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
     var settings by rememberSaveable { mutableStateOf(false) }
     // Под-экран «Настроек AI» (инструкция, Linux, журнал) — здесь: «Журнал» у сбоя открывает именно журнал.
     var settingsSub by rememberSaveable { mutableStateOf<String?>(null) }
+    var returnToSettingsDocument by rememberSaveable { mutableStateOf(false) }
     /** Открыть вкладку: экран сессии и «Настройки AI» закрываются. */
     fun openTab(t: AiTab) {
         tab = t.ordinal
         selectedId = null
         settings = false
+        returnToSettingsDocument = false
     }
     // Последняя вкладка раздела AI — пункт «AI» левой панели возвращает к ней из IDE (DPmetaApp:D-112).
     var lastAi by rememberSaveable { mutableIntStateOf(AiTab.SUMMARY.ordinal) }
@@ -162,6 +164,31 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
     val scope = rememberCoroutineScope()
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    val activity = androidx.activity.compose.LocalActivity.current
+    val app = context.applicationContext as? DpaiApplication
+    val appSettings = remember(app) { app?.sectionIntent(com.dpsmpx.dpai.ui.AppSection.SETTINGS) }
+    fun openSettings() {
+        if (appSettings != null) {
+            context.startActivity(appSettings)
+        } else {
+            settings = true
+            settingsSub = null
+            selectedId = null
+        }
+    }
+    fun backFromSettings() {
+        if (settingsSub != null && appSettings == null) {
+            settingsSub = null
+        } else {
+            settings = false
+            settingsSub = null
+            if (returnToSettingsDocument) activity?.finish()
+            returnToSettingsDocument = false
+        }
+    }
+    LaunchedEffect(settings, settingsSub, appSettings) {
+        if (settings && settingsSub == null && appSettings != null) openSettings()
+    }
     val quickStart by ApiQuickStartRequests.open.collectAsState()
     LaunchedEffect(Unit) { if (!ApiQuickStartRequests.seen(context) && incoming == Incoming()) ApiQuickStartRequests.request() }
     val notifier = remember { Notifier(context.applicationContext) }
@@ -235,7 +262,7 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
         }
     }
     BackHandler(enabled = selectedId != null) { selectedId = null }
-    BackHandler(enabled = selectedId == null && settings) { if (settingsSub != null) settingsSub = null else settings = false }
+    BackHandler(enabled = selectedId == null && settings) { backFromSettings() }
     // Ссылка из уведомления (ТЗ, §76): сессия — её экран; задача — экран её последней сессии, иначе доска;
     // запрос — вкладка «Запросы». Разбор строгий (DeepLink.parse): чужое ничего не открывает.
     val snack = remember { androidx.compose.material3.SnackbarHostState() }
@@ -271,7 +298,12 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
         incoming.confirm?.let { confirmUri = it }
         // Пункт левой панели приложения (DPmetaApp:D-112): вкладка — сверху, без открытой сессии и настроек.
         incoming.tab?.let { name -> AiTab.entries.firstOrNull { it.name == name }?.let { t -> selectedId = null; settings = false; openTab(t) } }
-        if (incoming.settings) { selectedId = null; settings = true; settingsSub = incoming.settingsSub }
+        if (incoming.settings) {
+            selectedId = null
+            returnToSettingsDocument = incoming.returnToSettingsDocument
+            if (incoming.settingsSub == null) openSettings()
+            else { settings = true; settingsSub = incoming.settingsSub }
+        }
         if (incoming.newProject) NewProjectRequests.request()
         if (incoming.fileProject != null && incoming.filePath != null) IdeState.fileRequest.value = IdeState.FileRequest(incoming.fileProject, incoming.filePath)
         if (incoming.workspace) IdeState.workspaceRequest.value = true
@@ -293,7 +325,7 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
             targets = { wizard = null; openTab(AiTab.TARGETS) },
             log = { wizard = null; selectedId = null; settings = true; settingsSub = SETTINGS_LOG },
             guide = { wizard = null; selectedId = null; settings = true; settingsSub = SETTINGS_GUIDE },
-            settings = { wizard = null; selectedId = null; settings = true; settingsSub = null },
+            settings = { wizard = null; openSettings() },
         )
         SetupWizardDialog(f, enabled = !busy, onAction = { a ->
             if (a == com.dpsmpx.dpai.ui.HealthAction.GIT_IDENTITY) {
@@ -396,7 +428,6 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
     IdeWindow(ideFullscreen)
     val drawer = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
     BackHandler(enabled = drawer.isOpen) { scope.launch { drawer.close() } }
-    val app = context.applicationContext as? DpaiApplication
     androidx.compose.runtime.CompositionLocalProvider(LocalUndo provides undo, LocalIdeChrome provides ideChrome, LocalAppMenu provides { scope.launch { drawer.open() } }) {
       // Левая панель — та же, что у пульта (DPmetaApp:D-112): Сводка, Проекты, IDE, AI, Настройки.
       androidx.compose.material3.ModalNavigationDrawer(
@@ -404,7 +435,6 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
         gesturesEnabled = !ideFullscreen,
         drawerContent = {
             StudioDrawerSheet {
-                val activity = androidx.activity.compose.LocalActivity.current
                 fun section(sec: com.dpsmpx.dpai.ui.AppSection) {
                     // Разделы пульта: окно пульта под «AI» выходит вперёд на нужном разделе, «AI» закрывается.
                     app?.sectionIntent(sec)?.let { i -> context.startActivity(i); activity?.finish() }
@@ -421,7 +451,7 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
                     item(com.dpsmpx.dpai.ui.AppSection.SETTINGS.title, R.drawable.ic_ai_settings, false) { section(com.dpsmpx.dpai.ui.AppSection.SETTINGS) }
                     item(com.dpsmpx.dpai.ui.AppSection.HELP.title, R.drawable.ic_ai_help, false) { section(com.dpsmpx.dpai.ui.AppSection.HELP) }
                 } else {
-                    item(AI_SETTINGS_TITLE, R.drawable.ic_ai_settings, settings) { settings = true; settingsSub = null; selectedId = null }
+                    item(AI_SETTINGS_TITLE, R.drawable.ic_ai_settings, settings, ::openSettings)
                 }
             }
         },
@@ -437,7 +467,7 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
                 }
             },
             topBar = top@ {
-                if (selectedId != null || apiChatOpen || ideFullscreen || (ideChrome.workspace && tab == AiTab.FILES.ordinal && !settings && selectedId == null)) return@top
+                if (selectedId != null || apiChatOpen || ideFullscreen || (settings && settingsSub != null) || (ideChrome.workspace && tab == AiTab.FILES.ordinal && !settings && selectedId == null)) return@top
                 // Узкая строка (D-61): больше места чату; в окне сессии — кружок состояния и имя (нажатие — переименовать).
                 StudioBar {
                     Row(
@@ -446,7 +476,7 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (settings) {
-                            TextButton(onClick = { if (settingsSub != null) settingsSub = null else settings = false }, modifier = Modifier.semantics { contentDescription = "Назад" }) { Text("←") }
+                            TextButton(onClick = ::backFromSettings, modifier = Modifier.semantics { contentDescription = "Назад" }) { Text("←") }
                             Text(AI_SETTINGS_TITLE, Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         } else {
                             // Левая панель приложения (DPmetaApp:D-112) — вместо «← Пульт» и нижней панели вкладок.
@@ -462,11 +492,12 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
                             // Глобальный поиск (ТЗ, §75) — с любой вкладки.
                             TextButton(onClick = { searching = true }) { Text("Найти") }
                             // «Настройки AI» (D-112): журнал, позже — настройка из Targets (AI:A-3).
-                            Labeled(AI_SETTINGS_TITLE) {
-                                androidx.compose.material3.IconButton(onClick = { settings = true; settingsSub = null }) {
+                            val settingsTitle = if (appSettings == null) AI_SETTINGS_TITLE else androidx.compose.ui.res.stringResource(R.string.ui_settings_title)
+                            Labeled(settingsTitle) {
+                                androidx.compose.material3.IconButton(onClick = ::openSettings) {
                                     androidx.compose.material3.Icon(
                                         androidx.compose.ui.res.painterResource(R.drawable.ic_ai_settings),
-                                        contentDescription = AI_SETTINGS_TITLE,
+                                        contentDescription = settingsTitle,
                                     )
                                 }
                             }
@@ -561,7 +592,13 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
                     tabStates.SaveableStateProvider(screen) {
                         Box(Modifier.fillMaxSize()) {
                             when {
-                                screen == SETTINGS_SCREEN -> AiSettingsPane(controller, model, settingsSub, onTargets = { openTab(AiTab.TARGETS) }) { settingsSub = it }
+                                screen == SETTINGS_SCREEN -> {
+                                    if (settingsSub != null || appSettings == null) {
+                                        AiSettingsPane(controller, model, settingsSub, onTargets = { openTab(AiTab.TARGETS) }) { sub ->
+                                            if (sub == null) backFromSettings() else settingsSub = sub
+                                        }
+                                    }
+                                }
                                 screen == AiTab.TARGETS.ordinal -> TargetsPane(controller, model)
                                 screen == AiTab.REQUESTS.ordinal -> RequestsPane(model, s)
                                 screen == AiTab.MODELS.ordinal -> ModelsPane(controller, model, onChatVisible = { apiChatOpen = it }) { chat ->

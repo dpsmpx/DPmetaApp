@@ -143,6 +143,12 @@ internal fun ProjectWorkspacePane(model: DemoModel, onTargets: () -> Unit, onSes
         chrome.workspace = true
         onDispose { chrome.workspace = false }
     }
+    var github by rememberSaveable(project.project.value) { mutableStateOf(false) }
+    if (github) {
+        androidx.activity.compose.BackHandler { github = false }
+        GitHubPane(model, project.project) { github = false }
+        return
+    }
     val menu = LocalAppMenu.current
     var tools by remember { mutableStateOf(false) }
     var contextOverride by rememberSaveable(project.project.value) { mutableStateOf<Boolean?>(null) }
@@ -172,7 +178,15 @@ internal fun ProjectWorkspacePane(model: DemoModel, onTargets: () -> Unit, onSes
                     }
                 }
                 "CHANGES" -> Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState())) {
+                    (context.applicationContext as? DpaiApplication)?.projectCardIntent(project.project)?.let { intent ->
+                        TextButton(onClick = { context.startActivity(intent) }) {
+                            Text(androidx.compose.ui.res.stringResource(R.string.ui_project_card))
+                        }
+                    }
                     location?.let { WorkspaceGitPanel(model, project, it) }
+                    TextButton(onClick = { github = true }) {
+                        Text(androidx.compose.ui.res.stringResource(R.string.ui_project_github_cli))
+                    }
                     if (selected == null) Text("Выберите задачу: её изменения сравниваются с веткой интеграции") else ChangesSection(model, selected.id)
                 }
                 "RUN" -> WorkspaceRunPanel(model, current, location)

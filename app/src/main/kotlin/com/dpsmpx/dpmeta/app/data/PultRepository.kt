@@ -1,5 +1,6 @@
 package com.dpsmpx.dpmeta.app.data
 
+import com.dpsmpx.dpmeta.app.screens.CommandActions
 import com.dpsmpx.dpai.core.clock.Clock
 import com.dpsmpx.dpai.core.clock.RandomSource
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
@@ -277,6 +278,20 @@ class PultRepository(
 
     /** Каталог клона репозитория [repo] на телефоне — тот же, что у гостя в `/root/projects` (D-111, D-113). */
     fun cloneDir(repo: RepoRef): java.io.File = com.dpsmpx.dpmeta.git.Clones(clonesDir, com.dpsmpx.dpmeta.git.Clones.allowList()).dir("$repo")
+
+    /** Чтение существующего origin у проекта в Linux приложения. */
+    fun localGitHub(root: String): RepoRef? {
+        val prefix = "${CommandActions.GUEST_ROOT}/"
+        if (!root.startsWith(prefix)) return null
+        val relative = root.trimEnd('/').removePrefix(prefix)
+        if (relative.count { it == '/' } != 1 || !ProjectList.validPath(relative)) return null
+        val clones = com.dpsmpx.dpmeta.git.Clones(clonesDir, com.dpsmpx.dpmeta.git.Clones.allowList())
+        if (clones.dir(relative) != java.io.File(clonesDir, relative)) return null
+        return clones.githubOrigin(relative).valueOrNull()
+    }
+
+    fun projectRepositories(): Map<String, RepoRef> =
+        catalog().valueOrNull()?.projects.orEmpty().associate { it.name to it.repo }
 
     /** Рабочее дерево клона (D-70): ветка и коммит рядом с `origin/<ветка>`; клона нет — `null`. */
     fun worktree(repo: RepoRef): com.dpsmpx.dpmeta.git.Clones.Worktree? =

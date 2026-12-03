@@ -42,8 +42,9 @@ import kotlinx.coroutines.withContext
  * чтение. Текст PR — данные со стороны (T3): очищен при разборе, ссылки — по D-75.
  */
 @Composable
-fun GitHubPane(model: DemoModel, onBack: () -> Unit) {
-    val desk = remember { model.github() }
+fun GitHubPane(model: DemoModel, project: com.dpsmpx.dpai.core.ids.ProjectId? = null, onBack: () -> Unit) {
+    var desk by remember(project) { mutableStateOf(model.github(project)) }
+    Poll(model, project, periodMs = 1500) { desk = model.github(project) }
     val scope = rememberCoroutineScope()
     val link = rememberLinkTap()
     var prs by remember { mutableStateOf<List<GhPr>?>(null) }
@@ -55,7 +56,9 @@ fun GitHubPane(model: DemoModel, onBack: () -> Unit) {
         val d = desk ?: return
         loading = true
         scope.launch {
-            when (val r = withContext(Dispatchers.IO) { d.list() }) {
+            val r = withContext(Dispatchers.IO) { d.list() }
+            if (desk !== d) return@launch
+            when (r) {
                 is Outcome.Success -> { prs = r.value; failure = null }
                 is Outcome.Failure -> failure = r.errors.first().message
             }
@@ -67,14 +70,22 @@ fun GitHubPane(model: DemoModel, onBack: () -> Unit) {
         val d = desk ?: return
         loading = true
         scope.launch {
-            when (val r = withContext(Dispatchers.IO) { d.view(n) }) {
+            val r = withContext(Dispatchers.IO) { d.view(n) }
+            if (desk !== d) return@launch
+            when (r) {
                 is Outcome.Success -> { detail = r.value; failure = null }
                 is Outcome.Failure -> failure = r.errors.first().message
             }
             loading = false
         }
     }
-    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(desk) {
+        prs = null
+        detail = null
+        failure = null
+        loading = false
+        load()
+    }
 
     detail?.let { v ->
         androidx.activity.compose.BackHandler { detail = null }
@@ -92,7 +103,7 @@ fun GitHubPane(model: DemoModel, onBack: () -> Unit) {
             )
             return
         }
-        Text("Репозиторий ${desk.repository} · открытые PR · gh на target проекта", style = MaterialTheme.typography.bodySmall)
+        Text("Репозиторий ${desk?.repository.orEmpty()} · открытые PR · gh на target проекта", style = MaterialTheme.typography.bodySmall)
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(enabled = !loading, onClick = { load() }) { Text(if (loading) "Загружаю…" else "Обновить") }
         }

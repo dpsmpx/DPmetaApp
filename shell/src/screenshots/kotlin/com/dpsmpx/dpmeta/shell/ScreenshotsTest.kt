@@ -66,14 +66,22 @@ class ScreenshotsTest {
     private class Shot(val name: String, val prepare: () -> Unit = {}, val content: @Composable () -> Unit)
 
     private fun pult(goTo: com.dpsmpx.dpai.ui.AppSection?, name: String): Shot {
+        val repository = checkNotNull(com.dpsmpx.dpai.core.git.RepoRef.parse("example/Alpha").valueOrNull())
+        val projects = name == "pult-projects"
         val view = PultView(
             state(), "", hasToken = true, busy = false,
             ai = Screens.AiCounts(true, Measure.observed(2L), Measure.observed(1L), Measure.observed(0L)),
+            projectRepositories = if (projects) mapOf("Alpha" to repository) else emptyMap(),
+            local = if (projects) listOf(
+                Screens.LocalProject("alpha", "Alpha", "телефон", "/root/projects/example/Alpha", true, inApp = true, repo = repository),
+                Screens.LocalProject("local", "Local tools", "ПК", "C:/code/local-tools", false),
+            ) else null,
         )
         return Shot(name) {
             StudioTheme {
                 PultApp(
                     view, loader, onSync = {}, onSaveToken = {}, onForgetToken = {}, onAi = {}, onIde = {}, goTo = goTo,
+                    onNewProject = if (projects) ({}) else null,
                     settingsDocument = { query, projects -> com.dpsmpx.dpai.android.SettingsDocument(projects, query) {} },
                 )
             }

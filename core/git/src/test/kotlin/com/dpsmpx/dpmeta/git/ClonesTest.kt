@@ -37,6 +37,22 @@ class ClonesTest {
         tmp.deleteRecursively()
     }
 
+    @Test
+    fun projectIdentityComesFromTheSingleGitHubOrigin() {
+        val clones = Clones(File(tmp, "clones"), open)
+        val project = "local/studio"
+        Git.init().setDirectory(clones.dir(project)).call().use { git ->
+            val config = git.repository.config
+            config.setString("remote", "origin", "url", "git@github.com:Owner/Studio.git")
+            config.save()
+            assertEquals("Owner/Studio", clones.githubOrigin(project).valueOrNull()?.toString())
+
+            config.setStringList("remote", "origin", "url", listOf("https://github.com/Owner/Studio.git", "https://github.com/Other/Studio.git"))
+            config.save()
+            kotlin.test.assertNull(clones.githubOrigin(project).valueOrNull())
+        }
+    }
+
     /** «GitHub»: голый репозиторий с основной веткой main, рабочей веткой и веткой сборок. */
     private fun remote(): URI {
         Git.init().setBare(true).setInitialBranch("main").setDirectory(remoteDir).call().close()

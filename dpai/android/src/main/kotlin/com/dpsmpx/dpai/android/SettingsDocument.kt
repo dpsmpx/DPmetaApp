@@ -40,7 +40,7 @@ import kotlinx.coroutines.launch
  * модулей пульта не зависит. Разделы «AI» (D-151) — те же карточки, что в окне
  * «AI», на общих контроллере и модели; экраны со своей навигацией (Linux,
  * инструкция, PR, маршруты, журнал) открывает [onAiSettings] сразу на нужном
- * подэкране (`null` — корень «Настроек AI»). [initialQuery] — поиск по ссылке
+ * подэкране. [initialQuery] — поиск по ссылке
  * из справки.
  */
 @Composable
@@ -114,7 +114,6 @@ fun SettingsDocument(projects: (@Composable () -> Unit)?, initialQuery: String =
                             OverlayCard()
                         }
                         AI_SERVICES -> {
-                            Entry("PR на GitHub", "открытые PR проекта, проверки, отзывы — через gh") { onAiSettings(SETTINGS_GITHUB) }
                             Entry("Маршруты Claude Code", "облачные сессии по токену маршрута — для поручений из пульта") { onAiSettings(SETTINGS_ROUTINES) }
                         }
                         AI_COPIES -> Card(Modifier.fillMaxWidth()) {
@@ -125,8 +124,8 @@ fun SettingsDocument(projects: (@Composable () -> Unit)?, initialQuery: String =
                             }
                         }
                         AI_LOG -> {
+                            Entry("Проверка среды", "диагностика, найденные проблемы и действия для исправления") { onAiSettings(SETTINGS_CHECK) }
                             Entry("Журнал", "строки журнала, выгрузка, отладка") { onAiSettings(SETTINGS_LOG) }
-                            Entry("Все настройки AI", "окно «AI»: targets и остальные экраны") { onAiSettings(null) }
                         }
                     }
                 }
@@ -176,10 +175,10 @@ private fun sections(pult: Boolean): List<Section> = listOfNotNull(
         "ai linux alpine пакеты слоты агент инструкция шаги диск файлы менеджер targets пк"),
     Section(AI_ACCESS, "Управление и доступ", "Пауза и автономность контура, ключ приложения для targets, команда dpai, окно запросов поверх приложений.",
         "ai управление пауза автономный режим контур ключ доступа ssh публичный targets dpai cli команда канал окно запросов поверх приложений подтверждение"),
-    Section(AI_SERVICES, "GitHub и маршруты", "PR проекта через gh и маршруты Claude Code для поручений.",
-        "ai github pr gh проверки отзывы маршруты claude code routine облачные сессии поручения токен"),
+    Section(AI_SERVICES, "Маршруты Claude Code", "Настройки облачных сессий для поручений.",
+        "ai маршруты claude code routine облачные сессии поручения токен"),
     Section(AI_COPIES, "Копии и восстановление", "Копия настроек в «Загрузках», загрузка сохранённой копии, облачная копия контура.",
         "ai копия настроек загрузки backup восстановление доступа переустановка облако облачная копия пароль токен репозиторий"),
-    Section(AI_LOG, "Журнал и остальное", "Журнал приложения и окно «AI» целиком.",
-        "ai журнал лог отладка выгрузка ошибки настройки targets"),
+    Section(AI_LOG, "Диагностика и журнал", "Проверка среды, исправление проблем и журнал приложения.",
+        "ai журнал лог отладка выгрузка ошибки проверка диагностика настройки targets"),
 )

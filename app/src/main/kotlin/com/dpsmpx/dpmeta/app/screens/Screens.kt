@@ -233,7 +233,15 @@ object Screens {
      * Рабочий проект на устройстве или target (D-150): GitHub ему не нужен. Список
      * даёт оболочка `:shell`; [selected] — его показывают экраны «AI» и IDE.
      */
-    data class LocalProject(val id: String, val name: String, val place: String, val root: String, val selected: Boolean)
+    data class LocalProject(
+        val id: String,
+        val name: String,
+        val place: String,
+        val root: String,
+        val selected: Boolean,
+        val inApp: Boolean = false,
+        val repo: com.dpsmpx.dpai.core.git.RepoRef? = null,
+    )
 
     /**
      * Строка «AI» сводки; неизвестное — словом, не нулём. Проблемы проверки приложения

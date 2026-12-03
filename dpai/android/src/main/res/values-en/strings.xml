@@ -468,4 +468,7 @@
     <string name="task_economy_primary">Primary audit</string>
     <string name="task_economy_expert">Expert audit</string>
     <string name="task_economy_phase">%1$s · calls %2$d · tokens %3$s · %4$d s</string>
+    <string name="ui_project_card">Project card and GitHub</string>
+    <string name="ui_settings_title">Settings</string>
+    <string name="ui_project_github_cli">Pull requests via gh on the project target</string>
 </resources>

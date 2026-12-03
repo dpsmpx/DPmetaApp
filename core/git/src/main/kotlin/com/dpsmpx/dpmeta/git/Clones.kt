@@ -261,6 +261,12 @@ class Clones(private val root: File, private val gate: Gate, private val schemes
         Worktree(branch, sha, upstream)
     }
 
+    /** Адрес записи проекта определяется по Git, без сети и без чтения рабочего дерева. */
+    fun githubOrigin(project: String): Outcome<com.dpsmpx.dpai.core.git.RepoRef?> = withRepo(project) { repo ->
+        repo.config.getStringList("remote", "origin", "url").singleOrNull()
+            ?.let(com.dpsmpx.dpai.core.git.RepoRef::fromGitHubOrigin)
+    }
+
     /** Итог догона рабочего дерева (D-123): сдвинуто, уже вровень или оставлено — с причиной. */
     sealed interface CatchUp {
         data class Moved(val branch: String, val from: String, val to: String, val commits: Int) : CatchUp

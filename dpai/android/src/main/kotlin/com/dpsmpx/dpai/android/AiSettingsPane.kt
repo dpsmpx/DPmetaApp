@@ -73,10 +73,7 @@ fun AiSettingsPane(controller: Controller, model: DemoModel, sub: String?, onTar
             return
         }
     }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val app = context.applicationContext as? DpaiApplication
-    // В DPmetaApp «Оформление» и «Хранилище и секреты» — в документе настроек приложения (DPmetaApp:D-112), здесь — ссылка.
-    val appSettings = app?.sectionIntent(com.dpsmpx.dpai.ui.AppSection.SETTINGS)
+    // Корень этого экрана используется самостоятельной сборкой AI.
     LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // Проверка — первой (DPmetaApp:D-123): что не так и как исправить.
         item(key = "check") { Entry("Проверка", "что не так и что делать; мастер настройки; что исправлено само") { onSub(CHECK) } }
@@ -88,35 +85,28 @@ fun AiSettingsPane(controller: Controller, model: DemoModel, sub: String?, onTar
                 }
             }
         }
-        if (appSettings != null) {
-            item(key = "app") { Entry("Все настройки приложения", "оформление, хранилище, секреты, управление, копии — одним документом с поиском") { context.startActivity(appSettings) } }
-        } else {
-            item(key = "look") { LookCard() }
-        }
+        item(key = "look") { LookCard() }
         item(key = "linux") { Entry("Linux в приложении", "Alpine, пакеты, слоты") { onSub(LINUX) } }
         item(key = "github") { Entry("PR на GitHub", "открытые PR проекта, проверки, отзывы — через gh") { onSub(GITHUB) } }
         item(key = "routines") { Entry("Маршруты Claude Code", "облачные сессии по токену маршрута — для поручений из пульта") { onSub(ROUTINES) } }
         item(key = "log") { Entry("Журнал", "строки журнала, выгрузка, отладка") { onSub(LOG) } }
-        // В DPmetaApp карточки ниже — в документе настроек приложения (D-151); здесь — отдельная сборка «AI».
-        if (appSettings == null) {
-            item(key = "key") { AppKeyCard(controller) }
-            item(key = "control") { ControlCard(model) }
-            // Копии настроек и облако; восстановление через Termux снято D-202.
-            item(key = "copies") {
-                Card(Modifier.fillMaxWidth()) {
-                    Column {
-                        Text("Копии и восстановление", Modifier.padding(start = 12.dp, top = 12.dp), style = MaterialTheme.typography.titleMedium)
-                        BackupCard(controller, framed = false) {}
-                        HorizontalDivider()
-                        CloudCard(model, framed = false)
-                    }
+        item(key = "key") { AppKeyCard(controller) }
+        item(key = "control") { ControlCard(model) }
+        // Копии настроек и облако; восстановление через Termux снято D-202.
+        item(key = "copies") {
+            Card(Modifier.fillMaxWidth()) {
+                Column {
+                    Text("Копии и восстановление", Modifier.padding(start = 12.dp, top = 12.dp), style = MaterialTheme.typography.titleMedium)
+                    BackupCard(controller, framed = false) {}
+                    HorizontalDivider()
+                    CloudCard(model, framed = false)
                 }
             }
-            item(key = "cli") { CliCard() }
-            item(key = "storage") { StorageSecretsCard() }
-            item(key = "disk") { AppDiskCard() }
-            item(key = "overlay") { OverlayCard() }
         }
+        item(key = "cli") { CliCard() }
+        item(key = "storage") { StorageSecretsCard() }
+        item(key = "disk") { AppDiskCard() }
+        item(key = "overlay") { OverlayCard() }
         item(key = "end") { androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp)) }
     }
 }

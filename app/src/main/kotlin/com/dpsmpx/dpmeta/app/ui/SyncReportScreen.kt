@@ -22,46 +22,48 @@ import com.dpsmpx.dpmeta.app.R
 import com.dpsmpx.dpmeta.app.screens.Screens
 
 @Composable
-internal fun SyncReportScreen(view: PultView, loader: Loader, back: () -> Unit) {
+internal fun SyncReportScreen(view: PultView, loader: Loader, back: () -> Unit, project: String? = null) {
     val state = view.state
-    var submitting by remember { mutableStateOf<String?>(null) }
-    var feedback by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val projects = state?.projects.orEmpty().filter { project == null || it.name == project }
+    var submitting by remember(project) { mutableStateOf<String?>(null) }
+    var feedback by remember(project) { mutableStateOf<Pair<String, String>?>(null) }
     val sent = stringResource(R.string.pult_sync_report_sent)
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             TextButton(onClick = back) { Text(stringResource(R.string.pult_sync_report_back)) }
             Text(stringResource(R.string.pult_sync_report_title), style = MaterialTheme.typography.titleLarge)
+            project?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
             state?.let { Text(stringResource(R.string.pult_sync_report_time, Screens.time(it.asOf))) }
             view.syncFailure?.takeIf(String::isNotBlank)?.let { Text(Redactor.STANDARD.redact(it), color = MaterialTheme.colorScheme.error) }
-            view.syncSummary?.takeIf { view.syncFailure == null }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            view.syncSummary?.takeIf { project == null && view.syncFailure == null }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             view.backgroundLine?.takeIf(String::isNotBlank)?.let { Text(Redactor.STANDARD.redact(it), style = MaterialTheme.typography.bodySmall) }
             if (view.busy) view.progress?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            if (state == null && !view.busy && !view.loading && view.syncFailure == null) {
-                Text(stringResource(R.string.pult_sync_report_empty))
+            if ((state == null || project != null && projects.isEmpty()) && !view.busy && !view.loading && view.syncFailure == null) {
+                Text(stringResource(if (project == null) R.string.pult_sync_report_empty else R.string.pult_project_no_snapshot))
             }
         }
-        items(state?.projects.orEmpty(), key = { it.name }) { project ->
+        items(projects, key = { it.name }) { entry ->
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(project.name, style = MaterialTheme.typography.titleMedium)
-                val errors = project.errors
-                if (errors.isEmpty()) Text(stringResource(R.string.pult_sync_report_ok, project.sections.size))
+                if (project == null) Text(entry.name, style = MaterialTheme.typography.titleMedium)
+                val errors = entry.errors
+                if (errors.isEmpty()) Text(stringResource(R.string.pult_sync_report_ok, entry.sections.size))
                 else {
                     for (error in errors) {
                         Text("${error.kind} · ${error.code} · ${Screens.time(error.at)}", style = MaterialTheme.typography.labelLarge)
                         Text(Redactor.STANDARD.redact(error.message), style = MaterialTheme.typography.bodySmall)
                     }
                     TextButton(enabled = submitting == null && !view.busy, onClick = {
-                        submitting = project.name
+                        submitting = entry.name
                         feedback = null
-                        loader.repairSync(project.name, errors) { result ->
+                        loader.repairSync(entry.name, errors) { result ->
                             submitting = null
-                            feedback = project.name to when (result) {
+                            feedback = entry.name to when (result) {
                                 is Outcome.Failure -> result.errors.first().message
                                 is Outcome.Success -> sent
                             }
                         }
                     }) { Text(stringResource(R.string.pult_sync_report_repair)) }
-                    feedback?.takeIf { it.first == project.name }?.let { Text(it.second, style = MaterialTheme.typography.bodySmall) }
+                    feedback?.takeIf { it.first == entry.name }?.let { Text(it.second, style = MaterialTheme.typography.bodySmall) }
                 }
             }
         }

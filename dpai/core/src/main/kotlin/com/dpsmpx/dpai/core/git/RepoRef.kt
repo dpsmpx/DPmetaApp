@@ -14,7 +14,15 @@ data class RepoRef private constructor(val owner: String, val name: String) {
     companion object {
         private val OWNER = Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
         private val NAME = Regex("[A-Za-z0-9._-]{1,100}")
+        private val HTTPS_ORIGIN = Regex("""https://github\.com/([^/?#]+)/([^/?#]+)/?""", RegexOption.IGNORE_CASE)
+        private val SSH_ORIGIN = Regex("""(?:git@github\.com:|ssh://git@github\.com/)([^/?#]+)/([^/?#]+)/?""", RegexOption.IGNORE_CASE)
         private val PULL = Regex("""https://github\.com/([^/]+)/([^/]+)/pull/[0-9]+""")
+
+        /** Identity only. Credentials, custom hosts, and other URL components never enter the view. */
+        fun fromGitHubOrigin(url: String): RepoRef? {
+            val match = HTTPS_ORIGIN.matchEntire(url) ?: SSH_ORIGIN.matchEntire(url) ?: return null
+            return of(match.groupValues[1], match.groupValues[2].removeSuffix(".git")).valueOrNull()
+        }
 
         /** Только каноническая ссылка GitHub PR; владелец и имя проверяются тем же правилом. */
         fun fromPullUrl(url: String): Outcome<RepoRef> {

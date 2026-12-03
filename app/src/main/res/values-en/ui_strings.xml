@@ -10,4 +10,15 @@
     <string name="pult_sync_report_repair">Fix with AI</string>
     <string name="pult_sync_report_sent">Task sent to the chat.</string>
     <string name="pult_sync_report_back">Back</string>
+    <string name="pult_project_create">Create project…</string>
+    <string name="pult_projects_empty">No projects yet</string>
+    <string name="pult_project_source_errors">Source errors: %1$d</string>
+    <string name="pult_project_no_snapshot">No sync data for this project yet.</string>
+    <string name="pult_project_files">All files</string>
+    <string name="pult_project_open_ide">Open in IDE</string>
+    <string name="pult_project_publish">Publish…</string>
+    <string name="pult_project_github">Open on GitHub</string>
+    <string name="pult_project_unavailable">The project card is unavailable.</string>
+    <string name="pult_project_choose">Select a project on the left.</string>
+    <string name="pult_project_connect_github">Connect GitHub</string>
 </resources>

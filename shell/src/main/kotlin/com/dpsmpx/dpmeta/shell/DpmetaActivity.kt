@@ -46,7 +46,7 @@ class DpmetaActivity : PultActivity() {
 
     // Настройки — одним документом (D-112): «Оформление», «Хранилище и секреты», «AI» — подсистемы, блок пульта — слотом.
     override val settingsDocument: @androidx.compose.runtime.Composable (query: String, projects: @androidx.compose.runtime.Composable () -> Unit) -> Unit =
-        { query, projects -> com.dpsmpx.dpai.android.SettingsDocument(projects, query) { sub -> startActivity(MainActivity.settings(this, sub)) } }
+        { query, projects -> com.dpsmpx.dpai.android.SettingsDocument(projects, query) { sub -> startActivity(MainActivity.settings(this, sub, returnToDocument = true)) } }
 
     override val askProfileDialog: com.dpsmpx.dpmeta.app.ui.AskProfileDialog =
         { created, dismissed -> com.dpsmpx.dpai.android.NewAskProfileDialog(created, dismissed) }
@@ -63,6 +63,7 @@ class DpmetaActivity : PultActivity() {
             com.dpsmpx.dpmeta.app.screens.Screens.LocalProject(
                 p.project.value, p.root.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { p.root },
                 targets[p.target]?.let { if (it.inApp) "телефон" else it.label } ?: "target удалён", p.root, p.project == book.current?.project,
+                inApp = targets[p.target]?.inApp == true,
             )
         }
     }
@@ -94,8 +95,6 @@ class DpmetaActivity : PultActivity() {
     }
 
     // Документ проекта пульта в IDE (DPmetaApp:D-177): клон пульта — рабочий проект подсистемы «AI».
-    override fun workingProjectAt(guestRoot: String): String? = com.dpsmpx.dpai.android.PultProjects.find(applicationContext, guestRoot)
-
     override fun adoptClone(guestRoot: String, branch: String): Outcome<String> =
         com.dpsmpx.dpai.android.PultProjects.adopt(applicationContext, guestRoot, branch)
 

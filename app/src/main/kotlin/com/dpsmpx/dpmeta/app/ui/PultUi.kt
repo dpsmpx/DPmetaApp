@@ -51,6 +51,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
@@ -132,6 +133,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.collectAsState
 import com.dpsmpx.dpmeta.app.screens.Links
 import com.dpsmpx.dpmeta.app.screens.Screens
+import com.dpsmpx.dpmeta.app.screens.ProjectDirectory
 import com.dpsmpx.dpmeta.app.screens.Screens.DevTab
 import com.dpsmpx.dpmeta.app.screens.Screens.Section
 import com.dpsmpx.dpmeta.app.screens.Stats
@@ -196,6 +198,7 @@ data class PultView(
     val local: List<Screens.LocalProject>? = null,
     /** Окно знакомства — само, при первом запуске (D-150). */
     val intro: Boolean = false,
+    val projectRepositories: Map<String, com.dpsmpx.dpai.core.git.RepoRef> = emptyMap(),
 )
 
 /**
@@ -367,6 +370,8 @@ private val TWO_PANE_MAX = 1100.dp
 private sealed interface Nav {
     data class Card(val project: String) : Nav
 
+    data class WorkspaceCard(val id: String) : Nav
+
     data class Dir(val project: String, val path: String) : Nav
 
     data class Doc(val project: String, val path: String, val anchor: String?) : Nav
@@ -380,7 +385,7 @@ private sealed interface Nav {
     /** Журнал действий (F-44) — из «Ещё». */
     data object Journal : Nav
 
-    data object SyncReport : Nav
+    data class SyncReport(val project: String? = null) : Nav
 
     /** Ветка проекта с действиями (F-14) — из карточки. */
     data class Branch(val project: String, val name: String) : Nav
@@ -403,12 +408,13 @@ private sealed interface Nav {
         /** Строкой — для сохранения места при смерти процесса (UX-3); поля разделены непечатным знаком. */
         fun encode(n: Nav): String = when (n) {
             is Card -> listOf("card", n.project)
+            is WorkspaceCard -> listOf("workspace-card", n.id)
             is Dir -> listOf("dir", n.project, n.path)
             is Doc -> listOf("doc", n.project, n.path, n.anchor.orEmpty())
             Feed -> listOf("feed")
             is Pull -> listOf("pull", n.project, n.number.toString())
             Journal -> listOf("journal")
-            SyncReport -> listOf("sync-report")
+            is SyncReport -> listOf("sync-report", n.project.orEmpty())
             is Branch -> listOf("branch", n.project, n.name)
             is Edit -> listOf("edit", n.project, n.path)
             is Brief -> listOf("brief", n.project, n.brief.orEmpty())
@@ -420,12 +426,13 @@ private sealed interface Nav {
             val p = s.split(SEP)
             return when (p.firstOrNull()) {
                 "card" -> p.getOrNull(1)?.let(::Card)
+                "workspace-card" -> p.getOrNull(1)?.let(::WorkspaceCard)
                 "dir" -> if (p.size >= 3) Dir(p[1], p[2]) else null
                 "doc" -> if (p.size >= 4) Doc(p[1], p[2], p[3].ifEmpty { null }) else null
                 "feed" -> Feed
                 "pull" -> p.getOrNull(2)?.toIntOrNull()?.let { Pull(p[1], it) }
                 "journal" -> Journal
-                "sync-report" -> SyncReport
+                "sync-report" -> SyncReport(p.getOrNull(1)?.ifEmpty { null })
                 "branch" -> if (p.size >= 3) Branch(p[1], p[2]) else null
                 "edit" -> if (p.size >= 3) Edit(p[1], p[2]) else null
                 "brief" -> if (p.size >= 3) Brief(p[1], p[2].ifEmpty { null }) else null
@@ -482,6 +489,8 @@ fun PultApp(
     /** «Открыть PR» из уведомления (D-152): проект и номер — карточка PR; [onPullOpened] — сбросить. */
     openPull: Pair<String, Int>? = null,
     onPullOpened: () -> Unit = {},
+    openWorkspaceCard: String? = null,
+    onWorkspaceCardOpened: () -> Unit = {},
     /** «Ответ готов» из уведомления (F-58; D-161): открыть чат «Спросить Claude»; [onAskOpened] — сбросить. */
     openAsk: Boolean = false,
     onAskOpened: () -> Unit = {},
@@ -545,6 +554,13 @@ fun PultApp(
         stacks[Section.DEV] = listOf(Nav.Pull(project, number))
         onPullOpened()
     }
+    LaunchedEffect(openWorkspaceCard) {
+        val id = openWorkspaceCard ?: return@LaunchedEffect
+        tab = Section.DEV
+        devTab = DevTab.PROJECTS
+        stacks[Section.DEV] = listOf(Nav.WorkspaceCard(id))
+        onWorkspaceCardOpened()
+    }
     LaunchedEffect(openAsk) {
         if (!openAsk) return@LaunchedEffect
         tab = Section.MORE
@@ -579,7 +595,7 @@ fun PultApp(
             else -> "Обновлено"
         }
         val r = snack.showSnackbar(text, actionLabel = reportAction, withDismissAction = true, duration = SnackbarDuration.Short)
-        if (r == SnackbarResult.ActionPerformed) open(Nav.SyncReport)
+        if (r == SnackbarResult.ActionPerformed) open(Nav.SyncReport())
     }
     val drawer = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -614,7 +630,7 @@ fun PultApp(
             // Вкладки раздела — в верхней панели вместо заголовка (D-113): места под список больше.
             val tabs: (@Composable () -> Unit)? = if (tab == Section.DEV) { { DevTabs(devTab) { devTab = it } } } else null
             Header(tab.title, view, onSync, onCancelSync, onMenu = { scope.launch { drawer.open() } }, tabs = tabs,
-                onReport = if (stack.lastOrNull() == Nav.SyncReport) null else { { open(Nav.SyncReport) } })
+                onReport = if (stack.lastOrNull() is Nav.SyncReport) null else { { open(Nav.SyncReport()) } })
             }
         },
     ) { inner ->
@@ -626,24 +642,48 @@ fun PultApp(
         ) {
         val s = view.state
         val top = stack.lastOrNull()
-        val twoPane = maxWidth >= WIDE && tab == Section.DEV && devTab == DevTab.PROJECTS && s != null && (top == null || top is Nav.Card)
+        val directory = remember(s, view.projectRepositories, view.local) {
+            ProjectDirectory.assemble(view.projectRepositories, s?.let(Screens::projects).orEmpty().flatMap { it.rows }, view.local.orEmpty())
+        }
+        val project = when (top) {
+            is Nav.Card -> directory.firstOrNull { it.remoteName == top.project }
+            is Nav.WorkspaceCard -> directory.firstOrNull { row -> row.workspaces.any { it.id == top.id } }
+            else -> null
+        }
+        fun route(row: ProjectDirectory.Entry): Nav =
+            row.remoteName?.let { Nav.Card(it) } ?: Nav.WorkspaceCard(row.workspaces.single().id)
+        val projectRoute = top is Nav.Card || top is Nav.WorkspaceCard
+        val twoPane = maxWidth >= WIDE && tab == Section.DEV && devTab == DevTab.PROJECTS && (top == null || projectRoute)
+        val showProject: @Composable () -> Unit = {
+            if (project != null) {
+                val snapshot = remember(s, project.remoteName, view.zone) {
+                    project.remoteName?.let { name -> s?.let { Screens.card(it, name) } }
+                }
+                CardScreen(project, snapshot, view.studio, loader, back, open, onOpenProject) { publishing = it }
+            } else if (projectRoute) {
+                TextButton(onClick = back) { Text(androidx.compose.ui.res.stringResource(R.string.pult_sync_report_back)) }
+                if (view.loading || (top is Nav.WorkspaceCard && view.local == null)) CircularProgressIndicator()
+                else Text(androidx.compose.ui.res.stringResource(R.string.pult_project_unavailable), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        val showDirectory: @Composable ((ProjectDirectory.Entry) -> Unit) -> Unit = { onProject ->
+            ProjectList(directory, view, project?.key, onNewProject, onProjects, onProject) {
+                settingsQuery = "токен"
+                tab = Section.MORE
+            }
+        }
         Column(Modifier.widthIn(max = if (twoPane) TWO_PANE_MAX else CONTENT_MAX).fillMaxSize().padding(Tokens.gap)) {
             when {
                 twoPane -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(Tokens.gap)) {
-                    val chosen = top?.project
                     Column(Modifier.weight(2f).fillMaxSize()) {
-                        LocalProjects(view.local, onNewProject, onOpenProject, compact = true, onPublish = { publishing = it })
-                        ProjectsButton(view, onProjects)
-                        // Другой проект — вместо открытой карточки, а не поверх неё: «Назад» — к списку.
-                        Projects(remember(s) { Screens.projects(s) }, chosen) { stacks[tab] = listOf(Nav.Card(it)) }
+                        showDirectory { stacks[tab] = listOf(route(it)) }
                     }
                     Column(Modifier.weight(3f).fillMaxSize()) {
-                        val card = chosen?.let { remember(s, it, view.zone) { Screens.card(s, it) } }
-                        if (card != null) CardScreen(card, view.studio, loader, back, open) else Text("Выберите проект слева.", style = MaterialTheme.typography.bodySmall)
+                        if (projectRoute) showProject()
+                        else Text(androidx.compose.ui.res.stringResource(R.string.pult_project_choose), style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                // Модели экранов — один раз на срез, а не на каждую перекомпозицию (UX-20).
-                top is Nav.Card && s != null -> remember(s, top.project, view.zone) { Screens.card(s, top.project) }?.let { CardScreen(it, view.studio, loader, back, open) }
+                projectRoute -> showProject()
                 top is Nav.Dir -> DirScreen(top, loader, back, open)
                 top is Nav.Doc -> DocScreen(top, view.names, loader, back, open)
                 top is Nav.Feed -> FeedScreen(shownFeed, s?.projects?.map { it.name }.orEmpty(), back, onAi = onAi?.let { action -> { action(false) } }) { open(Nav.Card(it)) }
@@ -652,7 +692,7 @@ fun PultApp(
                     PullScreen(top.project, top.number, checks, loader, back)
                 }
                 top is Nav.Journal -> JournalScreen(loader, back)
-                top is Nav.SyncReport -> SyncReportScreen(view, loader, back)
+                top is Nav.SyncReport -> SyncReportScreen(view, loader, back, top.project)
                 top is Nav.Edit -> EditScreen(top.project, top.path, loader, back)
                 top is Nav.Brief -> BriefScreen(top, loader, back)
                 top is Nav.Ask -> {
@@ -665,13 +705,14 @@ fun PultApp(
                     BranchScreen(top.project, top.name, pulls, loader, back)
                 }
                 tab == Section.MORE -> {
-                    val doc = settingsDocument
-                    if (doc != null) {
-                        // Один документ на приложение (D-112): блок пульта — без своей прокрутки, внутри документа.
-                        doc(settingsQuery) { Settings(view, onSync, onSaveToken, onForgetToken, onClones, onZone, onProjects = onProjects, onJournal = { open(Nav.Journal) }, onAsk = { open(Nav.Ask(null, null)) }, onCommands = { open(Nav.Commands) }, onExport = onExport, scroll = false, onFeed = { open(Nav.Feed) }, onBackground = onBackground) }
-                    } else {
-                        Settings(view, onSync, onSaveToken, onForgetToken, onClones, onZone, onProjects = onProjects, onJournal = { open(Nav.Journal) }, onAsk = { open(Nav.Ask(null, null)) }, onCommands = { open(Nav.Commands) }, onExport = onExport, onFeed = { open(Nav.Feed) }, onBackground = onBackground)
+                    val pultSettings: @Composable (Boolean) -> Unit = { scroll ->
+                        Settings(view, onSync, onSaveToken, onForgetToken, onClones, onZone,
+                            onProjects = onProjects, onJournal = { open(Nav.Journal) }, onAsk = { open(Nav.Ask(null, null)) },
+                            onCommands = { open(Nav.Commands) }, onExport = onExport, scroll = scroll,
+                            onFeed = { open(Nav.Feed) }, onBackground = onBackground)
                     }
+                    if (settingsDocument != null) settingsDocument(settingsQuery) { pultSettings(false) }
+                    else pultSettings(true)
                 }
                 // Справка — и без токена и среза (D-112): с неё начинают.
                 tab == Section.HELP -> HelpScreen { url ->
@@ -686,11 +727,11 @@ fun PultApp(
                         HelpLinks.NEW_PROJECT -> onNewProject?.invoke()
                     }
                 }
+                tab == Section.DEV && devTab == DevTab.PROJECTS -> showDirectory { open(route(it)) }
                 s == null && view.loading -> Text("Читаю срез…", style = MaterialTheme.typography.bodySmall)
                 // Пустое состояние ведёт дальше (UX-11): кнопкой, а не словами «где-то в настройках».
                 // Без GitHub — проекты на устройстве (D-150): токен нужен только карточкам GitHub, клонам и PR.
                 s == null -> Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Tokens.gap)) {
-                    LocalProjects(view.local, onNewProject, onOpenProject, compact = false, onPublish = { publishing = it })
                     if (view.hasToken) {
                         Text("Среза GitHub ещё нет.")
                         Button(onClick = onSync, enabled = !view.busy) { Text("Обновить") }
@@ -718,11 +759,7 @@ fun PultApp(
                 ) { open(Nav.Feed) }
                 tab == Section.DEV -> Column(Modifier.fillMaxSize()) {
                     when (devTab) {
-                        DevTab.PROJECTS -> {
-                            LocalProjects(view.local, onNewProject, onOpenProject, compact = true, onPublish = { publishing = it })
-                            ProjectsButton(view, onProjects)
-                            Projects(remember(s) { Screens.projects(s) }) { open(Nav.Card(it)) }
-                        }
+                        DevTab.PROJECTS -> showDirectory { open(route(it)) }
                         DevTab.PULLS -> Pulls(remember(s) { Screens.pulls(s) }, s.asOf, pullFilter, pullProject, { pullFilter = it }, { pullProject = it }) { r -> open(Nav.Pull(r.project, r.number.toInt())) }
                         DevTab.WAITING -> WaitingList(remember(s, view.me, view.ai) { Screens.waiting(s, view.me, view.ai) }, view.me, loader, onAi, open)
                     }
@@ -798,38 +835,6 @@ private fun Header(title: String, view: PultView, onSync: () -> Unit, onCancel: 
                     LinearProgressIndicator(progress = { done.toFloat() / total }, modifier = Modifier.fillMaxWidth())
                 } else LinearProgressIndicator(Modifier.fillMaxWidth())
             } else Spacer(Modifier.height(4.dp))
-        }
-    }
-}
-
-/**
- * Рабочие проекты на устройстве и target (D-150): GitHub им не нужен. Касание —
- * проект в IDE; «Создать проект…» — мастер. [compact] — над списком GitHub: без
- * пояснений. Нет подсистемы «AI» — ничего.
- */
-@Composable
-private fun LocalProjects(list: List<Screens.LocalProject>?, onNew: (() -> Unit)?, onOpen: (String) -> Unit, compact: Boolean, onPublish: ((Screens.LocalProject) -> Unit)? = null) {
-    if (list == null || onNew == null) return
-    if (compact && list.isEmpty()) {
-        TextButton(onClick = onNew) { Text("Создать проект на устройстве…") }
-        return
-    }
-    Card(Modifier.fillMaxWidth().padding(bottom = Tokens.gap)) {
-        Column(Modifier.padding(Tokens.gap), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("На устройстве", style = MaterialTheme.typography.titleMedium)
-            if (list.isEmpty() && !compact) {
-                Text("Проектов пока нет. Создайте C++, Kotlin или Python — локальный Git, без GitHub; опубликовать можно позже.", style = MaterialTheme.typography.bodySmall)
-            }
-            for (p in list) {
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).clickable { onOpen(p.id) }.padding(vertical = 4.dp)) {
-                        Text(p.name + if (p.selected) " · открыт" else "", style = MaterialTheme.typography.bodyLarge)
-                        Text("${p.place} · ${p.root}", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    }
-                    onPublish?.let { pub -> TextButton(onClick = { pub(p) }) { Text("На GitHub…") } }
-                }
-            }
-            Button(onClick = onNew) { Text("Создать проект…") }
         }
     }
 }
@@ -947,34 +952,45 @@ private fun Summary(
 /** Сколько последних событий на сводке; остальные — «Вся лента ▸». */
 private const val SUMMARY_EVENTS = 3
 
-/**
- * Список пользователя (D-176): порядок из состояния, без карты и мест.
- * Строка — имя и состояние, ниже — ROADMAP, PR, TODO без «неизвестно» трижды;
- * ошибки источников — «⚠ N» цветом ошибки; решения — в карточке.
- */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun Projects(groups: List<Screens.Group>, selected: String? = null, onOpen: (String) -> Unit) {
+private fun ProjectList(
+    entries: List<ProjectDirectory.Entry>,
+    view: PultView,
+    selectedKey: String?,
+    onNew: (() -> Unit)?,
+    onProjects: () -> Unit,
+    onOpen: (ProjectDirectory.Entry) -> Unit,
+    onConnectGitHub: () -> Unit,
+) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(Tokens.gap)) {
-        for (g in groups) {
-            item { Text(g.title, style = MaterialTheme.typography.titleMedium) }
-            items(g.rows, key = { "row:${g.title}:${it.name}" }) { r ->
-                // Открытый в соседней панели (UX-24) — выделен цветом и для TalkBack.
-                val chosen = r.name == selected
-                Card(
-                    Modifier.fillMaxWidth().semantics { this.selected = chosen }.clickable(onClickLabel = "открыть карточку") { onOpen(r.name) },
-                    colors = if (chosen) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer) else CardDefaults.cardColors(),
-                ) {
-                    Column(Modifier.padding(Tokens.gap)) {
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Text(r.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            if (r.errors > 0) Text("⚠ ${r.errors}", color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { contentDescription = "ошибок источников: ${r.errors}" })
+        item {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                onNew?.let { TextButton(onClick = it) { Text(androidx.compose.ui.res.stringResource(R.string.pult_project_create)) } }
+                if (view.hasToken) ProjectsButton(view, onProjects)
+                else TextButton(onClick = onConnectGitHub) {
+                    Text(androidx.compose.ui.res.stringResource(R.string.pult_project_connect_github))
+                }
+            }
+            if (entries.isEmpty()) Text(androidx.compose.ui.res.stringResource(R.string.pult_projects_empty), style = MaterialTheme.typography.bodySmall)
+        }
+        items(entries, key = { it.key }) { row ->
+            val selectedRow = row.key == selectedKey
+            Card(
+                Modifier.fillMaxWidth().semantics { selected = selectedRow }.clickable { onOpen(row) },
+                colors = if (selectedRow) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer) else CardDefaults.cardColors(),
+            ) {
+                Column(Modifier.padding(Tokens.gap)) {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text(row.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        row.summary?.errors?.takeIf { it > 0 }?.let {
+                            Text(androidx.compose.ui.res.stringResource(R.string.pult_project_source_errors, it), color = MaterialTheme.colorScheme.error)
                         }
-                        Text(
-                            r.working,
-                            color = if (r.working == "работает") Color(com.dpsmpx.dpai.ui.AppPalette.semantic(com.dpsmpx.dpai.ui.AppPalette.Role.DONE, LocalStudioLook.current.dark(isSystemInDarkTheme()))) else MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Text(Screens.projectLine(r), style = MaterialTheme.typography.bodySmall)
+                    }
+                    val places = row.workspaces.map { it.place }.distinct() + listOfNotNull(row.repo?.toString())
+                    if (places.isNotEmpty()) Text(places.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                    row.summary?.let { summary ->
+                        Text("${summary.working} · ${Screens.projectLine(summary)}", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -983,14 +999,79 @@ private fun Projects(groups: List<Screens.Group>, selected: String? = null, onOp
 }
 
 @Composable
-private fun CardScreen(c: Screens.Card, studio: List<Screens.StudioWork>?, loader: Loader, onBack: () -> Unit, open: (Nav) -> Unit) {
-    // Пути пользователя (D-176) — из списка проектов; после сохранения перечитываются.
-    var pathsVersion by remember(c.name) { mutableStateOf(0) }
-    val user = remember(c.name, pathsVersion) { loader.projectPaths(c.name) }
-    // Работа студии (D-176): рабочий проект — по корню клона пульта.
-    val root = remember(c.name) { loader.guestRoot(c.name) }
-    val studioSection = Screens.studioSection(root?.let { r -> studio?.firstOrNull { it.root.trimEnd('/') == r } }, studio != null && root != null)
-    CardList(c, user, studioSection, loader, onBack, open) { pathsVersion++ }
+private fun CardScreen(
+    entry: ProjectDirectory.Entry,
+    snapshot: Screens.Card?,
+    studio: List<Screens.StudioWork>?,
+    loader: Loader,
+    onBack: () -> Unit,
+    open: (Nav) -> Unit,
+    onOpenProject: (String) -> Unit,
+    onPublish: (Screens.LocalProject) -> Unit,
+) {
+    val header: @Composable () -> Unit = {
+        ProjectCardHeader(entry, onBack, onOpenProject, onPublish, open)
+    }
+    if (snapshot == null) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            item { header() }
+            entry.remoteName?.let { name ->
+                item {
+                    Text(androidx.compose.ui.res.stringResource(R.string.pult_project_no_snapshot), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { open(Nav.Dir(name, "")) }) { Text(androidx.compose.ui.res.stringResource(R.string.pult_project_files)) }
+                }
+            }
+        }
+        return
+    }
+    var pathsVersion by remember(snapshot.name) { mutableStateOf(0) }
+    val user = remember(snapshot.name, pathsVersion) { loader.projectPaths(snapshot.name) }
+    val localRoots = entry.workspaces.filter { it.inApp }.map { it.root.trimEnd('/') }
+    val root = remember(snapshot.name) { loader.guestRoot(snapshot.name) }
+    val work = studio?.firstOrNull { it.root.trimEnd('/') in localRoots }
+    val studioSection = Screens.studioSection(work, studio != null && root != null)
+    CardList(snapshot, user, studioSection, loader, open, header) { pathsVersion++ }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ProjectCardHeader(
+    entry: ProjectDirectory.Entry,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onPublish: (Screens.LocalProject) -> Unit,
+    open: (Nav) -> Unit,
+) {
+    val links = androidx.compose.ui.platform.LocalUriHandler.current
+    val context = LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton(onClick = onBack) { Text(androidx.compose.ui.res.stringResource(R.string.pult_sync_report_back)) }
+        Text(entry.name, style = MaterialTheme.typography.titleLarge)
+        entry.repo?.let { repo ->
+            Text(repo.toString(), style = MaterialTheme.typography.bodySmall)
+        }
+        for (workspace in entry.workspaces) {
+            Text("${workspace.place} · ${workspace.root}", style = MaterialTheme.typography.bodySmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Button(onClick = { onOpen(workspace.id) }) { Text(androidx.compose.ui.res.stringResource(R.string.pult_project_open_ide)) }
+                TextButton(onClick = { onPublish(workspace) }) { Text(androidx.compose.ui.res.stringResource(R.string.pult_project_publish)) }
+            }
+        }
+        if (entry.repo != null || entry.remoteName != null) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                entry.repo?.let { repo ->
+                    TextButton(onClick = {
+                        runCatching { links.openUri("https://github.com/$repo") }.onFailure {
+                            android.widget.Toast.makeText(context, R.string.pult_project_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }) { Text(androidx.compose.ui.res.stringResource(R.string.pult_project_github)) }
+                }
+                entry.remoteName?.let { name ->
+                    TextButton(onClick = { open(Nav.SyncReport(name)) }) { Text(androidx.compose.ui.res.stringResource(R.string.pult_sync_report_title)) }
+                }
+            }
+        }
+    }
 }
 
 /** Название документа на чипе: имя файла, а при повторе имени — путь целиком. */
@@ -1011,8 +1092,8 @@ private fun CardList(
     user: com.dpsmpx.dpmeta.model.UserProject?,
     studio: Screens.CardSection?,
     loader: Loader,
-    onBack: () -> Unit,
     open: (Nav) -> Unit,
+    header: @Composable () -> Unit,
     onPathsSaved: () -> Unit,
 ) {
     val view = remember(c) { Screens.cardView(c) }
@@ -1045,12 +1126,8 @@ private fun CardList(
         }
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        item {
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                TextButton(onClick = onBack, modifier = Modifier.semantics { contentDescription = "Назад" }) { Text("← Назад") }
-            }
-        }
-        item { Text("${c.name} — ${c.working}", style = MaterialTheme.typography.titleMedium) }
+        item { header() }
+        item { Text(c.working, style = MaterialTheme.typography.bodySmall) }
         if (view.attention.isNotEmpty()) {
             item {
                 Card(Modifier.fillMaxWidth()) {

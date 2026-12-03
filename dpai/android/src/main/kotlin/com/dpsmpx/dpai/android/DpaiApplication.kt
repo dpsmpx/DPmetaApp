@@ -88,5 +88,7 @@ open class DpaiApplication : Application() {
     open fun studioChanged() = Unit
 
     /** Раздел приложения вне окна «AI» (`DPmetaApp:D-112`): окно пульта на нём; `null` — пульта нет (отдельная сборка). */
+    open fun projectCardIntent(id: com.dpsmpx.dpai.core.ids.ProjectId): android.content.Intent? = null
+
     open fun sectionIntent(section: com.dpsmpx.dpai.ui.AppSection): android.content.Intent? = null
 }

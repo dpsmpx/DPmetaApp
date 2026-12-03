@@ -459,4 +459,7 @@
     <string name="task_economy_primary">Первичный аудит</string>
     <string name="task_economy_expert">Экспертный аудит</string>
     <string name="task_economy_phase">%1$s · обращений %2$d · токенов %3$s · %4$d с</string>
+    <string name="ui_project_card">Карточка проекта и GitHub</string>
+    <string name="ui_settings_title">Настройки</string>
+    <string name="ui_project_github_cli">PR через gh на target проекта</string>
 </resources>

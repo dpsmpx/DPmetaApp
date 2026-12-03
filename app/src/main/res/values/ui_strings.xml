@@ -10,4 +10,15 @@
     <string name="pult_sync_report_repair">Исправить с ИИ</string>
     <string name="pult_sync_report_sent">Поручение передано в чат.</string>
     <string name="pult_sync_report_back">Назад</string>
+    <string name="pult_project_create">Создать проект…</string>
+    <string name="pult_projects_empty">Проектов пока нет</string>
+    <string name="pult_project_source_errors">Ошибок источников: %1$d</string>
+    <string name="pult_project_no_snapshot">Данных синхронизации по проекту пока нет.</string>
+    <string name="pult_project_files">Все файлы</string>
+    <string name="pult_project_open_ide">Открыть в IDE</string>
+    <string name="pult_project_publish">Опубликовать…</string>
+    <string name="pult_project_github">Открыть на GitHub</string>
+    <string name="pult_project_unavailable">Карточка проекта недоступна.</string>
+    <string name="pult_project_choose">Выберите проект слева.</string>
+    <string name="pult_project_connect_github">Подключить GitHub</string>
 </resources>

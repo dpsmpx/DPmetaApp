@@ -56,6 +56,7 @@ open class PultActivity : ComponentActivity() {
     private val goTo = mutableStateOf<com.dpsmpx.dpai.ui.AppSection?>(null)
 
     private val openPull = mutableStateOf<Pair<String, Int>?>(null)
+    private val openWorkspaceCard = mutableStateOf<String?>(null)
 
     /** «Ответ готов» из уведомления (F-58; D-161): открыть чат. */
     private val openAsk = mutableStateOf(false)
@@ -77,6 +78,10 @@ open class PultActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_ASK, false) == true) {
             intent.removeExtra(EXTRA_ASK)
             openAsk.value = true
+        }
+        intent?.getStringExtra(EXTRA_WORKSPACE_CARD)?.let { id ->
+            intent.removeExtra(EXTRA_WORKSPACE_CARD)
+            if (com.dpsmpx.dpai.core.ids.IdKinds.PROJECT.parse(id).isSuccess) openWorkspaceCard.value = id
         }
         val name = intent?.getStringExtra(EXTRA_SECTION) ?: return
         goTo.value = com.dpsmpx.dpai.ui.AppSection.entries.firstOrNull { it.name == name }
@@ -211,8 +216,13 @@ open class PultActivity : ComponentActivity() {
     /** Выбрать рабочий проект [id] и открыть его в IDE; не на главном потоке. */
     protected open fun openProjectIntent(id: String): Intent? = null
 
-    /** Рабочий проект IDE с корнем [guestRoot] в Linux приложения (D-177); `null` — нет или подсистемы нет. Не на главном потоке. */
-    protected open fun workingProjectAt(guestRoot: String): String? = null
+    private fun linkedProjects(): List<com.dpsmpx.dpmeta.app.screens.Screens.LocalProject>? =
+        localProjects()?.map { workspace ->
+            if (workspace.inApp) workspace.copy(repo = repo.localGitHub(workspace.root)) else workspace
+        }
+
+    private fun workingCopy(slug: com.dpsmpx.dpai.core.git.RepoRef): String? =
+        com.dpsmpx.dpmeta.app.screens.ProjectDirectory.workingCopy(slug, linkedProjects().orEmpty())?.id
 
     /** Клон [guestRoot] — рабочим проектом IDE с веткой [branch] (D-177); итог — id проекта. Не на главном потоке. */
     protected open fun adoptClone(guestRoot: String, branch: String): Outcome<String> =
@@ -228,8 +238,8 @@ open class PultActivity : ComponentActivity() {
     /** Как проект [project] открывает документы в IDE (D-177). Не на главном потоке. */
     private fun ideAccess(project: String): com.dpsmpx.dpmeta.app.screens.IdeOpen.Access {
         val slug = repo.userProject(project)?.repo
-        val cloned = slug != null && java.io.File(repo.cloneDir(slug), ".git").isDirectory
-        val working = slug?.takeIf { cloned }?.let { workingProjectAt(com.dpsmpx.dpmeta.app.screens.IdeOpen.guestRoot(it)) }
+        val cloned = slug != null && repo.localGitHub(com.dpsmpx.dpmeta.app.screens.IdeOpen.guestRoot(slug))?.toString()?.equals(slug.toString(), ignoreCase = true) == true
+        val working = slug?.let(::workingCopy)
         val declined = slug != null && slug.toString().lowercase() in getSharedPreferences(CLONES_PREFS, MODE_PRIVATE).getStringSet(IDE_DECLINED, null).orEmpty()
         return com.dpsmpx.dpmeta.app.screens.IdeOpen.access(ideIntent() != null, slug, cloned, working, declined)
     }
@@ -242,8 +252,11 @@ open class PultActivity : ComponentActivity() {
         if (!com.dpsmpx.dpmeta.model.ProjectList.validPath(path)) return Outcome.failure(DiagCode.VALUE_INVALID, "путь документа недопустим", path)
         val slug = repo.userProject(project)?.repo ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "проекта нет в списке пульта", project)
         val root = com.dpsmpx.dpmeta.app.screens.IdeOpen.guestRoot(slug)
-        val id = workingProjectAt(root) ?: run {
-            if (!adopt) return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "клон ещё не рабочий проект IDE", project)
+        val id = workingCopy(slug) ?: run {
+            if (!adopt) return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "рабочий проект IDE не выбран", project)
+            if (repo.localGitHub(root)?.toString()?.equals(slug.toString(), ignoreCase = true) != true) {
+                return Outcome.failure(DiagCode.STATE_CONFLICT, "в рабочей папке не подтверждён origin этого репозитория", project)
+            }
             val tree = repo.worktree(slug) ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "клона на телефоне нет", slug.toString())
             when (val a = adoptClone(root, com.dpsmpx.dpmeta.app.screens.IdeOpen.branch(tree.branch))) {
                 is Outcome.Failure -> return a
@@ -371,9 +384,15 @@ open class PultActivity : ComponentActivity() {
                 pool.execute {
                     // Сбой чтения — прежние числа, а не пропавшая строка.
                     val c = runCatching { aiCounts() }.getOrElse { view.value.ai }
-                    val l = runCatching { localProjects() }.getOrElse { view.value.local }
+                    val local = runCatching { linkedProjects() }.getOrElse { view.value.local }
+                    val projects = repo.projectRepositories()
                     val w = runCatching { studioWork() }.getOrElse { view.value.studio }
-                    runOnUiThread { if (view.value.ai != c || view.value.local != l || view.value.studio != w) view.value = view.value.copy(ai = c, local = l, studio = w) }
+                    runOnUiThread {
+                        val previous = view.value
+                        if (previous.ai != c || previous.local != local || previous.studio != w || previous.projectRepositories != projects) {
+                            view.value = previous.copy(ai = c, local = local, studio = w, projectRepositories = projects)
+                        }
+                    }
                 }
             }
             ui.postDelayed(this, AI_REFRESH_MS)
@@ -627,7 +646,17 @@ open class PultActivity : ComponentActivity() {
                     onZone = ::zoneChosen,
                     onBackground = ::backgroundChosen,
                     onNewProject = newProjectIntent()?.let { i -> { startActivity(i) } },
-                    onOpenProject = { id -> pool.execute { openProjectIntent(id)?.let { i -> runOnUiThread { startActivity(i) } } } },
+                    openWorkspaceCard = openWorkspaceCard.value, onWorkspaceCardOpened = { openWorkspaceCard.value = null },
+                    onOpenProject = { id ->
+                        pool.execute {
+                            val intent = openProjectIntent(id)
+                            runOnUiThread {
+                                if (isDestroyed || isFinishing) return@runOnUiThread
+                                if (intent != null) startActivity(intent)
+                                else android.widget.Toast.makeText(this, com.dpsmpx.dpmeta.app.R.string.pult_project_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
                     onIntroSeen = {
                         com.dpsmpx.dpmeta.app.ui.Intro.markSeen(this)
                         view.value = view.value.copy(intro = false)
@@ -800,8 +829,7 @@ open class PultActivity : ComponentActivity() {
                 runCatching {
                     val slug = repo.userProject(project)?.repo
                         ?: return@background Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "проекта нет в списке пульта")
-                    val root = com.dpsmpx.dpmeta.app.screens.IdeOpen.guestRoot(slug)
-                    val id = workingProjectAt(root)
+                    val id = workingCopy(slug)
                         ?: return@background Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "У проекта нет рабочей папки IDE. Откройте проект в IDE и начните чат.")
                     repairSyncIntent(id, com.dpsmpx.dpmeta.app.screens.SyncRepairPrompt.build(slug.toString(), problems))
                 }.getOrElse { Outcome.failure(DiagCode.INTERNAL_ERROR, "не удалось передать исправление в чат (${it.javaClass.simpleName})") }
@@ -1229,6 +1257,7 @@ open class PultActivity : ComponentActivity() {
 
     companion object {
         /** Раздел пульта по имени `AppSection` — для перехода с левой панели окна «AI» (D-112). */
+        const val EXTRA_WORKSPACE_CARD = "com.dpsmpx.dpmeta.WORKSPACE_CARD"
         const val EXTRA_SECTION = "com.dpsmpx.dpmeta.SECTION"
 
         /** «Открыть PR» из уведомления (D-152). */

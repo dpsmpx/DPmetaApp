@@ -18,7 +18,7 @@ import androidx.activity.enableEdgeToEdge
  * подтверждения на экране (D-44). Экран забирает и очищает.
  */
 /** Что пришло в окно «AI»: ссылка, подтверждение, остановка или вкладка ([tab] — имя `AiTab`, пункт панели приложения, D-112). */
-data class Incoming(val link: String? = null, val confirm: String? = null, val stop: Boolean = false, val tab: String? = null, val settings: Boolean = false, val settingsSub: String? = null, val newProject: Boolean = false, val workspace: Boolean = false, val fileProject: String? = null, val filePath: String? = null, val apiChat: String? = null, val cliProject: String? = null)
+data class Incoming(val link: String? = null, val confirm: String? = null, val stop: Boolean = false, val tab: String? = null, val settings: Boolean = false, val settingsSub: String? = null, val newProject: Boolean = false, val workspace: Boolean = false, val fileProject: String? = null, val filePath: String? = null, val apiChat: String? = null, val cliProject: String? = null, val returnToSettingsDocument: Boolean = false)
 
 /** Единственная activity: экраны — Compose (D-34), данные — контроллер или демо (D-35). */
 class MainActivity : ComponentActivity() {
@@ -41,7 +41,11 @@ class MainActivity : ComponentActivity() {
             STOP_CONFIRM -> incoming.value = Incoming(stop = true)
             OPEN_TAB -> intent.getStringExtra(EXTRA_TAB)?.let { incoming.value = Incoming(tab = it) }
             // Подэкран — только из известного списка: чужая строка открывает корень настроек.
-            OPEN_SETTINGS -> incoming.value = Incoming(settings = true, settingsSub = intent.getStringExtra(EXTRA_SUB)?.takeIf { it in SETTINGS_SUBS })
+            OPEN_SETTINGS -> incoming.value = Incoming(
+                settings = true,
+                settingsSub = intent.getStringExtra(EXTRA_SUB)?.takeIf { it in SETTINGS_SUBS },
+                returnToSettingsDocument = intent.getBooleanExtra(EXTRA_SETTINGS_DOCUMENT, false),
+            )
             NEW_PROJECT -> incoming.value = Incoming(tab = com.dpsmpx.dpai.ui.AiTab.FILES.name, newProject = true)
             OPEN_WORKSPACE -> incoming.value = Incoming(tab = com.dpsmpx.dpai.ui.AiTab.FILES.name, workspace = true)
             // Файл из пульта (DPmetaApp:D-177): путь — только годный относительный, иначе — просто рабочий проект.
@@ -120,10 +124,12 @@ class MainActivity : ComponentActivity() {
         const val OPEN_SETTINGS = "com.dpsmpx.dpai.OPEN_SETTINGS"
 
         private const val EXTRA_SUB = "sub"
+        private const val EXTRA_SETTINGS_DOCUMENT = "settings_document"
 
         /** [sub] — подэкран («Linux в приложении», «Журнал»…): `null` — корень настроек. */
-        fun settings(context: Context, sub: String? = null): Intent =
-            internal(context).setAction(OPEN_SETTINGS).putExtra(EXTRA_SUB, sub).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        fun settings(context: Context, sub: String? = null, returnToDocument: Boolean = false): Intent =
+            internal(context).setAction(OPEN_SETTINGS).putExtra(EXTRA_SUB, sub)
+                .putExtra(EXTRA_SETTINGS_DOCUMENT, returnToDocument).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
 
         /** Мастер нового проекта (DPmetaApp:D-150): из пульта и окна знакомства — поверх IDE. */
         const val NEW_PROJECT = "com.dpsmpx.dpai.NEW_PROJECT"
