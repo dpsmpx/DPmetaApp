@@ -52,6 +52,8 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
@@ -798,32 +800,54 @@ private fun Header(title: String, view: PultView, onSync: () -> Unit, onCancel: 
         // Сверху — строка состояния, сбоку — вырез в альбомной ориентации (UX-24).
         Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            IconButton(onClick = onMenu) { Icon(painterResource(R.drawable.ic_pult_menu), contentDescription = "Разделы") }
-            // Вкладки раздела — вместо заголовка (D-113); время среза — у заголовка других разделов.
-            if (tabs != null) androidx.compose.foundation.layout.Box(Modifier.weight(1f)) { tabs() } else Column(Modifier.weight(1f).padding(horizontal = Tokens.gap, vertical = 6.dp)) {
-                Text(title, style = MaterialTheme.typography.titleMedium)
-                val asOf = view.state?.let { "срез ${Screens.time(it.asOf)}" }
-                Text(
-                    when {
-                        view.busy -> "Обновляется…" + (view.progress?.let { " · $it" } ?: asOf?.let { " · $it" } ?: "")
-                        asOf != null -> asOf.replaceFirstChar { it.uppercase() }
-                        else -> "Среза ещё нет"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (onReport != null) TextButton(onClick = onReport) {
-                Text(androidx.compose.ui.res.stringResource(R.string.pult_sync_report_short))
-            }
-            // Клоны идут — «Отменить» между репозиториями (UX-10); иначе — «Обновить», одно, значком (UX-6).
-            if (view.busy && (view.cancelling || view.progress?.startsWith("Клоны") == true)) {
-                TextButton(onClick = onCancel, enabled = !view.cancelling) { Text(if (view.cancelling) "Отменяю…" else "Отменить") }
-            } else {
-                IconButton(onClick = onSync, enabled = view.hasToken && !view.busy) {
-                    Icon(painterResource(R.drawable.ic_pult_refresh), contentDescription = "Обновить")
+                IconButton(onClick = onMenu) { Icon(painterResource(R.drawable.ic_pult_menu), contentDescription = "Разделы") }
+                if (tabs != null) androidx.compose.foundation.layout.Box(Modifier.weight(1f)) { tabs() }
+                else Column(Modifier.weight(1f).padding(horizontal = Tokens.gap, vertical = 6.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    val asOf = view.state?.let { "срез ${Screens.time(it.asOf)}" }
+                    Text(
+                        when {
+                            view.busy -> "Обновляется…" + (view.progress?.let { " · $it" } ?: asOf?.let { " · $it" } ?: "")
+                            asOf != null -> asOf.replaceFirstChar { it.uppercase() }
+                            else -> "Среза ещё нет"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-            }
+                var actionsOpen by remember { mutableStateOf(false) }
+                androidx.compose.foundation.layout.Box {
+                    IconButton(onClick = { actionsOpen = true }) {
+                        Icon(painterResource(R.drawable.ic_pult_more),
+                            contentDescription = androidx.compose.ui.res.stringResource(R.string.pult_sync_report_title))
+                    }
+                    DropdownMenu(expanded = actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                        val cancellable = view.busy && (view.cancelling || view.progress?.startsWith("Клоны") == true)
+                        DropdownMenuItem(
+                            text = {
+                                Text(androidx.compose.ui.res.stringResource(when {
+                                    view.cancelling -> R.string.pult_sync_cancelling
+                                    cancellable -> R.string.pult_sync_cancel
+                                    else -> R.string.pult_sync_refresh
+                                }))
+                            },
+                            leadingIcon = if (cancellable) null else ({
+                                Icon(painterResource(R.drawable.ic_pult_refresh), contentDescription = null)
+                            }),
+                            enabled = if (cancellable) !view.cancelling else view.hasToken && !view.busy,
+                            onClick = {
+                                actionsOpen = false
+                                if (cancellable) onCancel() else onSync()
+                            },
+                        )
+                        onReport?.let { report ->
+                            DropdownMenuItem(
+                                text = { Text(androidx.compose.ui.res.stringResource(R.string.pult_sync_report_title)) },
+                                onClick = { actionsOpen = false; report() },
+                            )
+                        }
+                    }
+                }
             }
             // Полоса — того же места и без синхронизации: заголовок не прыгает.
             if (view.busy) {
@@ -902,7 +926,11 @@ private fun PublishDialog(project: Screens.LocalProject, hasToken: Boolean, load
 @Composable
 private fun DevTabs(selected: DevTab, onSelect: (DevTab) -> Unit) {
     PrimaryTabRow(selectedTabIndex = selected.ordinal, containerColor = androidx.compose.ui.graphics.Color.Transparent, divider = {}) {
-        for (t in DevTab.entries) Tab(selected = t == selected, onClick = { onSelect(t) }, text = { Text(t.title, maxLines = 1) })
+        for (t in DevTab.entries) Tab(selected = t == selected, onClick = { onSelect(t) }, modifier = Modifier.heightIn(min = StudioLayout.touchTarget)) {
+            Text(t.title, Modifier.padding(horizontal = StudioLayout.extraSmall),
+                style = MaterialTheme.typography.labelLarge, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -982,9 +1010,12 @@ private fun ProjectList(
             ) {
                 Column(Modifier.padding(Tokens.gap)) {
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text(row.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(row.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
+                            maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         row.summary?.errors?.takeIf { it > 0 }?.let {
-                            Text(androidx.compose.ui.res.stringResource(R.string.pult_project_source_errors, it), color = MaterialTheme.colorScheme.error)
+                            Text(androidx.compose.ui.res.stringResource(R.string.pult_project_source_errors, it),
+                                Modifier.padding(start = StudioLayout.extraSmall), style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error)
                         }
                     }
                     val places = row.workspaces.map { it.place }.distinct() + listOfNotNull(row.repo?.toString())

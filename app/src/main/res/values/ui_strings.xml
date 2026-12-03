@@ -21,4 +21,7 @@
     <string name="pult_project_unavailable">Карточка проекта недоступна.</string>
     <string name="pult_project_choose">Выберите проект слева.</string>
     <string name="pult_project_connect_github">Подключить GitHub</string>
+    <string name="pult_sync_refresh">Обновить</string>
+    <string name="pult_sync_cancel">Отменить обновление</string>
+    <string name="pult_sync_cancelling">Отмена…</string>
 </resources>

@@ -21,4 +21,7 @@
     <string name="pult_project_unavailable">The project card is unavailable.</string>
     <string name="pult_project_choose">Select a project on the left.</string>
     <string name="pult_project_connect_github">Connect GitHub</string>
+    <string name="pult_sync_refresh">Refresh</string>
+    <string name="pult_sync_cancel">Cancel sync</string>
+    <string name="pult_sync_cancelling">Cancelling…</string>
 </resources>
