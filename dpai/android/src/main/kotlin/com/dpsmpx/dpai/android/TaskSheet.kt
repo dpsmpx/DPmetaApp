@@ -204,6 +204,7 @@ fun TaskSheet(
                     if (moving) MoveSection(model, task, d.executor) { c -> send(c) }
                 }
                 ChangesSection(model, task)
+                TaskCommunicationSection(model, task, canPropose = d.state !in setOf("DONE", "FAILED", "CANCELLED"))
                 GitHubSendSection(model, task, title, d.objective, d.reviews.map { "Ревью ${it.label}: ${it.verdict}" })
             }
     }

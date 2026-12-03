@@ -48,6 +48,7 @@ data class PreparedApiReview(
     val prompt: String,
     val context: ContextProfile,
     val head: String,
+    val communication: String? = null,
 ) : AutoCloseable {
     override fun close() { preparation.close() }
 }

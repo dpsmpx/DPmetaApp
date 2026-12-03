@@ -607,6 +607,7 @@ Galdhold выполнены; контент и соцсети не входят 
         [Контракт](../docs/MODEL_ROUTING.md).
   - [ ] 5. Agent Communication: структурированные сообщения, журнал
         результатов и решений, доказательства, восстановление.
+        [Протокол обмена и приёмка](../docs/AGENT_COMMUNICATION.md).
   - [ ] 6. Verification Pipeline: единая цепочка проверок, правила
         обязательного аудита, приёмка PASS/FAIL/BLOCKED/NEEDS_REVIEW/INCOMPLETE.
   - [ ] 7. Token Optimization: учёт расходов и лимитов, оптимизация маршрутов,

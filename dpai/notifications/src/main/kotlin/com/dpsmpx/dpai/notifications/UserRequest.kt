@@ -146,7 +146,8 @@ data class UserRequest(
      * итога, сверка после перезапуска. Из канала `dpai` он применяется только
      * подтверждением на телефоне, в окне и уведомлении — как опасный.
      */
-    fun decisive(option: String): Boolean = purpose in DECISIVE_PURPOSES && option(option)?.role in DECISIVE_ROLES
+    fun decisive(option: String): Boolean = if (purpose == "task.architecture") option(option) != null
+        else purpose in DECISIVE_PURPOSES && option(option)?.role in DECISIVE_ROLES
 
     /** Ответ этим вариантом — только вторым нажатием и через вход приложения, если он нужен (D-44, D-104, D-128). */
     fun confirms(option: String): Boolean = destructive(option) || decisive(option)
@@ -180,7 +181,7 @@ data class UserRequest(
          * `recovery.question`. Список — здесь: его читают и канал `dpai`, и
          * кнопки уведомления и окна (D-128), а модуль ниже оркестратора.
          */
-        val DECISIVE_PURPOSES: Set<String> = setOf("task.merge", "task.unverified", "task.review", "recovery.question")
+        val DECISIVE_PURPOSES: Set<String> = setOf("task.merge", "task.unverified", "task.review", "recovery.question", "task.architecture")
 
         private val DECISIVE_ROLES = setOf(OptionRole.ACCEPT, OptionRole.DESTRUCTIVE)
 

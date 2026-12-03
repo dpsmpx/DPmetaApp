@@ -169,6 +169,51 @@ class ReviewFlowTest {
     private fun reviewRequests() = started.filter { (s, _) -> orchestrator.sessions.sessions[s]?.review != null }
 
     @Test
+    fun agentCommunicationKeepsDecisionAndEvidenceAcrossRestart() {
+        setUp()
+        val task = orchestrator.addTask("План", "Изменить README", scope = setOf("README.md")).valueOrNull()!!
+        val other = orchestrator.addTask("Другая задача", "Не получает доказательства первой").valueOrNull()!!
+        val draft = com.dpsmpx.dpai.contexts.ArchitectureDecision.create("Формат записей",
+            listOf("Оставить JSON", "Добавить YAML"), "JSON уже поддерживается", "Миграция не нужна").valueOrNull()!!
+        val id = orchestrator.proposeArchitectureDecision(task, draft).valueOrNull()!!
+        assertEquals(id, orchestrator.proposeArchitectureDecision(task, draft).valueOrNull())
+        val request = orchestrator.requests.requests.getValue(id)
+        assertTrue(request.decisive("reject"))
+        boot()
+        orchestrator.recover { null }
+        val accepted = orchestrator.answer(id, "option-1", null, request.hash, "автор")
+        assertEquals(OperationStatus.SUCCEEDED, accepted.status)
+        assertEquals(OperationStatus.SUCCEEDED, orchestrator.answer(id, "option-1", null, request.hash, "автор").status)
+        val approved = orchestrator.agentMessages(task).valueOrNull()!!
+        val decision = approved.single { it.type == com.dpsmpx.dpai.contexts.AgentMessageType.DECISION_APPROVED }
+        assertEquals(JsonString("Оставить JSON"), decision.data["selected"])
+        assertEquals(JsonString("Миграция не нужна"), decision.data["consequences"])
+        assertEquals(com.dpsmpx.dpai.security.Origin.USER, decision.origin)
+        assertTrue(orchestrator.agentMessages(other).valueOrNull()!!.isEmpty())
+        assertEquals(decision, com.dpsmpx.dpai.contexts.AgentMessage.read(decision.json()).valueOrNull())
+        assertTrue(com.dpsmpx.dpai.contexts.AgentMessage.read(com.dpsmpx.dpai.core.serialization.JsonObject(
+            decision.json().fields + ("version" to com.dpsmpx.dpai.core.serialization.JsonNumber.of(99)))) is Outcome.Failure)
+        assertTrue(orchestrator.agentContext(task)?.content?.contains("Оставить JSON") == true)
+        orchestrator.tick()
+        assertTrue(started.any { (s, r) -> orchestrator.sessions.sessions[s]?.task == task && "Оставить JSON" in r.prompt })
+        val tree = requireNotNull(orchestrator.taskWorktree(task))
+        File(tree.path, "README.md").appendText("Изменение из задачи\n")
+        runUntilQuiet()
+        val messages = orchestrator.agentMessages(task).valueOrNull()!!
+        val tested = messages.single { it.type == com.dpsmpx.dpai.contexts.AgentMessageType.TEST_RESULT }
+        assertEquals(com.dpsmpx.dpai.contexts.AgentMessageStatus.PASSED, tested.status)
+        assertTrue(tested.data["steps"] != null)
+        val implementation = messages.single { it.type == com.dpsmpx.dpai.contexts.AgentMessageType.IMPLEMENTATION_RESULT }
+        assertTrue(implementation.evidence.any { it.reference == orchestrator.mergesState.commits[task]?.commit })
+        assertTrue(messages.any { it.type == com.dpsmpx.dpai.contexts.AgentMessageType.DELIVERY &&
+            it.status == com.dpsmpx.dpai.contexts.AgentMessageStatus.COMPLETED })
+        val before = tested.revision
+        assertTrue(orchestrator.agentMessages(task, before).valueOrNull()!!.all { it.revision < before })
+        boot()
+        assertEquals(messages, orchestrator.agentMessages(task).valueOrNull())
+    }
+
+    @Test
     fun apiLaunchRechecksSelectionAndClaimsTreeWithoutCliLease() {
         val gate = AiAdmission()
         val p = com.dpsmpx.dpai.accounts.ApiProfiles.form(ids.next(IdKinds.ACCOUNT), "API",
@@ -370,6 +415,13 @@ class ReviewFlowTest {
             assertTrue(prepared.journal.begin(identity.copy(bindingHash = "a".repeat(64))) is Outcome.Failure)
             assertTrue(prepared.journal.begin(identity).isSuccess)
             assertTrue(prepared.journal.begin(identity) is Outcome.Failure)
+            assertTrue(orchestrator.reportAgentResult(prepared.session, listOf("Изменить описание"), emptyList(), emptyList()).isSuccess)
+            assertTrue(orchestrator.reportAgentResult(prepared.session, listOf("Изменить описание"), emptyList(), emptyList()).isSuccess)
+            assertTrue(orchestrator.requestAgentContext(prepared.session, "Сверить прошлые шаги").isSuccess)
+            assertTrue(orchestrator.requestAgentContext(prepared.session, "Сверить прошлые шаги").isSuccess)
+            val trail = orchestrator.agentMessages(task).valueOrNull()!!
+            assertEquals(1, trail.count { it.type == com.dpsmpx.dpai.contexts.AgentMessageType.CONTEXT_REQUEST })
+            assertEquals(1, trail.count { it.type == com.dpsmpx.dpai.contexts.AgentMessageType.IMPLEMENTATION_RESULT })
             File(prepared.tree.path, "README.md").appendText("API architecture\n")
             assertTrue(prepared.journal.settle(identity, null).isSuccess)
         }

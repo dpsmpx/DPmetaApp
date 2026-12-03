@@ -73,6 +73,7 @@ internal object ApiTaskTurn {
         checkRoute: () -> Outcome<Unit>,
         beforeMutation: (ToolCall) -> Outcome<Unit>,
         onText: (String) -> Unit = {},
+        communication: ((ToolCall) -> Outcome<String>)? = null,
     ): Outcome<ChatReply> {
         val plan = prepared.plan
         if (binding.project.project != plan.project || binding.target.id != plan.target ||
@@ -87,7 +88,7 @@ internal object ApiTaskTurn {
         }
         return run(binding, files, provider, prepared.preparation, request, cancel, prepared.journal,
             checkRoute, beforeMutation, onText, baseHead = prepared.baseHead,
-            difficulty = plan.assessment.difficulty)
+            difficulty = plan.assessment.difficulty, communication = communication)
     }
 
     fun run(
@@ -103,6 +104,7 @@ internal object ApiTaskTurn {
         onText: (String) -> Unit = {},
         baseHead: String? = null,
         difficulty: com.dpsmpx.dpai.tasks.TaskDifficulty? = null,
+        communication: ((ToolCall) -> Outcome<String>)? = null,
     ): Outcome<ChatReply> = preparation.use {
         if (!files.matches(binding) || preparation.owner != "task:" + binding.session.value ||
             !preparation.model.api || preparation.model.model != request.model ||
@@ -122,7 +124,8 @@ internal object ApiTaskTurn {
                 minOf(request.inputBudget?.maxTokens ?: binding.profile.maxTokens, binding.profile.maxTokens)),
             beforeSend = ::authorize,
         )
-        val specs = ApiTaskFileRuntime.tools().map { ToolSpec(it.first, it.second, it.third) }
+        val specs = ApiTaskFileRuntime.tools().map { ToolSpec(it.first, it.second, it.third) } +
+            (if (communication != null) TaskCommunicationTools.specs else emptyList())
         fun error(failure: Outcome.Failure) = ToolResult(
             Redactor.STANDARD.redact(failure.errors.joinToString("; ") { it.message }).take(20_000), true)
         val task = binding.location.task ?: return@use Outcome.failure(DiagCode.STATE_CONFLICT, "нет задачи")
@@ -136,6 +139,12 @@ internal object ApiTaskTurn {
             provider.chatWithPreparedTools(preparation, bounded, specs, cancel, onText) { call ->
                 (authorize() as? Outcome.Failure)?.let { return@chatWithPreparedTools error(it) }
                 if (specs.none { it.name == call.name }) return@chatWithPreparedTools ToolResult("инструмент запрещён", true)
+                if (communication != null && TaskCommunicationTools.specs.any { it.name == call.name }) {
+                    return@chatWithPreparedTools when (val result = communication(call)) {
+                        is Outcome.Failure -> error(result)
+                        is Outcome.Success -> ToolResult(result.value)
+                    }
+                }
                 if (call.name in mutations) {
                     (beforeMutation(call) as? Outcome.Failure)?.let { return@chatWithPreparedTools error(it) }
                     (authorize() as? Outcome.Failure)?.let { return@chatWithPreparedTools error(it) }

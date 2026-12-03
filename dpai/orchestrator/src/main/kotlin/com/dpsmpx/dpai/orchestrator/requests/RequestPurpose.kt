@@ -32,6 +32,8 @@ enum class RequestPurpose(val code: String) {
      * ревью или принять без него (исключение — кто и почему).
      */
     TASK_REVIEW("task.review"),
+
+    ARCHITECTURE_DECISION("task.architecture"),
     ;
 
     companion object {

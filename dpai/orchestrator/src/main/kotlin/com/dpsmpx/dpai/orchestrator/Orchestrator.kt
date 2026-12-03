@@ -7,6 +7,12 @@ import com.dpsmpx.dpai.accounts.AiAdmission
 import com.dpsmpx.dpai.accounts.AiModelRef
 import com.dpsmpx.dpai.automation.AutomationTrigger
 import com.dpsmpx.dpai.contexts.ContextAssembler
+import com.dpsmpx.dpai.contexts.AgentEvidenceKind
+import com.dpsmpx.dpai.contexts.AgentMessage
+import com.dpsmpx.dpai.contexts.AgentMessageStatus
+import com.dpsmpx.dpai.contexts.AgentMessageType
+import com.dpsmpx.dpai.contexts.ArchitectureDecision
+import com.dpsmpx.dpai.contexts.agentMessageSource
 import com.dpsmpx.dpai.contexts.ContextPolicy
 import com.dpsmpx.dpai.contexts.ContextProfile
 import com.dpsmpx.dpai.contexts.SourceLevel
@@ -43,6 +49,11 @@ import com.dpsmpx.dpai.core.diagnostics.Redactor
 import com.dpsmpx.dpai.core.events.EventEnvelope
 import com.dpsmpx.dpai.core.events.EventType
 import com.dpsmpx.dpai.core.events.StreamRef
+import com.dpsmpx.dpai.core.serialization.JsonArray
+import com.dpsmpx.dpai.core.serialization.JsonNull
+import com.dpsmpx.dpai.core.serialization.JsonNumber
+import com.dpsmpx.dpai.core.serialization.JsonObject
+import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.core.ids.Executor
 import com.dpsmpx.dpai.core.ids.ApprovalId
 import com.dpsmpx.dpai.core.ids.ContextId
@@ -280,6 +291,7 @@ class Orchestrator(
     var worktrees: WorktreesState = WorktreesState.EMPTY
         private set
     private val treeOf = HashMap<TaskId, WorktreeId>()
+    private val communication = TaskCommunication(config.project, journal)
     private val contextOf = HashMap<TaskId, ContextBundle>()
     /** Выжимка проваленной проверки задачи — источник `TOOL` следующей попытки (D-40); восстанавливается из версии контекста. */
     private val toolOf = HashMap<TaskId, ContextSource>()
@@ -554,6 +566,119 @@ class Orchestrator(
         } catch (_: Exception) {
             // Журнал приложения — наблюдение, а не состояние: его сбой контур не останавливает (D-43).
         }
+    }
+
+    fun agentMessages(task: TaskId, before: Long? = null): Outcome<List<AgentMessage>> {
+        if (task !in tasks.tasks) return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "задача не найдена в этом проекте")
+        return communication.page(task, sessions.sessions.values.toList(), requests.requests.values.toList(), before)
+    }
+
+    fun agentContext(task: TaskId, role: String = "NEXT", maxChars: Int = 8_000): ContextSource? {
+        if (task !in tasks.tasks) return null
+        val own = sessions.sessions.values.filter { it.task == task }
+        val inquiries = requests.requests.values.filter { it.task == task }
+        // Первая сессия без решений и предварительных шагов не перечитывает общий журнал.
+        if (own.none { it.terminal } && inquiries.isEmpty() && tasks.tasks[task]?.verification == null) return null
+        val messages = when (val history = communication.page(task, own, inquiries, limit = 16, usefulOnly = true)) {
+            is Outcome.Failure -> { problems += history.errors; return null }
+            is Outcome.Success -> history.value
+        }
+        val profile = config.contextProfile().valueOrNull() ?: return null
+        return agentMessageSource(config.project, communication.packet(task, messages, maxChars.coerceIn(0, 12_000), "role:$role", profile))
+    }
+
+    fun agentDelivery(session: SessionId, packet: String?, confirmed: Boolean = false) {
+        val owner = sessions.sessions[session] ?: return
+        if (packet == null || owner.terminal || journal.isBroken) return
+        val list = com.dpsmpx.dpai.core.serialization.JsonParser().parse(packet).valueOrNull() as? JsonArray ?: return
+        val hints = list.items.mapNotNull { AgentMessage.read(it).valueOrNull() }
+        if (hints.size != list.items.size || hints.isEmpty() || hints.size > 10 || hints.any { it.task != owner.task || it.project != config.project }) return
+        val links = hints.mapNotNull { TaskCommunication.ref(AgentEvidenceKind.JOURNAL, it.id.value) }
+        val data = JsonObject.of("turn" to JsonNumber.of(if (owner.apiModel != null) 1 else owner.turn + 1))
+        recordAgentMessage(owner.task, AgentMessageFields(AgentMessageType.DELIVERY,
+            if (confirmed) AgentMessageStatus.COMPLETED else AgentMessageStatus.QUEUED,
+            sender = if (confirmed) session.value else "orchestrator", recipient = if (confirmed) "orchestrator" else session.value,
+            data = data, evidence = links))
+    }
+
+    fun requestAgentContext(session: SessionId, reason: String, evidence: String? = null): Outcome<JsonObject> {
+        val s = sessions.sessions[session]
+        if (s == null || s.apiModel == null || s.review != null || s.state != SessionState.RUNNING)
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "контекст может запросить только действующая API-сессия задачи")
+        val why = TaskCommunication.clean(reason, 400)
+        if (why.isBlank()) return Outcome.failure(DiagCode.VALUE_INVALID, "укажите, зачем нужен контекст")
+        if (evidence != null && IdKinds.EVENT.parse(evidence).valueOrNull() == null && !TaskCommit.HASH.matches(evidence))
+            return Outcome.failure(DiagCode.VALUE_INVALID, "нужен идентификатор события или точный хеш")
+        val page = when (val history = communication.page(s.task, listOf(s) + sessions.sessions.values.filter { it.task == s.task && it.id != session },
+            requests.requests.values.filter { it.task == s.task }, limit = 16, usefulOnly = true, evidence = evidence)) {
+            is Outcome.Failure -> return history
+            is Outcome.Success -> history.value
+        }
+        val role = tasks.tasks[s.task]?.policy?.apiRole?.name ?: "NEXT"
+        val profile = when (val loaded = config.contextProfile()) {
+            is Outcome.Failure -> return loaded
+            is Outcome.Success -> loaded.value
+        }
+        val selected = communication.packet(s.task, page, minOf(8_000, profile.maxChars), "role:$role", profile)
+        if (evidence != null && selected.isEmpty())
+            return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "доказательство недоступно в контексте этой задачи")
+        val data = JsonObject.of("reason" to JsonString(why), "requested" to (evidence?.let(::JsonString) ?: JsonNull),
+            "messages" to JsonArray(selected.map { JsonString(it.id.value) }))
+        val duplicate = communication.page(s.task, emptyList(), emptyList(), limit = 1,
+            sameRequest = Triple(AgentMessageType.CONTEXT_REQUEST, session.value, data))
+        if (duplicate is Outcome.Failure) return duplicate
+        if (duplicate.valueOrNull().isNullOrEmpty())
+            recordAgentMessage(s.task, AgentMessageFields(AgentMessageType.CONTEXT_REQUEST, AgentMessageStatus.REPORTED,
+                sender = session.value, recipient = "orchestrator", origin = Origin.MODEL, data = data))
+        return Outcome.success(JsonObject.of("messages" to JsonArray(selected.map(AgentMessage::json))))
+    }
+
+    fun reportAgentResult(session: SessionId, requirements: List<String>, remaining: List<String>,
+        decisions: List<String>): Outcome<Unit> {
+        val s = sessions.sessions[session]
+        if (s == null || s.apiModel == null || s.review != null || s.state != SessionState.RUNNING)
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "итог может передать только действующая API-сессия задачи")
+        val groups = listOf(requirements, remaining, decisions)
+        if (groups.all { it.isEmpty() } || groups.any { list -> list.size > 12 || list.any { it.isBlank() || it.length > 300 } })
+            return Outcome.failure(DiagCode.VALUE_INVALID, "нужен содержательный итог, до 12 коротких строк в каждом поле")
+        fun lines(list: List<String>) = JsonArray(list.map { JsonString(TaskCommunication.clean(it, 300)) })
+        val data = JsonObject.of("requirements" to lines(requirements), "remaining" to lines(remaining), "decisions" to lines(decisions))
+        val prior = communication.page(s.task, emptyList(), emptyList(), limit = 1,
+            sameRequest = Triple(AgentMessageType.IMPLEMENTATION_RESULT, session.value, data))
+        if (prior is Outcome.Failure) return prior
+        if (prior.valueOrNull().isNullOrEmpty())
+            recordAgentMessage(s.task, AgentMessageFields(AgentMessageType.IMPLEMENTATION_RESULT, AgentMessageStatus.REPORTED,
+                sender = session.value, origin = Origin.MODEL, data = data))
+        return Outcome.success(Unit)
+    }
+
+    private fun recordAgentMessage(task: TaskId, fields: AgentMessageFields) =
+        write(listOf(recorder.envelope(EventType.TASK_COMMUNICATION_RECORDED, StreamRef.of(task), clock.now(),
+            fields.json(), AgentMessage.correlationFor(task))))
+
+    private fun testMessage(task: TaskId, report: VerificationReport) {
+        val data = JsonObject.of("level" to JsonString(report.level.name), "verdict" to JsonString(report.verdict.name),
+            "reportHash" to JsonString(report.hash.hex),
+            "steps" to JsonArray(report.steps.take(40).map { s -> JsonObject.of(
+                "name" to JsonString(TaskCommunication.clean(s.name, 120)), "status" to JsonString(s.result.name),
+                "exitCode" to (s.exitCode?.let { JsonNumber.of(it) } ?: JsonNull),
+                "outputHash" to (s.outputHash?.let { JsonString(it.hex) } ?: JsonNull),
+                "durationMs" to JsonNumber.of(s.duration.inWholeMilliseconds),
+            ) }),
+            "totalSteps" to JsonNumber.of(report.steps.size),
+            "codes" to JsonArray(report.diagnostics.map { it.code.name }.distinct().take(24).map(::JsonString)))
+        recordAgentMessage(task, AgentMessageFields(AgentMessageType.TEST_RESULT, TaskCommunication.verdict(report.verdict.name),
+            data = data, evidence = listOfNotNull(TaskCommunication.ref(AgentEvidenceKind.VERIFICATION, report.hash.hex),
+                TaskCommunication.ref(AgentEvidenceKind.COMMIT, report.commit))))
+    }
+
+    private fun implementationMessage(task: TaskId, session: SessionId, commit: String, changed: List<String>?) {
+        val paths = changed?.distinct()?.sorted()
+        val data = JsonObject.of("commit" to JsonString(commit),
+            "files" to (paths?.take(64)?.map { JsonString(TaskCommunication.clean(it, 160)) }?.let(::JsonArray) ?: JsonNull),
+            "totalFiles" to (paths?.size?.let { JsonNumber.of(it) } ?: JsonNull))
+        recordAgentMessage(task, AgentMessageFields(AgentMessageType.IMPLEMENTATION_RESULT, AgentMessageStatus.REPORTED,
+            sender = session.value, data = data, evidence = listOfNotNull(TaskCommunication.ref(AgentEvidenceKind.COMMIT, commit))))
     }
 
     /**
@@ -1172,7 +1297,10 @@ class Orchestrator(
             return Outcome.failure(DiagCode.STATE_CONFLICT, "наблюдаемое состояние дерева изменилось во время проверки")
         return when (val saved = runs.recordVerification(identity, report, current.fingerprint, apiVerificationProfileHash(profile.project, config.level, steps))) {
             is Outcome.Failure -> saved
-            is Outcome.Success -> Outcome.success(report, saved.diagnostics)
+            is Outcome.Success -> {
+                testMessage(identity.task, report)
+                Outcome.success(report, saved.diagnostics)
+            }
         }
     }
 
@@ -1425,6 +1553,8 @@ class Orchestrator(
             val released = Worktrees.release(worktrees, tree.id, session, now)
             if (released is Outcome.Failure) return released
             batch {
+                implementationMessage(task.id, session, approved.commitHash,
+                    status.changed.takeIf { status.head == base })
                 commitMerges(listOf(MergeEvent.Committed(task.id, TaskCommit(approved.commitHash, tree.branch, now))))
                 commitSessions(sessionEvents.valueOrNull().orEmpty())
                 commitTasks(taskEvents + completion)
@@ -1667,6 +1797,9 @@ class Orchestrator(
         if (record.apiModel != null && (text.isNotBlank() || work != null)) {
             val entry = TaskChat.entry(clock.now(), ChatRole.ASSISTANT, Redactor.STANDARD.redact(text).take(32_768), session)
             say(record.task, listOf(entry.copy(work = work)))
+            if (record.review == null) recordAgentMessage(record.task, AgentMessageFields(AgentMessageType.IMPLEMENTATION_RESULT,
+                AgentMessageStatus.REPORTED, sender = session.value, origin = Origin.MODEL,
+                data = JsonObject.of("summary" to JsonString(TaskCommunication.clean(text, 1_000)))))
         }
     }
 
@@ -1920,7 +2053,11 @@ class Orchestrator(
                 promptMode, composed.text.length.toLong(), composed.estimatedTokens, composed.sources, composed.omitted, composed.omittedTokens,
                 composed.reusedTokens, tag(bundle), t.policy.taskClass.name, route.model, route.effort, route.route, why,
             )
-            commitSessions(listOf(SessionEvent.PromptPrepared(session, facts, clock.now())))
+            batch {
+                commitSessions(listOf(SessionEvent.PromptPrepared(session, facts, clock.now())))
+                if ("source=task:communication " in composed.text)
+                    agentDelivery(session, bundle.sources.firstOrNull { it.key == "task:communication" }?.content)
+            }
             if (route.downgraded) {
                 taskNotify(task, "budget", NotificationCategory.WARNING, "Задача удешевлена", "подписка у предела: ${Words.taskClass(t.policy.taskClass.name)} — ${route.model ?: "модель аккаунта"}, усилие ${route.effort ?: "по умолчанию"}")
             }
@@ -2058,7 +2195,8 @@ class Orchestrator(
         // Свежая сессия после прошлых (другой слот, перенос, контрольная точка — D-66): переписка и фоновые процессы.
         val fresh = workingSet && sessions.sessions.values.count { it.task == task } > 1
         val carried = if (fresh) listOfNotNull(transcriptSource(task), backgroundSource(task)) else emptyList()
-        val sources = config.sources(task) + material + stamp + listOfNotNull(environment(), handoff?.asSource(workingSet), toolOf[task], codeMapSource(task)) + carried
+        val sources = config.sources(task) + material + stamp + listOfNotNull(environment(), handoff?.asSource(workingSet), toolOf[task],
+            codeMapSource(task), agentContext(task, record.policy.apiRole.name, 6_000)) + carried
         val out = ContextAssembler.assemble(
             previous?.id ?: ids.next(IdKinds.CONTEXT), task, config.project, objective, pollReply ?: handoff?.nextAction, sources, clock.now(), previous, profile.policy(policy),
         )
@@ -2177,7 +2315,10 @@ class Orchestrator(
         val tree = treeOf[task]?.let { worktrees.worktrees.getValue(it) }
         val path = tree?.path ?: config.worktreeRoot ?: "."
         val flow = ok(completion.onClaimedDone(tasks, task, config.profile, config.level, path), "проверка задачи") ?: return
-        commitTasks(flow.events)
+        batch {
+            testMessage(task, flow.report)
+            commitTasks(flow.events)
+        }
         afterVerification(task, session, flow.report, tree, path)
     }
 
@@ -2359,7 +2500,8 @@ class Orchestrator(
         }
         if (patch.any { it == "GIT binary patch" }) return denied("для ревью двоичных файлов выберите CLI-ревьюера")
         val diff = com.dpsmpx.dpai.orchestrator.git.TaskDiff(tree.branch, base, head, emptyList(), emptyList(), patch.joinToString("\n"), false)
-        val prompt = Review.prompt(role, expected.title, expected.objective, diff, jsonInText = true)
+        val source = reviewContext(task, role)
+        val prompt = Review.prompt(role, expected.title, expected.objective, diff, jsonInText = true) + communicationText(source)
         val mode = aiAdmission.snapshot()
         val policy = mode.policy ?: return denied("общий режим ИИ не настроен")
         val tokens = com.dpsmpx.dpai.contexts.TokenEstimate.of(prompt)
@@ -2385,12 +2527,15 @@ class Orchestrator(
                 .valueOrNull() ?: error("API-ревью не QUEUED")
             val running = sessionsLogic.transition(Sessions.applyAll(sessions, created + starting), session, SessionState.RUNNING, now)
                 .valueOrNull() ?: error("API-ревью не STARTING")
-            commitSessions(created + starting + running)
+            batch {
+                commitSessions(created + starting + running)
+                agentDelivery(session, source?.content)
+            }
         } catch (e: RuntimeException) {
             preparation.close()
             throw e
         }
-        return Outcome.success(PreparedApiReview(session, candidate.ref, preparation, prompt, context, head))
+        return Outcome.success(PreparedApiReview(session, candidate.ref, preparation, prompt, context, head, source?.content))
     }
 
     /** Неизвестный исход ревью после перезапуска можно закрыть явно с предложением повтора. */
@@ -2428,7 +2573,11 @@ class Orchestrator(
             is Outcome.Failure -> return saved
             is Outcome.Success -> saved.value
         }
-        batch { commitSessions(events); commitTasks(review) }
+        batch {
+            if (parsed != null) agentDelivery(session, prepared?.communication, confirmed = true)
+            commitSessions(events)
+            commitTasks(review)
+        }
         settleReviews(task.id)
         return Outcome.success(tasks.tasks.getValue(task.id).state)
     }
@@ -2552,7 +2701,8 @@ class Orchestrator(
                     ?.also { commitSessions(it.events) }
             } ?: return releaseLease(session)
             val workDir = treePath(task) ?: config.worktreeRoot
-            val prompt = Review.prompt(role, t.title, t.objective, diff, jsonInText = reviewer != Executor.CLAUDE)
+            val source = reviewContext(task, role)
+            val prompt = Review.prompt(role, t.title, t.objective, diff, jsonInText = reviewer != Executor.CLAUDE) + communicationText(source)
             val unknown = unsupportedFlags[target].orEmpty()
             val local = if (reviewer != Executor.CLAUDE) {
                 // Только чтение (D-73): песочница read-only у Codex, режим plan у Gemini; вердикт — JSON в ответе (D-100).
@@ -2575,7 +2725,10 @@ class Orchestrator(
                 context = "review:${role.name}", taskClass = t.policy.taskClass.name, model = route.model, effort = route.effort, route = route.route,
                 why = "${Review.label(role)}, попытка $attempt",
             )
-            commitSessions(listOf(SessionEvent.PromptPrepared(session, facts, clock.now())))
+            batch {
+                commitSessions(listOf(SessionEvent.PromptPrepared(session, facts, clock.now())))
+                agentDelivery(session, source?.content)
+            }
             val step = ok(driver.launch(sessions, accounts, session, request), "ревью $session не запущено") ?: return failReviewLaunch(task, role, attempt, session, "сессия ревью не запущена")
             batch {
                 commitSessions(step.events)
@@ -2605,6 +2758,15 @@ class Orchestrator(
         val record = ReviewRecord(role, ReviewVerdict.FAILED, attempt, session, reason = why.take(ReviewRecord.MAX_DETAIL))
         commitTasks(ok(tasksLogic.recordReview(tasks, task, record, clock.now()), "итог ревью").orEmpty())
         settleReviews(task)
+    }
+
+    private fun reviewContext(task: TaskId, role: ReviewRole): ContextSource? =
+        agentContext(task, if (role == ReviewRole.SECURITY) "AUDITOR" else "REVIEWER", 3_000)
+
+    private fun communicationText(source: ContextSource?): String {
+        if (source == null) return ""
+        return "\n${PromptRenderer.OPEN} source=task:communication level=HANDOFF origin=MODEL>>>\n" +
+            PromptRenderer.neutralize(source.content) + "\n${PromptRenderer.CLOSE}\n"
     }
 
     /**
@@ -2799,7 +2961,7 @@ class Orchestrator(
         ok(g.write(worktrees, tree, session, GitOp.ADD, files), "git add") ?: return "git add не удался"
         gitOk = ok(g.write(worktrees, tree, session, GitOp.COMMIT, listOf("dpai: ${tasks.tasks.getValue(task).title}")), "git commit") != null
         if (gitOk != true) return "git commit не удался"
-        recordCommit(task, path)
+        recordCommit(task, session, path, files)
         return null
     }
 
@@ -2824,14 +2986,17 @@ class Orchestrator(
      * есть, но хеш неизвестен: это видно в журнале приложения, а не
      * записано выдуманным (D-13).
      */
-    private fun recordCommit(task: TaskId, path: String) {
+    private fun recordCommit(task: TaskId, session: SessionId, path: String, files: List<String>) {
         val branch = treeOf[task]?.let { worktrees.worktrees[it]?.branch } ?: return
         val head = git?.run(GitOp.HEAD, path)?.valueOrNull()?.stdout?.firstOrNull()?.trim()?.lowercase()
         if (head == null || !TaskCommit.HASH.matches(head)) {
             problems += Diagnostic.warning(DiagCode.GIT_COMMAND_FAILED, "коммит задачи сделан, хеш не прочитан: ${head ?: "git rev-parse не удался"}", "task $task")
             return
         }
-        commitMerges(listOf(MergeEvent.Committed(task, TaskCommit(head, branch, clock.now()))))
+        batch {
+            implementationMessage(task, session, head, files)
+            commitMerges(listOf(MergeEvent.Committed(task, TaskCommit(head, branch, clock.now()))))
+        }
     }
 
     /**
@@ -3025,6 +3190,11 @@ class Orchestrator(
         )
         handoffs.create(handoff)
         saveTaskDocument("handoff", task, handoff.toJson())
+        recordAgentMessage(task, AgentMessageFields(AgentMessageType.IMPLEMENTATION_RESULT, AgentMessageStatus.INCOMPLETE,
+            sender = session.value, origin = Origin.MODEL, data = JsonObject.of("reason" to JsonString(handoff.reason.name),
+                "files" to JsonArray(modified.map { JsonString(TaskCommunication.clean(it, 160)) })),
+            evidence = listOfNotNull(TaskCommunication.ref(AgentEvidenceKind.HANDOFF, handoff.hash.hex),
+                TaskCommunication.ref(AgentEvidenceKind.CONTEXT, handoff.contextHash.hex))))
         return handoff
     }
 
@@ -3731,6 +3901,7 @@ class Orchestrator(
         task: TaskId?,
         session: SessionId?,
         ttl: Duration? = requestTtl,
+        record: ((UserRequest) -> Unit)? = null,
     ): Outcome<RequestId> {
         val now = clock.now()
         val r = when (val c = UserRequest.create(ids.next(IdKinds.REQUEST), kind, purpose.code, subject, title, body, options, task, session, now, ttl?.let { now + it })) {
@@ -3742,10 +3913,60 @@ class Orchestrator(
             is Outcome.Success -> c.value
         }
         if (es.isEmpty()) return Outcome.success(requests.pendingFor(subject)!!.id)
-        commitRequests(es)
+        if (record == null) commitRequests(es) else batch {
+            commitRequests(es)
+            record(r)
+        }
         notify(RequestNotifications.of(r))
         return Outcome.success(r.id)
     }
+
+    fun proposeArchitectureDecision(task: TaskId, draft: ArchitectureDecision, session: SessionId? = null): Outcome<RequestId> {
+        if (journal.isBroken || pending != null || externalPause())
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "контур задачи временно недоступен")
+        val t = tasks.tasks[task] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "задача не найдена")
+        if (t.terminal || t.archived || session != null && sessions.sessions[session]?.let { it.task == task && !it.terminal } != true)
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "задача или сессия не допускает новое решение")
+        val commit = mergesState.commits[task]?.commit
+        val data = JsonObject(draft.json().fields + mapOf("baseCommit" to (commit?.let(::JsonString) ?: JsonNull),
+            "taskBasis" to JsonString(architectureBasis(t))))
+        val subject = "decision:${task.value}:" + com.dpsmpx.dpai.core.hashing.Hashing.sha256(data).hex
+        requests.requests.values.firstOrNull { it.subject == subject && (it.answer != null || !it.terminal) }?.let {
+            return Outcome.success(it.id)
+        }
+        val open = requests.pending.count { it.task == task && it.purpose == RequestPurpose.ARCHITECTURE_DECISION.code }
+        if (open >= 3) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "у задачи уже ждут ответа три решения")
+        val options = draft.options.mapIndexed { i, option -> RequestOption("option-${i + 1}", option, OptionRole.ACCEPT) } +
+            RequestOption("reject", "Отклонить", OptionRole.REJECT)
+        return ask(RequestPurpose.ARCHITECTURE_DECISION, RequestKind.CHOICE, subject, "Архитектурное решение",
+            listOf(draft.problem, draft.rationale, draft.consequences).joinToString("\n\n"), options, task, session,
+            record = { request ->
+                recordAgentMessage(task, AgentMessageFields(AgentMessageType.DECISION_REQUEST, AgentMessageStatus.QUEUED,
+                    sender = session?.value ?: "owner", recipient = "owner", origin = if (session == null) Origin.USER else Origin.MODEL,
+                    data = JsonObject(data.fields + ("request" to JsonString(request.id.value))),
+                    evidence = listOfNotNull(TaskCommunication.ref(AgentEvidenceKind.COMMIT, commit))))
+            })
+    }
+
+    private fun acceptArchitectureDecision(request: UserRequest, option: String): Outcome<String> {
+        val task = request.task ?: return Outcome.failure(DiagCode.REQUEST_ANSWER_INVALID, "решение не привязано к задаче")
+        val history = communication.page(task, emptyList(), emptyList(), limit = 1, onlyRequest = request.id.value)
+        val proposal = when (history) {
+            is Outcome.Failure -> return history
+            is Outcome.Success -> history.value.singleOrNull()
+        } ?: return Outcome.failure(DiagCode.REQUEST_ANSWER_INVALID, "исходное предложение недоступно")
+        val current = tasks.tasks[task]
+        if (option != "reject" && (proposal.data.text("baseCommit") != mergesState.commits[task]?.commit ||
+            current == null || current.terminal || current.archived ||
+            proposal.data.text("taskBasis") != architectureBasis(current)))
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "состояние задачи изменилось после предложения")
+        return Outcome.success("решение записано в историю задачи")
+    }
+
+    private fun architectureBasis(task: TaskRecord): String = com.dpsmpx.dpai.core.hashing.Hashing.sha256(
+        JsonObject.of("objective" to JsonString(task.objective), "scope" to JsonArray(task.scope.orEmpty().sorted().map(::JsonString)),
+            "dependencies" to JsonArray(task.dependencies.map { it.value }.sorted().map(::JsonString))),
+    ).hex
 
     private fun taskTitle(task: TaskId) = tasks.tasks[task]?.title ?: task.value
 
@@ -3849,6 +4070,7 @@ class Orchestrator(
             RequestPurpose.TASK_UNVERIFIED -> resolveUnverified(r.task!!, a.option.id, by)
             RequestPurpose.TASK_MERGE -> resolveMerge(r.task!!, a.option.id)
             RequestPurpose.TASK_REVIEW -> resolveReview(r.task!!, a.option.id, by)
+            RequestPurpose.ARCHITECTURE_DECISION -> acceptArchitectureDecision(r, a.option.id)
             null -> Outcome.failure(DiagCode.UNSUPPORTED, "назначение запроса неизвестно: ${r.purpose}")
         }
         return when (effect) {
