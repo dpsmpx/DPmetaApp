@@ -28,7 +28,7 @@
     <string name="ui_chat">Chat</string>
     <string name="ui_changes">Changes</string>
     <string name="ui_build">Build</string>
-    <string name="ui_check">Check</string>
+    <string name="ui_check">Checks</string>
     <string name="ui_run">Run</string>
     <string name="ui_tools">Operations</string>
     <string name="ui_drafts">Drafts</string>

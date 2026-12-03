@@ -36,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
@@ -145,6 +147,8 @@ internal fun ProjectWorkspacePane(model: DemoModel, onTargets: () -> Unit, onSes
     var tools by remember { mutableStateOf(false) }
     var contextOverride by rememberSaveable(project.project.value) { mutableStateOf<Boolean?>(null) }
     val contextOpen = contextOverride ?: !simple
+    val contextState = androidx.compose.ui.res.stringResource(if (contextOpen) R.string.ui_expanded else R.string.ui_collapsed)
+    val contextLabel = listOfNotNull(location?.branch, current.target?.label).joinToString(" · ")
     fun title(name: String): Int = when (name) {
         "FILES" -> R.string.ui_code; "AI" -> R.string.ui_chat; "CHANGES" -> R.string.ui_changes
         "BUILD" -> R.string.ui_build; "CHECKS" -> R.string.ui_check; "RUN" -> R.string.ui_run
@@ -214,12 +218,13 @@ internal fun ProjectWorkspacePane(model: DemoModel, onTargets: () -> Unit, onSes
                                 if (keyboard) focus.clearFocus()
                                 contextOverride = !contextOpen
                             }
+                            .semantics { stateDescription = contextState }
                             .padding(vertical = StudioLayout.extraSmall),
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
                     ) {
                         Text(project.root.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\'),
                             style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        Text("${current.target?.label ?: "—"} · ${location?.branch ?: "—"} ${if (contextOpen) "▴" else "▾"}",
+                        Text("${contextLabel.ifEmpty { "—" }} ${if (contextOpen) "▴" else "▾"}",
                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     }
@@ -254,7 +259,10 @@ internal fun ProjectWorkspacePane(model: DemoModel, onTargets: () -> Unit, onSes
                     }
                     Column(Modifier.padding(horizontal = 12.dp)) {
                         androidx.compose.foundation.text.selection.SelectionContainer {
-                            Text(listOfNotNull(project.root, location?.path).distinct().joinToString("\n"), style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                listOfNotNull(contextLabel.takeIf { it.isNotEmpty() }, project.root, location?.path).distinct().joinToString("\n"),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                         TextButton(onClick = { choose = true }) { Text(if (taskKey == null) "Основное дерево ▾" else "${selected?.title ?: "Задача больше не доступна"} ▾") }
                         DropdownMenu(expanded = choose, onDismissRequest = { choose = false }) {

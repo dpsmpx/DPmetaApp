@@ -27,9 +27,9 @@
     <string name="ui_code">Код</string>
     <string name="ui_chat">Чат</string>
     <string name="ui_changes">Изменения</string>
-    <string name="ui_build">Собрать</string>
-    <string name="ui_check">Проверить</string>
-    <string name="ui_run">Запустить</string>
+    <string name="ui_build">Сборка</string>
+    <string name="ui_check">Проверки</string>
+    <string name="ui_run">Запуск</string>
     <string name="ui_tools">Операции</string>
     <string name="ui_drafts">Черновики</string>
     <string name="ui_back_to_files">Назад к файлам</string>
