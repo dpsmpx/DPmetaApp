@@ -13,11 +13,13 @@ import com.dpsmpx.dpai.execution.agent.MockAgentHost
 import com.dpsmpx.dpai.execution.claude.MockRunner
 import com.dpsmpx.dpai.execution.claude.MockScenario
 import com.dpsmpx.dpai.execution.process.Completed
+import com.dpsmpx.dpai.git.Repository
 import com.dpsmpx.dpai.orchestrator.Orchestrator
 import com.dpsmpx.dpai.orchestrator.ProjectConfig
 import com.dpsmpx.dpai.orchestrator.TargetSlot
 import com.dpsmpx.dpai.orchestrator.commands.AcceptedProjection
 import com.dpsmpx.dpai.orchestrator.commands.Command
+import com.dpsmpx.dpai.orchestrator.commands.TaskPlan
 import com.dpsmpx.dpai.storage.journal.EventJournal
 import com.dpsmpx.dpai.storage.vfs.NioVfs
 import com.dpsmpx.dpai.verification.Verifier
@@ -43,15 +45,16 @@ class AcceptedCommandsTest {
     private val host = MockAgentHost(clock, IdGenerator(clock, RandomSource.seeded(942)))
     private val targets = listOf(TargetSlot(ids.next(IdKinds.TARGET), emptySet(), maxSessions = 1))
     private val project = ids.next(IdKinds.PROJECT)
+    private val repository = Repository(ids.next(IdKinds.REPOSITORY), targets.single().id, "/repo")
 
     private lateinit var journal: EventJournal
 
     /** Контур поверх журнала на диске — «запуск приложения». */
-    private fun boot(): Orchestrator {
+    private fun boot(repository: Repository? = null): Orchestrator {
         journal = (EventJournal.open(NioVfs(dir), "journal.log") as Outcome.Success).value
         val runner = MockRunner.create(clock, RandomSource.seeded(1), host) { _, _ -> MockScenario.SLOW_OUTPUT }
         return Orchestrator(
-            clock, ids, RandomSource.seeded(943), journal, runner, ProjectConfig(project, null, dir.toString(), null), targets, null,
+            clock, ids, RandomSource.seeded(943), journal, runner, ProjectConfig(project, repository, dir.toString(), null), targets, null,
             Verifier({ _, _, _ -> Outcome.success(Completed(0, emptyList(), emptyList())) }, clock), AccountsState.EMPTY,
         )
     }
@@ -83,6 +86,53 @@ class AcceptedCommandsTest {
         assertEquals(0, third.inbox.size, "исполненная — второй раз не исполняется")
         assertEquals(1, third.tasks.tasks.size)
         assertEquals(OperationStatus.SUCCEEDED, third.operations.byKey.getValue(key).status)
+    }
+
+    @Test
+    fun acceptedPlanReplaysCompletelyAndReusesItsReceipt() {
+        val first = boot(repository)
+        val plan = Command.AddTaskPlan(project, Command.AddTask("План", "Исправить и проверить", scope = setOf("src/app.kt", "test/AppTest.kt")),
+            listOf(TaskPlan.Step("verify", "Добавить проверку", setOf("test/AppTest.kt"), setOf("fix")),
+                TaskPlan.Step("fix", "Исправить реализацию", setOf("src/app.kt"), emptySet())), "task-plan-restart")
+        assertIs<Outcome.Success<*>>(first.accept(plan))
+        assertTrue(first.tasks.tasks.isEmpty())
+        journal.close()
+
+        val second = boot(repository)
+        assertEquals(1, second.runCommands())
+        val fix = second.tasks.tasks.values.single { it.title == "Исправить реализацию" }
+        val verify = second.tasks.tasks.values.single { it.title == "Добавить проверку" }
+        assertEquals(setOf(fix.id), verify.dependencies)
+        assertEquals(setOf("src/app.kt"), fix.scope)
+        assertEquals(setOf("test/AppTest.kt"), verify.scope)
+        assertEquals(1, types().count { it == EventType.TASK_PLAN_CREATED })
+        val receipt = second.operations.byKey.getValue(plan.key)
+        assertEquals("${fix.id.value},${verify.id.value}", receipt.value)
+        journal.close()
+
+        val third = boot(repository)
+        assertEquals(second.tasks, third.tasks)
+        assertEquals(receipt, third.operations.byKey[plan.key])
+        val again = third.execute(plan)
+        assertEquals(OperationStatus.SUCCEEDED, again.status)
+        assertEquals(receipt.value, again.value)
+        assertEquals(2, third.tasks.tasks.size)
+        assertEquals(1, types().count { it == EventType.TASK_PLAN_CREATED })
+    }
+
+    @Test
+    fun planValidationDoesNotLeavePartialTasks() {
+        val o = boot(repository)
+        val base = Command.AddTask("План", "Исправить", scope = setOf("src/app.kt"))
+        val first = TaskPlan.Step("fix", "Исправить реализацию", setOf("src/app.kt"), emptySet())
+        val second = TaskPlan.Step("verify", "Добавить проверку", setOf("test/AppTest.kt"), setOf("fix"))
+        val plan = Command.AddTaskPlan(project, base, listOf(first, second), "task-plan-denied")
+        val denied = o.execute(plan)
+        assertEquals(DiagCode.OPERATION_NOT_ALLOWED, denied.diagnostics.first().code)
+        val another = o.execute(plan.copy(project = ids.next(IdKinds.PROJECT), key = "task-plan-other-project"))
+        assertEquals(DiagCode.STATE_CONFLICT, another.diagnostics.first().code)
+        assertTrue(o.tasks.tasks.isEmpty())
+        assertTrue(EventType.TASK_PLAN_CREATED !in types())
     }
 
     @Test

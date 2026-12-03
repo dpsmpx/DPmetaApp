@@ -251,6 +251,9 @@ class ControlApi(
             is Outcome.Success -> p.value
         }
         val c = parsed.command
+        if (c is Command.AddTaskPlan) {
+            return error(403, DiagCode.OPERATION_NOT_ALLOWED, "план создаётся после предпросмотра в приложении")
+        }
         if ((CommandCodec.dangerous(c) || destructiveAnswer(o, c)) && !parsed.confirmed) {
             return error(409, DiagCode.APPROVAL_REQUIRED, "опасное действие: подтвердите явно (dpai … --yes)")
         }

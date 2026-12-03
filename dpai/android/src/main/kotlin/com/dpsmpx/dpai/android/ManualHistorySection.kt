@@ -20,7 +20,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.ui.BuildProblems
@@ -95,8 +94,6 @@ internal fun ManualHistorySection(model: DemoModel, project: ProjectEntry, kind:
 private fun HistoryDetails(e: ManualHistoryEntry, location: WorkspaceLocation?, onProblem: (String, Int) -> Unit) {
     Column(Modifier.padding(start = 12.dp, top = 4.dp)) {
         DiagnosticText("${e.target}\nВетка: ${e.branch}\nHEAD: ${e.head ?: "не записан"}\n${e.note}", style = MaterialTheme.typography.bodySmall)
-        CopyDiagnostic(listOf(e.target, e.branch, e.head.orEmpty(), e.note, e.output).filter { it.isNotEmpty() }.joinToString("\n\n"),
-            copyLabel = R.string.diagnostic_copy_result)
         e.steps.forEachIndexed { i, (name, r) ->
             val m = when {
                 r == null -> "·"
@@ -114,9 +111,8 @@ private fun HistoryDetails(e: ManualHistoryEntry, location: WorkspaceLocation?, 
                     modifier = if (rel != null) Modifier.clickable { onProblem(rel, p.line) }.padding(vertical = 4.dp) else Modifier.padding(vertical = 4.dp))
             }
         }
-        if (e.output.isNotEmpty()) DiagnosticText(e.output.takeLast(4000), copyText = e.output,
-            fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp),
-            copyLabel = R.string.diagnostic_copy_output)
+        OperationOutput("history:${e.run.value}", e.output,
+            listOf(e.target, e.branch, e.head.orEmpty(), e.note).filter(String::isNotBlank).joinToString("\n"))
     }
 }
 

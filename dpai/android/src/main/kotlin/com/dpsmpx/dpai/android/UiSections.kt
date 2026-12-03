@@ -49,3 +49,18 @@ internal fun DetailSection(title: String, stateKey: String, expandedInitially: B
         }
     }
 }
+
+/** Последние строки доступны по запросу; копирование получает целый сохранённый результат. */
+@Composable
+internal fun OperationOutput(stateKey: String, output: String, summary: String = "") {
+    if (output.isBlank() && summary.isBlank()) return
+    DetailSection(androidx.compose.ui.res.stringResource(R.string.ui_operation_output), stateKey) {
+        DiagnosticText(
+            listOf(summary, output.takeLast(4000)).filter(String::isNotBlank).joinToString("\n\n"),
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+            copyText = listOf(summary, output).filter(String::isNotBlank).joinToString("\n\n"),
+            copyLabel = R.string.diagnostic_copy_result,
+        )
+    }
+}

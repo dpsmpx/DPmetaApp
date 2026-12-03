@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -24,7 +23,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -167,25 +165,7 @@ fun TaskSheet(
                     d.objective, style = MaterialTheme.typography.bodySmall, maxLines = if (whole) Int.MAX_VALUE else 4,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.clickable { whole = !whole },
                 )
-                Text(
-                    "класс «${Words.taskClass(d.taskClass.name)}» · модель ${d.model ?: "по классу"} · усилие ${d.effort ?: "по классу"} · бюджет хода ${d.budgetCents?.let { String.format(Locale.ROOT, "%.2f $", it / 100.0) } ?: "без предела"}",
-                    style = MaterialTheme.typography.labelSmall,
-                )
-                d.usage?.let { Text("расход: $it", style = MaterialTheme.typography.labelSmall) }
-                d.cycleUsage?.let { TaskCycleUsageRows(d.id.value, it) }
-                d.scope?.let { Text("область: ${it.sorted().joinToString(", ")}", style = MaterialTheme.typography.labelSmall) }
-                if (d.dependencies.isNotEmpty()) {
-                    Text("зависит от: ${d.dependencies.joinToString(" · ") { "${it.title} (${Words.task(it.state)})" }}", style = MaterialTheme.typography.labelSmall)
-                }
-                d.reason?.let { DiagnosticText("причина: $it · повторов: ${d.retries}", style = MaterialTheme.typography.labelSmall) }
-                // Кто выполняет и кому передавалась (D-56): слот — target и подписка.
-                d.executor?.let { Text("Выполняет: $it", style = MaterialTheme.typography.bodySmall) }
-                if (d.assignments.size > 1 || (d.assignments.isNotEmpty() && d.executor == null)) {
-                    Text("Кому передавалась:", style = MaterialTheme.typography.labelSmall)
-                    d.assignments.forEach { Text("• $it", style = MaterialTheme.typography.labelSmall) }
-                }
-                d.acceptance?.let { VerificationAcceptance(it) }
-                if (d.reviews.isNotEmpty()) ReviewsSection(d.reviews)
+                d.executor?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 d.waiting?.let { Text("Ждёт: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 if (d.state == com.dpsmpx.dpai.core.state.TaskState.READY.name && !d.held) ApiQueueRouteSection(model, task)
                 apiSession?.let { ApiTaskActions(model, it) }
@@ -199,11 +179,32 @@ fun TaskSheet(
                 }
                 // Цвет ошибки — только у отказа (аудит удобства, A-19): «Принято» и «В очереди» — обычным.
                 status?.let { DiagnosticText(it, style = MaterialTheme.typography.labelSmall, color = if ("Не принято" in it) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
-                // Редкое — свёрнутыми разделами (AI:A-9).
-                if (!d.policy.routeApi) {
-                    var moving by rememberSaveable(task.value) { mutableStateOf(false) }
-                    Text(if (moving) "Слот следующего хода ▾" else "Слот следующего хода ▸", Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { moving = !moving }.padding(vertical = 12.dp), fontWeight = FontWeight.SemiBold)
-                    if (moving) MoveSection(model, task, d.executor) { c -> send(c) }
+                DetailSection(stringResource(R.string.ui_task_execution), "task:${task.value}:execution") {
+                    Text(
+                        "класс «${Words.taskClass(d.taskClass.name)}» · модель ${d.model ?: "по классу"} · усилие ${d.effort ?: "по классу"} · бюджет хода ${d.budgetCents?.let { String.format(Locale.ROOT, "%.2f $", it / 100.0) } ?: "без предела"}",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    d.usage?.let { Text("расход: $it", style = MaterialTheme.typography.labelSmall) }
+                    d.cycleUsage?.let { TaskCycleUsageRows(d.id.value, it) }
+                    d.scope?.let { Text("область: ${it.sorted().joinToString(", ")}", style = MaterialTheme.typography.labelSmall) }
+                    if (d.dependencies.isNotEmpty()) {
+                        Text("зависит от: ${d.dependencies.joinToString(" · ") { "${it.title} (${Words.task(it.state)})" }}", style = MaterialTheme.typography.labelSmall)
+                    }
+                    d.reason?.let { DiagnosticText("причина: $it · повторов: ${d.retries}", style = MaterialTheme.typography.labelSmall) }
+                    // Кто выполняет и кому передавалась (D-56): слот — target и подписка.
+                    if (d.assignments.size > 1 || (d.assignments.isNotEmpty() && d.executor == null)) {
+                        Text("Кому передавалась:", style = MaterialTheme.typography.labelSmall)
+                        d.assignments.forEach { Text("• $it", style = MaterialTheme.typography.labelSmall) }
+                    }
+                    if (!d.policy.routeApi) MoveSection(model, task, d.executor) { c -> send(c) }
+                }
+                if (d.acceptance != null || d.reviews.isNotEmpty()) {
+                    DetailSection(d.acceptance?.let { stringResource(R.string.acceptance_status, stringResource(acceptanceLabel(it.verdict))) }
+                        ?: stringResource(R.string.ui_task_reviews),
+                        "task:${task.value}:verification") {
+                        d.acceptance?.let { VerificationAcceptance(it, showStatus = false) }
+                        if (d.reviews.isNotEmpty()) ReviewsSection(d.reviews)
+                    }
                 }
                 ChangesSection(model, task)
                 TaskCommunicationSection(model, task, canPropose = d.state !in setOf("DONE", "FAILED", "CANCELLED"))

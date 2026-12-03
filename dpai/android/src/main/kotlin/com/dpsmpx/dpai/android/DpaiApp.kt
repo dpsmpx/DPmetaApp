@@ -88,6 +88,7 @@ import com.dpsmpx.dpai.core.result.then
 import com.dpsmpx.dpai.core.text.Words
 import com.dpsmpx.dpai.orchestrator.QueuedMessages
 import com.dpsmpx.dpai.orchestrator.commands.Command
+import com.dpsmpx.dpai.orchestrator.commands.TaskPlan
 import com.dpsmpx.dpai.ui.AI_SETTINGS_TITLE
 import com.dpsmpx.dpai.ui.AiTab
 import com.dpsmpx.dpai.ui.DashboardScreen
@@ -132,6 +133,7 @@ private const val SEARCH_PAUSE_MS = 350L
 fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incoming(), onIncoming: () -> Unit = {}) {
     var tab by rememberSaveable { mutableIntStateOf(AiTab.SUMMARY.ordinal) }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var focusedRequest by rememberSaveable { mutableStateOf<String?>(null) }
     var apiChatOpen by remember { mutableStateOf(false) }
     // «Настройки AI» — экран поверх вкладок (D-112): вход — значком в заголовке, выход — «←» и «Назад».
     var settings by rememberSaveable { mutableStateOf(false) }
@@ -285,7 +287,10 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
                     val session = task?.let { withContext(Dispatchers.IO) { model.sessionOf(it) } }
                     if (session != null) selectedId = session.value else openTab(AiTab.TASKS)
                 }
-                com.dpsmpx.dpai.notifications.DeepLink.Kind.REQUEST -> openTab(AiTab.REQUESTS)
+                com.dpsmpx.dpai.notifications.DeepLink.Kind.REQUEST -> {
+                    focusedRequest = parsed.id
+                    openTab(AiTab.REQUESTS)
+                }
                 else -> Unit
             }
         }
@@ -376,7 +381,10 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
             when (link.kind) {
                 com.dpsmpx.dpai.notifications.DeepLink.Kind.SESSION -> selectedId = link.id
                 com.dpsmpx.dpai.notifications.DeepLink.Kind.TASK -> foundTask = com.dpsmpx.dpai.core.ids.IdKinds.TASK.parse(link.id).valueOrNull()
-                com.dpsmpx.dpai.notifications.DeepLink.Kind.REQUEST -> openTab(AiTab.REQUESTS)
+                com.dpsmpx.dpai.notifications.DeepLink.Kind.REQUEST -> {
+                    focusedRequest = link.id
+                    openTab(AiTab.REQUESTS)
+                }
                 com.dpsmpx.dpai.notifications.DeepLink.Kind.EVENT -> Unit
                 // Подписки и их окна — на сводке (LimitsCard); слоты и проект — на вкладке Targets.
                 com.dpsmpx.dpai.notifications.DeepLink.Kind.SUBSCRIPTION -> openTab(AiTab.SUMMARY)
@@ -600,7 +608,7 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
                                     }
                                 }
                                 screen == AiTab.TARGETS.ordinal -> TargetsPane(controller, model)
-                                screen == AiTab.REQUESTS.ordinal -> RequestsPane(model, s)
+                                screen == AiTab.REQUESTS.ordinal -> RequestsPane(model, s, focusedRequest) { focusedRequest = null }
                                 screen == AiTab.MODELS.ordinal -> ModelsPane(controller, model, onChatVisible = { apiChatOpen = it }) { chat ->
                                     scope.launch {
                                         val result = if (chat.project != null && controller.project()?.project != chat.project)
@@ -786,17 +794,18 @@ private fun SessionPane(screen: SessionScreen?, model: DemoModel, events: Boolea
             title = SessionNames.name(androidx.compose.ui.platform.LocalContext.current, screen.task) ?: screen.title ?: "Чат",
             subtitle = screen.executor.title, onBack = onBack, onTitle = onRename.takeIf { screen.task != null },
             status = { StatusDot(screen.status) },
-        )
-        com.dpsmpx.dpai.chatui.ChatTools {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (screen.task != null) {
-                    TextButton(onClick = onExecutor) { Text("Исполнитель / контекст") }
-                    TextButton(onClick = onTask) { Text("Лист задачи") }
+            conversation = screen.session.value,
+            controls = { close ->
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (screen.task != null) {
+                        TextButton(onClick = { close(); onExecutor() }) { Text("Исполнитель / контекст") }
+                        TextButton(onClick = { close(); onTask() }) { Text("Лист задачи") }
+                    }
+                    TextButton(onClick = { close(); onEvents() }) { Text(if (events) "Чат" else "События") }
                 }
-                TextButton(onClick = onEvents) { Text(if (events) "Чат" else "События") }
-            }
-            SessionExtras(screen, model)
-        }
+                SessionExtras(screen, model)
+            },
+        )
 
         // Ждущий запрос задачи — закреплён над лентой (AI:A-7): все варианты сразу, без поиска вкладки «Запросы».
         val waiting = requests.filter { it.task != null && it.task == screen.task }
@@ -1283,6 +1292,8 @@ private fun SearchDialog(model: DemoModel, onDone: () -> Unit, onOpen: (com.dpsm
 @Composable
 internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val planProject = remember(model) { model.projects().current?.project }
+    val noPlanProject = stringResource(R.string.task_plan_no_project)
     var title by remember { mutableStateOf("") }
     var objective by remember { mutableStateOf("") }
     // Всё, что задаётся при создании (D-42, п. 1), — под «Дополнительно»: обычно хватает названия и цели.
@@ -1307,21 +1318,50 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
     // После настоящего отказа ключ новый: исправленная задача — новая команда, а не «уже исполнена: отказ».
     var key by remember { mutableStateOf(keys.next(com.dpsmpx.dpai.core.ids.IdKinds.OPERATION).value) }
     var error by remember { mutableStateOf<String?>(null) }
+    var planMode by rememberSaveable { mutableStateOf(false) }
+    var planText by rememberSaveable { mutableStateOf("") }
+    var preview by remember { mutableStateOf<Command.AddTaskPlan?>(null) }
     // Второе нажатие, пока первое ставит задачу, не создаёт дубль (два хода Claude с одной целью).
     var busy by remember { mutableStateOf(false) }
-    fun submit() {
+    fun submit(confirmed: Command.AddTaskPlan? = null) {
+        if (busy) return
+        error = null
         busy = true
         scope.launch {
-            val form = com.dpsmpx.dpai.ui.NewTaskForm.command(
-                title, objective, key, priority,
-                // Скрытое не уходит в политику: класс — только у Claude, усилие — не у Gemini (AI:A-10).
-                if (com.dpsmpx.dpai.ui.ExecutorOptions.hasClass(executor)) taskClass else com.dpsmpx.dpai.tasks.TaskClass.NORMAL_ENGINEERING,
-                modelName, effort.takeIf { routeApi || com.dpsmpx.dpai.ui.ExecutorOptions.efforts(executor).isNotEmpty() }.orEmpty(),
-                budget, paths, deps, reviews, executor, reviewer, minimumDifficulty, routingFacts, routeApi, apiRole,
-            )
-            val r = when (form) {
-                is Outcome.Failure -> form
-                is Outcome.Success -> withContext(Dispatchers.IO) { model.addTask(form.value) }
+            val r = if (confirmed != null) {
+                withContext(Dispatchers.IO) { model.command(confirmed) }
+            } else {
+                val steps = if (planMode) when (val parsed = TaskPlan.parse(planText)) {
+                    is Outcome.Failure -> {
+                        error = parsed.diagnostics.first().message
+                        busy = false
+                        return@launch
+                    }
+                    is Outcome.Success -> parsed.value
+                } else emptyList()
+                val form = com.dpsmpx.dpai.ui.NewTaskForm.command(
+                    title, objective, key, priority,
+                    // Скрытое не уходит в политику: класс — только у Claude, усилие — не у Gemini (AI:A-10).
+                    if (com.dpsmpx.dpai.ui.ExecutorOptions.hasClass(executor)) taskClass else com.dpsmpx.dpai.tasks.TaskClass.NORMAL_ENGINEERING,
+                    modelName, effort.takeIf { routeApi || com.dpsmpx.dpai.ui.ExecutorOptions.efforts(executor).isNotEmpty() }.orEmpty(),
+                    budget, paths.ifBlank { steps.flatMap { it.scope }.distinct().joinToString(",") },
+                    deps, reviews, executor, reviewer, minimumDifficulty, routingFacts, routeApi, apiRole,
+                )
+                when (form) {
+                    is Outcome.Failure -> form
+                    is Outcome.Success -> if (!planMode) {
+                        withContext(Dispatchers.IO) { model.addTask(form.value) }
+                    } else {
+                        val project = planProject
+                        if (project == null || model.projects().current?.project != project) {
+                            Outcome.failure(DiagCode.STATE_CONFLICT, noPlanProject)
+                        } else {
+                            preview = Command.AddTaskPlan(project, form.value, steps, key)
+                            busy = false
+                            return@launch
+                        }
+                    }
+                }
             }
             when (r) {
                 is Outcome.Failure -> {
@@ -1343,11 +1383,22 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
     FullScreenDialog(
         onDismissRequest = onDone,
         title = "Новая задача",
-        action = { TextButton(enabled = !busy, onClick = { submit() }) { Text(if (busy) "Ставлю…" else "Поставить") } },
+        action = { TextButton(enabled = !busy, onClick = { submit() }) {
+            Text(if (busy) "Ставлю…" else if (planMode) stringResource(R.string.task_plan_preview) else "Поставить")
+        } },
     ) {
             Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 OutlinedTextField(title, { title = it }, label = { Text("Название") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(objective, { objective = it }, label = { Text("Что сделать") }, minLines = 3)
+                if (planProject != null) {
+                    androidx.compose.material3.FilterChip(selected = planMode, onClick = { planMode = !planMode },
+                        label = { Text(stringResource(R.string.task_plan_mode)) })
+                    if (planMode) {
+                        OutlinedTextField(planText, { planText = it.take(TaskPlan.MAX_DRAFT) }, modifier = Modifier.fillMaxWidth(),
+                            label = { Text(stringResource(R.string.task_plan_steps)) }, minLines = 3, maxLines = 8,
+                            supportingText = { Text(stringResource(R.string.task_plan_format)) })
+                    }
+                }
                 TextButton(onClick = { more = !more }) { Text(if (more) "Дополнительно ▾" else "Дополнительно ▸") }
                 if (more) {
                     Text("Приоритет", style = MaterialTheme.typography.labelSmall)
@@ -1429,6 +1480,31 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
                 }
                 error?.let { DiagnosticText(it, color = MaterialTheme.colorScheme.error) }
             }
+    }
+    preview?.let { plan ->
+        AlertDialog(
+            onDismissRequest = { preview = null },
+            title = { Text(stringResource(R.string.task_plan_preview)) },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.task_plan_sequential))
+                    plan.steps.forEachIndexed { index, step ->
+                        Text("${index + 1}. ${step.title}")
+                        val pathsForStep = step.scope.ifEmpty { plan.base.scope }
+                        if (pathsForStep.isNotEmpty()) {
+                            Text(pathsForStep.joinToString(", "), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+            dismissButton = { TextButton(onClick = { preview = null }) { Text(stringResource(android.R.string.cancel)) } },
+            confirmButton = {
+                TextButton(onClick = { preview = null; submit(plan) }) {
+                    Text(androidx.compose.ui.res.pluralStringResource(R.plurals.task_plan_confirm, plan.steps.size, plan.steps.size))
+                }
+            },
+        )
     }
 }
 

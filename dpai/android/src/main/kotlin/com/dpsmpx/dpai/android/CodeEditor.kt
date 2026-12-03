@@ -3,8 +3,10 @@ package com.dpsmpx.dpai.android
 import com.dpsmpx.dpai.chatui.LocalStudioLook
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,6 +29,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.dpsmpx.dpai.ui.CodeEditorBuffer
@@ -42,6 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Инструменты IDE над нативным полем; снимки, история и восстановление остаются общими (D-136). */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun CodeEditor(buffer: CodeEditorBuffer, path: String, revision: Int, onChange: () -> Unit, modifier: Modifier = Modifier,
     enabled: Boolean = true, callbacks: EditorCallbacks = EditorCallbacks(), guestPath: String? = null, guestRoot: String? = null, presentation: Boolean = false, editing: Boolean = enabled, onActivate: (() -> Unit)? = null, editorRootKey: String? = null) {
@@ -74,6 +80,8 @@ internal fun CodeEditor(buffer: CodeEditorBuffer, path: String, revision: Int, o
     var note by remember { mutableStateOf<String?>(null) }
     var position by remember { mutableStateOf(1 to 1) }
     val context = LocalContext.current
+    val undoLabel = stringResource(R.string.ui_editor_undo)
+    val redoLabel = stringResource(R.string.ui_editor_redo)
     // ИИ-дополнение — только у файла проекта, по кнопке (D-170).
     val aiCompletion = rememberAiCompletion(path)
     val aiScope = androidx.compose.runtime.rememberCoroutineScope()
@@ -112,37 +120,52 @@ internal fun CodeEditor(buffer: CodeEditorBuffer, path: String, revision: Int, o
     }
     Column(modifier) {
         if (!zen) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-            TextButton(enabled = enabled && buffer.canUndo, onClick = { command(EditorCommand.UNDO) }) { Text("↶") }
-            TextButton(enabled = enabled && buffer.canRedo, onClick = { command(EditorCommand.REDO) }) { Text("↷") }
+            TextButton(enabled = enabled && buffer.canUndo, modifier = Modifier.semantics { contentDescription = undoLabel },
+                onClick = { command(EditorCommand.UNDO) }) { Text("↶") }
+            TextButton(enabled = enabled && buffer.canRedo, modifier = Modifier.semantics { contentDescription = redoLabel },
+                onClick = { command(EditorCommand.REDO) }) { Text("↷") }
             TextButton(onClick = { searching = !searching }) { Text("Поиск") }
-            TextButton(onClick = { lineDialog = true }) { Text("Строка") }
-            TextButton(onClick = { view = !view }) { Text("Вид / команды") }
-            TextButton(onClick = { changes = true }) { Text("Правки") }
-            callbacks.debug?.let { d -> TextButton(enabled = !callbacks.busy, onClick = d) { Text("Отладка") } }
-            callbacks.ai?.let { a -> TextButton(enabled = !callbacks.busy, onClick = a) { Text("В ИИ") } }
-            aiCompletion?.let { a -> TextButton(enabled = enabled && !a.busy, onClick = { aiScope.launch { a.request(context, buffer) } }) { Text("ИИ: дописать") } }
-            callbacks.uiPreview?.let { p -> TextButton(enabled = !callbacks.busy, onClick = p) { Text("Предпросмотр") } }
+            TextButton(onClick = { view = true }) { Text(stringResource(R.string.ui_editor_tools)) }
         }
         if (view && !zen) {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                FilterChip(settings.options.previewSyntax, { IdeState.options(settings.options.copy(previewSyntax = !settings.options.previewSyntax)) }, label = { Text("Подсветка просмотра") })
-                FilterChip(settings.options.editorSyntax, { IdeState.options(settings.options.copy(editorSyntax = !settings.options.editorSyntax)) }, label = { Text("Подсветка редактора") })
-                FilterChip(wrap, { wrap = !wrap }, label = { Text("Перенос") })
-                FilterChip(symbols, { symbols = !symbols }, label = { Text("Клавиши") })
-                TextButton(enabled = fontSize > 10, onClick = { fontSize-- }) { Text("A−") }
-                Text("$fontSize", Modifier.padding(12.dp))
-                TextButton(enabled = fontSize < 32, onClick = { fontSize++ }) { Text("A+") }
-                TextButton(onClick = { width = when (width) { 2 -> 4; 4 -> 8; else -> 2 } }) { Text("Отступ: $width") }
-                FilterChip(tabs, { tabs = !tabs }, label = { Text("Tab") })
-                TextButton(onClick = { licenses = true }) { Text("Лицензии") }
-                aiCompletion?.let { a -> TextButton(onClick = { a.settings = true }) { Text("ИИ-дополнение…") } }
-            }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                for ((action, label) in listOf(EditorCommand.COMMENT to "Комментарий", EditorCommand.DUPLICATE to "Дублировать", EditorCommand.DELETE_LINE to "Удалить строки", EditorCommand.MOVE_UP to "Выше", EditorCommand.MOVE_DOWN to "Ниже")) {
-                    TextButton(enabled = enabled, onClick = { command(action) }) { Text(label) }
+            AlertDialog(onDismissRequest = { view = false }, title = { Text(stringResource(R.string.ui_editor_tools)) }, text = {
+                Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+                    FlowRow {
+                        TextButton(onClick = { view = false; lineDialog = true }) { Text("Строка") }
+                        TextButton(onClick = { view = false; changes = true }) { Text("Правки") }
+                        callbacks.debug?.let { debug -> TextButton(enabled = !callbacks.busy, onClick = { view = false; debug() }) { Text("Отладка") } }
+                        callbacks.ai?.let { send -> TextButton(enabled = !callbacks.busy, onClick = { view = false; send() }) { Text("В ИИ") } }
+                        aiCompletion?.let { ai -> TextButton(enabled = enabled && !ai.busy, onClick = {
+                            view = false
+                            aiScope.launch { ai.request(context, buffer) }
+                        }) { Text("ИИ: дописать") } }
+                        callbacks.uiPreview?.let { preview -> TextButton(enabled = !callbacks.busy, onClick = { view = false; preview() }) { Text("Предпросмотр") } }
+                    }
+                    FlowRow {
+                        for ((action, label) in listOf(EditorCommand.COMMENT to "Комментарий", EditorCommand.DUPLICATE to "Дублировать", EditorCommand.DELETE_LINE to "Удалить строки", EditorCommand.MOVE_UP to "Выше", EditorCommand.MOVE_DOWN to "Ниже")) {
+                            TextButton(enabled = enabled, onClick = { command(action) }) { Text(label) }
+                        }
+                    }
+                    DetailSection(stringResource(R.string.ui_editor_settings), "editor-tools:$path") {
+                        FlowRow {
+                            FilterChip(settings.options.previewSyntax, { IdeState.options(settings.options.copy(previewSyntax = !settings.options.previewSyntax)) }, label = { Text("Подсветка просмотра") })
+                            FilterChip(settings.options.editorSyntax, { IdeState.options(settings.options.copy(editorSyntax = !settings.options.editorSyntax)) }, label = { Text("Подсветка редактора") })
+                            FilterChip(wrap, { wrap = !wrap }, label = { Text("Перенос") })
+                            FilterChip(symbols, { symbols = !symbols }, label = { Text("Клавиши") })
+                            TextButton(enabled = fontSize > 10, onClick = { fontSize-- }) { Text("A−") }
+                            Text("$fontSize", Modifier.padding(12.dp))
+                            TextButton(enabled = fontSize < 32, onClick = { fontSize++ }) { Text("A+") }
+                            TextButton(onClick = { width = when (width) { 2 -> 4; 4 -> 8; else -> 2 } }) { Text("Отступ: $width") }
+                            FilterChip(tabs, { tabs = !tabs }, label = { Text("Tab") })
+                            TextButton(onClick = { view = false; licenses = true }) { Text("Лицензии") }
+                            aiCompletion?.let { a -> TextButton(onClick = { view = false; a.settings = true }) { Text("ИИ-дополнение…") } }
+                        }
+                    }
+                    DetailSection(stringResource(R.string.ui_editor_shortcuts), "editor-shortcuts:$path", expandedInitially = false) {
+                        Text("Ctrl+S — сохранить · Ctrl+F/H — поиск/замена · Ctrl+G — строка · Ctrl+/ — комментарий · Ctrl+D — дубль · Alt+↑/↓ — строки · Ctrl+Tab — вкладка · Ctrl+W — закрыть · Ctrl+P — файлы", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
-            }
-            Text("Ctrl+S — сохранить · Ctrl+F/H — поиск/замена · Ctrl+G — строка · Ctrl+/ — комментарий · Ctrl+D — дубль · Alt+↑/↓ — строки · Ctrl+Tab — вкладка · Ctrl+W — закрыть · Ctrl+P — файлы", Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodySmall)
+            }, confirmButton = { TextButton(onClick = { view = false }) { Text(stringResource(android.R.string.ok)) } })
         }
         if (symbols && editing && !zen) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
             TextButton(enabled = enabled, onClick = { command(EditorCommand.INDENT) }) { Text("Tab →") }

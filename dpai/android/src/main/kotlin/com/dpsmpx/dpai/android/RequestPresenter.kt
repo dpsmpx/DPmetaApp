@@ -110,7 +110,7 @@ object RequestPresenter {
             // Вопрос Claude и название задачи — не для экрана блокировки (аудит безопасности, A-12).
             .setVisibility(AndroidNotification.VISIBILITY_SECRET)
             .setPublicVersion(Notifier.lockScreen(context, CHANNEL, "Запрос контура: нужен ответ"))
-            .setContentIntent(Notifier.openLink(context, card.task?.let { "dpai://task/${it.value}" } ?: card.session?.let { "dpai://session/${it.value}" } ?: "dpai://request/$id"))
+            .setContentIntent(Notifier.openLink(context, com.dpsmpx.dpai.notifications.DeepLink.of(com.dpsmpx.dpai.notifications.DeepLink.Kind.REQUEST, card.id).toUri()))
             .setDeleteIntent(receiver(context, RequestReceiver.DISMISS, id, null, 0, mutable = false))
         // В уведомлении — до трёх кнопок (ограничение Android); остальные варианты — на экране «Запросы».
         for ((i, b) in card.buttons.take(3).withIndex()) builder.addAction(action(context, id, b, i))

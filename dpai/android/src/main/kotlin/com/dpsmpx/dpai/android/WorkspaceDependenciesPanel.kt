@@ -85,10 +85,10 @@ internal fun WorkspaceDependenciesPanel(model: DemoModel, view: ProjectWorkspace
         TextButton(enabled = available, onClick = { pending = DependencyTools.Mode.PIN.name }) { Text(stringResource(R.string.dependencies_pin)) }
         if (manager == DependencyTools.Manager.PYTHON) TextButton(enabled = available, onClick = { pending = DependencyTools.Mode.RESTORE.name }) { Text(stringResource(R.string.dependencies_restore)) }
         note?.let { DiagnosticText(it) }
-        if (run.active?.profile?.kind == ManualProfileKind.DEPENDENCIES || run.active == null && run.note.startsWith("DEPENDENCIES:")) {
-            if (run.note.isNotEmpty()) DiagnosticText(run.note)
-            if (run.output.isNotEmpty()) DiagnosticText(run.output, style = MaterialTheme.typography.bodySmall, copyLabel = R.string.diagnostic_copy_output)
-            if (run.blocked) TextButton(onClick = { model.stopManualProfile(); ControllerService.resume(context) }) { Text(stringResource(R.string.dependencies_stop)) }
+        run.forWorkspace(view.project, location, ManualProfileKind.DEPENDENCIES)?.let { result ->
+            if (result.note.isNotEmpty()) Text(result.note.lineSequence().first(), style = MaterialTheme.typography.bodySmall)
+            OperationOutput("dependencies:${view.project.project.value}", result.output, result.note)
+            if (result.blocked) TextButton(onClick = { model.stopManualProfile(); ControllerService.resume(context) }) { Text(stringResource(R.string.dependencies_stop)) }
         }
         ManualHistorySection(model, view.project, ManualProfileKind.DEPENDENCIES, location, run.finished) { _, _ -> }
     }

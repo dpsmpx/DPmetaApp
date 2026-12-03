@@ -16,6 +16,7 @@ import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.core.serialization.JsonValue
 import com.dpsmpx.dpai.notifications.RequestKind
 import com.dpsmpx.dpai.orchestrator.commands.Command
+import com.dpsmpx.dpai.orchestrator.commands.TaskPlan
 import com.dpsmpx.dpai.tasks.Priority
 import com.dpsmpx.dpai.tasks.ReviewRole
 import com.dpsmpx.dpai.tasks.TaskClass
@@ -58,6 +59,17 @@ object CommandCodec {
                 if (c.scope.isNotEmpty()) f["scope"] = JsonArray(c.scope.sorted().map(::JsonString))
                 if (c.dependencies.isNotEmpty()) f["dependsOn"] = JsonArray(c.dependencies.map { JsonString(it.value) }.sortedBy { it.value })
                 if (!c.earlierChatTokens.empty) f["earlierChatTokens"] = c.earlierChatTokens.toJson()
+            }
+            is Command.AddTaskPlan -> {
+                id("project", c.project)
+                f["base"] = encode(c.base)
+                f["steps"] = JsonArray(c.steps.map { step ->
+                    JsonObject.of(
+                        "code" to JsonString(step.slug), "title" to JsonString(step.title),
+                        "scope" to JsonArray(step.scope.sorted().map(::JsonString)),
+                        "after" to JsonArray(step.after.sorted().map(::JsonString)),
+                    )
+                })
             }
             is Command.SetScope -> { id("task", c.task); f["scope"] = JsonArray(c.scope.sorted().map(::JsonString)) }
             is Command.SetDependencies -> { id("task", c.task); f["dependsOn"] = JsonArray(c.dependencies.map { JsonString(it.value) }.sortedBy { it.value }) }
@@ -173,6 +185,28 @@ object CommandCodec {
                 val deps = taskIds("dependsOn", required = false)
                 val earlier = f.optObj("earlierChatTokens")?.let(com.dpsmpx.dpai.core.measure.ChatTokens::read) ?: com.dpsmpx.dpai.core.measure.ChatTokens()
                 if (title != null && objective != null && policy != null && scope != null && deps != null) Command.AddTask(title, objective, priority, policy, scope, deps, key, earlier) else null
+            }
+            "task.plan.add" -> {
+                val project = f.string("project")?.let { IdKinds.PROJECT.parse(it).valueOrNull() }
+                val base = (f.raw("base") as? JsonObject)?.takeIf { (it["command"] as? JsonString)?.value == "task.add" }?.let {
+                    decode(it, by).valueOrNull()?.command as? Command.AddTask
+                }
+                val items = f.array("steps")?.items.orEmpty()
+                val steps = if (items.size in 2..TaskPlan.MAX_STEPS) items.mapIndexedNotNull { i, value ->
+                    val obj = value as? JsonObject ?: return@mapIndexedNotNull null
+                    val fields = JsonFields(obj, "$.steps[$i]", d)
+                    val slug = fields.string("code")
+                    val title = fields.string("title")
+                    val scope = fields.array("scope")?.items?.map { (it as? JsonString)?.value }
+                    val after = fields.array("after")?.items?.map { (it as? JsonString)?.value }
+                    fields.finish()
+                    if (slug == null || title == null || scope == null || after == null || scope.any { it == null } || after.any { it == null }) null
+                    else TaskPlan.Step(slug, title, scope.filterNotNull().toSet(), after.filterNotNull().toSet())
+                } else emptyList()
+                if (project == null || base == null || key == null || steps.size != items.size || steps.isEmpty()) {
+                    d.error(DiagCode.VALUE_INVALID, "план задач неполон", "$")
+                    null
+                } else Command.AddTaskPlan(project, base, steps, key)
             }
             "task.scope" -> task()?.let { t -> strings("scope", required = true)?.let { Command.SetScope(t, it.toSet(), key) } }
             "task.dependencies" -> task()?.let { t -> taskIds("dependsOn", required = true)?.let { Command.SetDependencies(t, it, key) } }

@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.execution.target.TargetPlatform
@@ -42,6 +43,7 @@ import kotlinx.coroutines.withContext
  * только если все шаги сборки прошли; ждёт этот экран — ушли с него, программа
  * сама не запустится, останется «▶ Запустить».
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun WorkspaceRunPanel(model: DemoModel, view: ProjectWorkspaceView, location: WorkspaceLocation?) {
     val context = LocalContext.current
@@ -109,17 +111,19 @@ internal fun WorkspaceRunPanel(model: DemoModel, view: ProjectWorkspaceView, loc
     }
 
     val editable = loaded && !busy && !awaiting
+    val setupRequired = remember(projectKey, loaded) { command.isBlank() }
     Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState())) {
         Text("Запуск программы", style = MaterialTheme.typography.titleSmall)
         Text("Команда выполняется в новой вкладке терминала на target дерева — с вводом с клавиатуры. По окончании — код выхода и «Ошибки» с переходом в код; вкладка остаётся оболочкой в той же папке.", style = MaterialTheme.typography.bodySmall)
-        OutlinedTextField(command, { command = it.take(RunProfile.MAX_COMMAND) }, enabled = editable, label = { Text("Команда, например ./build/app --level 1") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(dir, { dir = it.take(1024) }, enabled = editable, label = { Text("Папка от корня дерева (пусто — корень)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(buildFirst, { buildFirst = it }, enabled = editable)
-            Text("Сначала собрать — профилем «Сборка»; программа откроется, только если все шаги прошли", style = MaterialTheme.typography.bodyMedium)
-        }
-        if (windows) Text("Windows: команда выполняется в PowerShell в папке запуска — одна строка до ${com.dpsmpx.dpai.ui.EditorTerminalRun.MAX_WINDOWS_COMMAND} знаков.", style = MaterialTheme.typography.bodySmall)
-        Row {
+        DetailSection(stringResource(R.string.ui_profile_settings), "run-profile:$projectKey",
+            expandedInitially = !com.dpsmpx.dpai.chatui.LocalStudioLook.current.simple || setupRequired) {
+            OutlinedTextField(command, { command = it.take(RunProfile.MAX_COMMAND) }, enabled = editable, label = { Text("Команда, например ./build/app --level 1") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(dir, { dir = it.take(1024) }, enabled = editable, label = { Text("Папка от корня дерева (пусто — корень)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(buildFirst, { buildFirst = it }, enabled = editable)
+                Text("Сначала собрать — профилем «Сборка»; программа откроется, только если все шаги прошли", style = MaterialTheme.typography.bodyMedium)
+            }
+            if (windows) Text("Windows: команда выполняется в PowerShell в папке запуска — одна строка до ${com.dpsmpx.dpai.ui.EditorTerminalRun.MAX_WINDOWS_COMMAND} знаков.", style = MaterialTheme.typography.bodySmall)
             TextButton(enabled = editable, onClick = {
                 busy = true
                 scope.launch {
@@ -131,6 +135,8 @@ internal fun WorkspaceRunPanel(model: DemoModel, view: ProjectWorkspaceView, loc
                     busy = false
                 }
             }) { Text("Сохранить") }
+        }
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp)) {
             TextButton(enabled = editable && location != null && view.ready && !run.blocked, onClick = {
                 val loc = location ?: return@TextButton
                 val profile = when (val p = RunProfile.form(command, dir, buildFirst)) {

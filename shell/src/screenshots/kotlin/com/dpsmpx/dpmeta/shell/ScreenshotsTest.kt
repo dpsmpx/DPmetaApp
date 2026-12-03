@@ -140,7 +140,9 @@ class ScreenshotsTest {
             }
             androidx.compose.material3.Surface {
                 androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize()) {
-                    com.dpsmpx.dpai.chatui.ChatHeader(name, subtitle = "Sample project", onBack = {})
+                    com.dpsmpx.dpai.chatui.ChatHeader(name, subtitle = "Sample project", onBack = {}, controls = { close ->
+                        androidx.compose.material3.TextButton(onClick = close) { androidx.compose.material3.Text("Модели") }
+                    })
                     com.dpsmpx.dpai.chatui.ChatMessageView(com.dpsmpx.dpai.ui.ChatLine("Проверь проект", "", mine = true))
                     val tools = ChatTools(1, 1, listOf(
                         ChatToolCall("read_file", "Чтение файла", false, ChatToolState.FINISHED, 100, 450),

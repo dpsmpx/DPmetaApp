@@ -728,46 +728,48 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
     Column(Modifier.fillMaxSize()) {
         com.dpsmpx.dpai.chatui.ChatHeader(
             title = c.title.ifBlank { "Новый чат" }, subtitle = p?.let { listOfNotNull(it.name, currentModel?.takeIf(String::isNotBlank), effort).joinToString(" · ") } ?: "профиль удалён", onBack = onBack,
+            conversation = c.id.value,
+            controls = { close ->
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(enabled = live == null, onClick = { close(); pickingTarget = true }) {
+                        Text(if (c.project == null) "Подключить проект / target" else "Сменить проект / target")
+                    }
+                    TextButton(enabled = live == null, onClick = { close(); choosingExecutor = true }) { Text("Исполнитель / контекст") }
+                    TextButton(enabled = p != null && live == null, onClick = { close(); choosingModel = true }) {
+                        Text(androidx.compose.ui.res.stringResource(R.string.chat_model_effort))
+                    }
+                }
+                if (c.project == null) TextButton(onClick = { close(); ApiQuickStartRequests.request(profile = c.profile.value) }) { Text("Быстрая настройка API-проекта") }
+                if (c.project != null) FlowRow(Modifier.fillMaxWidth()) {
+                    FilterChip(selected = fullAccess, enabled = fullAccess || (fullAccessName != null && live == null && selectedModel == null), onClick = {
+                        if (fullAccess) {
+                            ModelsStore.revokeChatFullAccess(c.id)
+                            fullAccess = ModelsStore.chatFullAccess(c.id)
+                            if (fullAccess) note = fullAccessFailed
+                        } else {
+                            close()
+                            typedFullAccess = ""
+                            showFullAccess = true
+                        }
+                    }, label = { Text(androidx.compose.ui.res.stringResource(
+                        if (fullAccess) R.string.chat_full_access_on else R.string.chat_full_access_off)) })
+                    TextButton(enabled = live == null, onClick = { close(); scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            val choice = ApiProjectRuntime.choices(context).valueOrNull()?.firstOrNull { it.project == c.project }
+                            if (choice == null) Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.STATE_CONFLICT, "проект удалён")
+                            else ApiProjectRuntime.prepare(context, choice)
+                        }
+                        when (result) {
+                            is Outcome.Failure -> note = result.diagnostics.first().message
+                            is Outcome.Success -> context.startActivity(MainActivity.workspace(context))
+                        }
+                    } }) { Text(androidx.compose.ui.res.stringResource(R.string.api_work_open_project)) }
+                }
+            },
         )
         // Разрешение видно даже при свёрнутых настройках подключения.
         if (fullAccess) Text(androidx.compose.ui.res.stringResource(R.string.chat_full_access_on),
             Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-        com.dpsmpx.dpai.chatui.ChatTools {
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TextButton(enabled = live == null, onClick = { pickingTarget = true }) {
-                Text(if (c.project == null) "Подключить проект / target" else "Сменить проект / target")
-            }
-            TextButton(enabled = live == null, onClick = { choosingExecutor = true }) { Text("Исполнитель / контекст") }
-            TextButton(enabled = p != null && live == null, onClick = { choosingModel = true }) {
-                Text(androidx.compose.ui.res.stringResource(R.string.chat_model_effort))
-            }
-        }
-        if (c.project == null) TextButton(onClick = { ApiQuickStartRequests.request(profile = c.profile.value) }) { Text("Быстрая настройка API-проекта") }
-        if (c.project != null) FlowRow(Modifier.fillMaxWidth()) {
-            FilterChip(selected = fullAccess, enabled = fullAccess || (fullAccessName != null && live == null && selectedModel == null), onClick = {
-                if (fullAccess) {
-                    ModelsStore.revokeChatFullAccess(c.id)
-                    fullAccess = ModelsStore.chatFullAccess(c.id)
-                    if (fullAccess) note = fullAccessFailed
-                } else {
-                    typedFullAccess = ""
-                    showFullAccess = true
-                }
-            }, label = { Text(androidx.compose.ui.res.stringResource(
-                if (fullAccess) R.string.chat_full_access_on else R.string.chat_full_access_off)) })
-            TextButton(enabled = live == null, onClick = { scope.launch {
-                val result = withContext(Dispatchers.IO) {
-                    val choice = ApiProjectRuntime.choices(context).valueOrNull()?.firstOrNull { it.project == c.project }
-                    if (choice == null) Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.STATE_CONFLICT, "проект удалён")
-                    else ApiProjectRuntime.prepare(context, choice)
-                }
-                when (result) {
-                    is Outcome.Failure -> note = result.diagnostics.first().message
-                    is Outcome.Success -> context.startActivity(MainActivity.workspace(context))
-                }
-            } }) { Text(androidx.compose.ui.res.stringResource(R.string.api_work_open_project)) }
-        }
-        }
         OutputFollow(list, count to live?.text?.length, count - 1)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (c.entries.isEmpty() && live == null) item { Text("Напишите вопрос — ответит ${currentModel ?: "модель"}.", style = MaterialTheme.typography.bodySmall) }

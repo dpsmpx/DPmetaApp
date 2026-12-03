@@ -46,9 +46,13 @@ object OperationsProjection : Projection<OperationsState> {
     override fun initial(): OperationsState = OperationsState.EMPTY
 
     override fun apply(state: OperationsState, event: EventEnvelope): OperationsState {
-        if (event.type != EventType.OPERATION_RECORDED) return state
+        val payload = when (event.type) {
+            EventType.OPERATION_RECORDED -> event.payload
+            EventType.TASK_PLAN_CREATED -> checkNotNull(event.payload["operation"] as? JsonObject) { "нет итога постановки плана" }
+            else -> return state
+        }
         val d = DiagnosticCollector()
-        val f = JsonFields(event.payload, "$.payload", d)
+        val f = JsonFields(payload, "$.payload", d)
         val r = read(f, event.occurredAt)
         f.finish()
         checkNotNull(r) { "событие операции №${event.sequence} не читается: ${d.all}" }

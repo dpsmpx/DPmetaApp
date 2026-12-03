@@ -122,6 +122,22 @@ class ManualProfilesTest {
         assertEquals(1, host.starts)
     }
 
+    @Test fun resultIsBoundToItsProjectTreeAndOperationAfterRestart() {
+        val profiles = store()
+        val host = Host()
+        profiles.prepare(project, target, location, profile).valueOrNull()!!
+        assertEquals(profiles.snapshot(), profiles.snapshot().forWorkspace(project, location, ManualProfileKind.BUILD))
+        assertEquals(null, profiles.snapshot().forWorkspace(project, location, ManualProfileKind.CHECK))
+        assertFalse(profiles.failBeforeLaunch(host.client(), "test"))
+
+        val restored = store().snapshot()
+        assertTrue(restored.note.contains("test"))
+        assertEquals(restored, restored.forWorkspace(project, location, ManualProfileKind.BUILD))
+        assertEquals(null, restored.forWorkspace(project, location, ManualProfileKind.DEPENDENCIES))
+        assertEquals(null, restored.forWorkspace(project, location.copy(path = "/root/other"), ManualProfileKind.BUILD))
+        assertEquals(null, restored.forWorkspace(project.copy(project = ids.next(IdKinds.PROJECT)), location, ManualProfileKind.BUILD))
+    }
+
     @Test fun failedPreflightKeepsCauseWithoutPretendingCommandRanOrUserStoppedIt() {
         val s = store()
         val run = s.prepare(project, target, location, profile).valueOrNull()!!

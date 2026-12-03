@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -46,18 +47,20 @@ import kotlin.time.Duration.Companion.minutes
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun RequestsPane(model: DemoModel, snapshot: Snapshot?) {
+fun RequestsPane(model: DemoModel, snapshot: Snapshot?, focused: String? = null, onFocused: () -> Unit = {}) {
     val requests = snapshot?.requests.orEmpty()
-    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val list = rememberLazyListState()
+    val index = requests.indexOfFirst { it.id.value == focused }
+    LaunchedEffect(focused, index) {
+        if (index >= 0) {
+            list.scrollToItem(index + 1)
+            onFocused()
+        }
+    }
+    LazyColumn(state = list, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Text(if (requests.isEmpty()) "Ждущих запросов нет" else "Ждут ответа: ${requests.size}", style = MaterialTheme.typography.titleMedium)
             if (snapshot?.live == false) Text("Демо: запросы живут до перезапуска приложения", style = MaterialTheme.typography.labelSmall)
-            // Окно поверх выключено — подсказка, где включить (AI:A-26); сам выключатель — в «Настройках AI».
-            val context = LocalContext.current.applicationContext
-            // Метка — файл: не в главном потоке (AI:A-16); до ответа подсказки нет.
-            if (!rememberRead(Unit, initial = true) { RequestOverlay.enabled(context) }) {
-                Text("Окно поверх приложений выключено: запросы — только в шторке и здесь. Включить — «Настройки AI».", style = MaterialTheme.typography.labelSmall)
-            }
         }
         items(requests, key = { it.id.value }) { RequestItem(model, it) }
     }

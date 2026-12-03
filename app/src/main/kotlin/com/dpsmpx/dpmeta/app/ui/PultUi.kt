@@ -2523,8 +2523,52 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, projects: List<String>
         )
     }
     Column(Modifier.fillMaxSize()) {
-        com.dpsmpx.dpai.chatui.ChatHeader(title = "Спросить Claude", subtitle = profile?.let { "${it.name} · $model" }, onBack = onBack,
-            actions = { if (entries.isNotEmpty() || pending != null) TextButton(enabled = !saving, onClick = { clearing = true }) { Text("Новый разговор") } })
+        com.dpsmpx.dpai.chatui.ChatHeader(
+            title = "Спросить Claude",
+            subtitle = profile?.let { "${it.name} · $model" },
+            onBack = onBack,
+            controls = { close ->
+                if (saved != null && ready.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (ready.size > 1) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                for (p in ready) {
+                                    FilterChip(
+                                        selected = p.id == profile?.id, enabled = canChoose, onClick = { AskSession.choose(p.id, null, effort) },
+                                        label = { ProfileName(p.name, p.color) },
+                                    )
+                                }
+                            }
+                        }
+                        TextButton(enabled = canChoose, onClick = { pickModel = !pickModel }) { Text("Модель: $model " + if (pickModel) "▴" else "▾") }
+                        if (pickModel) {
+                            when (val m = models) {
+                                null -> Text("Читаю список моделей…", style = MaterialTheme.typography.bodySmall)
+                                is Outcome.Failure -> Text("Список моделей не получен: ${m.errors.first().message}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                is Outcome.Success -> for (x in m.value) {
+                                    Row(Modifier.fillMaxWidth().toggleable(value = x.id == model, enabled = canChoose, role = Role.RadioButton) { AskSession.choose(profile?.id, x.id, effort); pickModel = false }.padding(vertical = 4.dp)) {
+                                        Text((if (x.id == model) "● " else "○ ") + (x.name?.let { "$it (${x.id})" } ?: x.id), style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
+                        Text("Глубина ответа", style = MaterialTheme.typography.labelMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(selected = effort == null, enabled = canChoose, onClick = { AskSession.choose(profile?.id, model, null) }, label = { Text("как у модели") })
+                            for (e in AskActions.EFFORTS) FilterChip(selected = effort == e, enabled = canChoose, onClick = { AskSession.choose(profile?.id, model, e) }, label = { Text(e) })
+                        }
+                    }
+                }
+                if (askProfileDialog != null && profiles != null && saved != null) {
+                    TextButton(enabled = canChoose, onClick = { close(); addingProfile = true }) {
+                        Text(androidx.compose.ui.res.stringResource(com.dpsmpx.dpai.chatui.R.string.chat_add_api_profile))
+                    }
+                }
+                if (entries.isNotEmpty() || pending != null) {
+                    TextButton(enabled = !saving, onClick = { close(); clearing = true }) { Text("Новый разговор") }
+                }
+            },
+        )
         LazyColumn(Modifier.weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item(key = "head") {
                 AskSession.problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -2532,44 +2576,8 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, projects: List<String>
                     saved == null && AskSession.problem != null -> Unit
                     profiles == null || saved == null -> Text("Читаю профили и историю…", style = MaterialTheme.typography.bodySmall)
                     ready.isEmpty() -> Text("Нет API-профиля Anthropic с ключом.", style = MaterialTheme.typography.bodySmall)
-                    else -> com.dpsmpx.dpai.chatui.ChatTools {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (ready.size > 1) {
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    for (p in ready) {
-                                        FilterChip(
-                                            selected = p.id == profile?.id, enabled = canChoose, onClick = { AskSession.choose(p.id, null, effort) },
-                                            label = { ProfileName(p.name, p.color) },
-                                        )
-                                    }
-                                }
-                            }
-                            TextButton(enabled = canChoose, onClick = { pickModel = !pickModel }) { Text("Модель: $model " + if (pickModel) "▴" else "▾") }
-                            if (pickModel) {
-                                when (val m = models) {
-                                    null -> Text("Читаю список моделей…", style = MaterialTheme.typography.bodySmall)
-                                    is Outcome.Failure -> Text("Список моделей не получен: ${m.errors.first().message}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                                    is Outcome.Success -> for (x in m.value) {
-                                        Row(Modifier.fillMaxWidth().toggleable(value = x.id == model, enabled = canChoose, role = Role.RadioButton) { AskSession.choose(profile?.id, x.id, effort); pickModel = false }.padding(vertical = 4.dp)) {
-                                            Text((if (x.id == model) "● " else "○ ") + (x.name?.let { "$it (${x.id})" } ?: x.id), style = MaterialTheme.typography.bodySmall)
-                                        }
-                                    }
-                                }
-                            }
-                            Text("Глубина ответа", style = MaterialTheme.typography.labelMedium)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(selected = effort == null, enabled = canChoose, onClick = { AskSession.choose(profile?.id, model, null) }, label = { Text("как у модели") })
-                                for (e in AskActions.EFFORTS) FilterChip(selected = effort == e, enabled = canChoose, onClick = { AskSession.choose(profile?.id, model, e) }, label = { Text(e) })
-                            }
-                        }
-                    }
                 }
-                if (askProfileDialog != null && profiles != null && saved != null) {
-                    TextButton(enabled = canChoose, onClick = { addingProfile = true }) {
-                        Text(androidx.compose.ui.res.stringResource(com.dpsmpx.dpai.chatui.R.string.chat_add_api_profile))
-                    }
-                }
-                if (!hasSnapshot) Text("Среза состояния ещё нет: сначала «Обновить» в «Ещё».", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                if (!hasSnapshot) Text("Нет среза состояния проекта.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             items(entries.size, key = { "e:$it:${entries[it].at}" }) { i ->
                 val e = entries[i]

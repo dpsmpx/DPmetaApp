@@ -282,6 +282,12 @@ data class ManualHistoryEntry(
     val duration: kotlin.time.Duration? get() = startedAt?.let { finishedAt - it }?.takeIf { !it.isNegative() }
 }
 
+data class ManualOutputOwner(val project: String, val target: String, val path: String, val kind: ManualProfileKind) {
+    companion object {
+        fun of(run: ManualRun) = ManualOutputOwner(run.project.project.value, run.target.id.value, run.path, run.profile.kind)
+    }
+}
+
 /**
  * [step] — какой шаг запрошен последним (`null` — неизвестно, см. D-154), [results] —
  * итоги завершённых шагов этого запуска.
@@ -296,7 +302,14 @@ data class ManualRunView(
     /** Последний завершённый в этом процессе запуск и прошли ли все его шаги с кодом 0 (D-155: «собрать и запустить»). */
     val finished: SessionId? = null,
     val complete: Boolean = false,
-)
+    val outputOwner: ManualOutputOwner? = null,
+) {
+    /** Итог и его ссылки на код отображаются только в дереве исходного запуска. */
+    fun forWorkspace(project: ProjectEntry, location: WorkspaceLocation?, kind: ManualProfileKind): ManualRunView? {
+        val owner = location?.let { ManualOutputOwner(project.project.value, it.target.value, it.path, kind) }
+        return takeIf { owner != null && owner == (active?.let(ManualOutputOwner::of) ?: outputOwner) }
+    }
+}
 
 /**
  * Единственный ручной запуск и долговечная пауза всего контура (D-134).
@@ -356,7 +369,12 @@ class ManualProfiles(private val docs: DocumentStore, private val ids: IdGenerat
         is Outcome.Failure -> ManualRunView(null, true, "не удалось прочитать активный профиль; контур на паузе", "")
         is Outcome.Success -> if (r.value == null) {
             val result = docs.read(RESULT).valueOrNull()?.content
-            ManualRunView(null, false, result?.text("note").orEmpty(), result?.text("output").orEmpty())
+            val owner = result?.text("kind")?.let { kind ->
+                ManualProfileKind.entries.firstOrNull { it.name == kind }?.let {
+                    ManualOutputOwner(result.text("project").orEmpty(), result.text("target").orEmpty(), result.text("path").orEmpty(), it)
+                }
+            }
+            ManualRunView(null, false, result?.text("note").orEmpty(), result?.text("output").orEmpty(), outputOwner = owner)
         } else {
             val run = readRun(r.value!!.content)
             val p = run?.let { progress(it.id) }
@@ -656,7 +674,13 @@ class ManualProfiles(private val docs: DocumentStore, private val ids: IdGenerat
         }
         synchronized(this) {
             val note = Redactor.STANDARD.redact(summary(run, results, result)).take(MAX_NOTE)
-            val written = docs.write(RESULT, JsonObject.of("format" to JsonString("dpai.manual-result"), "version" to JsonNumber.of(1), "note" to JsonString(note), "output" to JsonString(tail)))
+            val owner = ManualOutputOwner.of(run)
+            val written = docs.write(RESULT, JsonObject.of(
+                "format" to JsonString("dpai.manual-result"), "version" to JsonNumber.of(1),
+                "note" to JsonString(note), "output" to JsonString(tail),
+                "project" to JsonString(owner.project), "target" to JsonString(owner.target),
+                "path" to JsonString(owner.path), "kind" to JsonString(owner.kind.name),
+            ))
             if (written is Outcome.Failure) { note("не удалось записать итог; пауза сохраняется"); return true }
             // История (D-156) — не условие снятия паузы: не записалась — сказано в итоге, пауза снимается.
             val head = progress(run.id).head
@@ -668,7 +692,7 @@ class ManualProfiles(private val docs: DocumentStore, private val ids: IdGenerat
             val deleted = docs.delete(ACTIVE)
             if (deleted is Outcome.Failure) { note("не удалось снять паузу на диске"); return true }
             val complete = outcome == ManualOutcome.OK && results.size == run.profile.steps.size && results.all { it.ok }
-            view = ManualRunView(null, false, note + historyNote, tail, results = results, finished = run.id, complete = complete)
+            view = ManualRunView(null, false, note + historyNote, tail, results = results, finished = run.id, complete = complete, outputOwner = owner)
             stopRequested = false
         }
         return false

@@ -106,23 +106,25 @@ internal fun WorkspaceProfilePanel(model: DemoModel, view: ProjectWorkspaceView,
     Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState())) {
         Text(if (kind == ManualProfileKind.CHECK) "Ручная проверка" else "Ручная сборка", style = MaterialTheme.typography.titleSmall)
         if (kind == ManualProfileKind.BUILD && location?.task == null && location != null) {
-            Text("Последний PR: автоматически выбирается самый новый открытый PR origin, включая черновики. Совместимые локальные изменения и новые файлы сохраняются и входят в сборку; при пересечении Git укажет файлы. Свои коммиты не перезаписываются; вход gh — на target проекта.", style = MaterialTheme.typography.bodySmall)
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                TextButton(enabled = editable && view.ready && !run.blocked && state[LongJobs.WORKSPACE_PROFILE]?.running != true, onClick = {
-                    if (model.startLatestPr(view.project, location)) {
-                        ControllerService.resume(context)
-                        note = "Подтягиваю последний PR; привязка обновится автоматически"
-                    } else note = "Сначала завершите другую операцию"
-                }) { Text("Подтянуть последний PR") }
-                TextButton(enabled = editable && view.ready && !run.blocked && state[LongJobs.WORKSPACE_PROFILE]?.running != true, onClick = {
-                    when (val p = form()) {
-                        is Outcome.Failure -> note = p.errors.first().message
-                        is Outcome.Success -> if (model.startLatestPr(view.project, location, p.value, choices)) {
+            DetailSection(stringResource(R.string.ui_latest_pr), "latest-pr:${view.project.project.value}") {
+                Text("Последний PR: автоматически выбирается самый новый открытый PR origin, включая черновики. Совместимые локальные изменения и новые файлы сохраняются и входят в сборку; при пересечении Git укажет файлы. Свои коммиты не перезаписываются; вход gh — на target проекта.", style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    TextButton(enabled = editable && view.ready && !run.blocked && state[LongJobs.WORKSPACE_PROFILE]?.running != true, onClick = {
+                        if (model.startLatestPr(view.project, location)) {
                             ControllerService.resume(context)
-                            note = "После подготовки последнего PR запущу выбранный профиль сборки"
+                            note = "Подтягиваю последний PR; привязка обновится автоматически"
                         } else note = "Сначала завершите другую операцию"
-                    }
-                }) { Text("Собрать последний PR") }
+                    }) { Text("Подтянуть последний PR") }
+                    TextButton(enabled = editable && view.ready && !run.blocked && state[LongJobs.WORKSPACE_PROFILE]?.running != true, onClick = {
+                        when (val p = form()) {
+                            is Outcome.Failure -> note = p.errors.first().message
+                            is Outcome.Success -> if (model.startLatestPr(view.project, location, p.value, choices)) {
+                                ControllerService.resume(context)
+                                note = "После подготовки последнего PR запущу выбранный профиль сборки"
+                            } else note = "Сначала завершите другую операцию"
+                        }
+                    }) { Text("Собрать последний PR") }
+                }
             }
         }
         Text(androidx.compose.ui.res.stringResource(R.string.ui_profile_summary, rows.count { it.command.isNotBlank() }), style = MaterialTheme.typography.bodySmall)
@@ -218,36 +220,38 @@ internal fun WorkspaceProfilePanel(model: DemoModel, view: ProjectWorkspaceView,
                 }
             }
         }) { Text(if (kind == ManualProfileKind.CHECK) "Запустить проверку" else "Запустить сборку") }
-        if (state[LongJobs.WORKSPACE_PROFILE]?.running == true) {
-            val total = run.active?.profile?.steps?.size ?: 0
+        val frame = run.forWorkspace(view.project, location, kind)
+        val result = frame ?: com.dpsmpx.dpai.ui.ManualRunView(null, run.blocked, "", "")
+        if (result.active != null && state[LongJobs.WORKSPACE_PROFILE]?.running == true) {
+            val total = result.active?.profile?.steps?.size ?: 0
             val job = state.getValue(LongJobs.WORKSPACE_PROFILE)
-            val label = if (total > 0) stringResource(R.string.progress_steps, run.results.size, total) else job.label
-            TaskProgressView(label, if (run.active != null) run.output else job.output.joinToString("\n"))
+            val label = if (total > 0) stringResource(R.string.progress_steps, result.results.size, total) else job.label
+            TaskProgressView(label, result.output)
         }
         // Ход по шагам (D-154): ✓ — код 0, ✗ — ошибка, ▶ — идёт, · — ещё не запускался.
-        run.active?.profile?.steps?.takeIf { it.size > 1 }?.forEachIndexed { i, s ->
-            val r = run.results.firstOrNull { it.step == i + 1 }
+        result.active?.profile?.steps?.takeIf { it.size > 1 }?.forEachIndexed { i, s ->
+            val r = result.results.firstOrNull { it.step == i + 1 }
             val mark = when {
                 r != null && r.ok -> "✓"
                 r != null -> "✗"
-                run.step == i + 1 -> "▶"
+                result.step == i + 1 -> "▶"
                 else -> "·"
             }
             DiagnosticText("$mark ${i + 1}. ${s.name}" + (r?.takeIf { !it.ok }?.let { " — ${it.reason}" }.orEmpty()), style = MaterialTheme.typography.bodyMedium)
         }
-        note?.takeIf { it != run.note }?.let { DiagnosticText(it) }
-        state[LongJobs.WORKSPACE_PROFILE]?.let { job -> if (!job.running) job.note?.takeIf { it != note && it != run.note }?.let { DiagnosticText(it) } }
+        note?.takeIf { it != result.note }?.let { DiagnosticText(it) }
+        state[LongJobs.WORKSPACE_PROFILE]?.let { job ->
+            if (!job.running && frame != null) job.note?.takeIf { it != note && it != result.note }?.let { DiagnosticText(it) }
+        }
         if (run.blocked) {
             Text("Весь контур проекта на паузе", color = MaterialTheme.colorScheme.error)
-            run.active?.let { DiagnosticText("${it.target.label}: ${it.path}\n${it.branch}", style = MaterialTheme.typography.bodySmall) }
+            result.active?.let { DiagnosticText("${it.target.label}: ${it.path}\n${it.branch}", style = MaterialTheme.typography.bodySmall) }
             TextButton(onClick = { model.stopManualProfile(); ControllerService.resume(context) }) { Text("Безопасно остановить и снять паузу") }
         }
-        if (run.note.isNotEmpty() || run.output.isNotEmpty()) CopyDiagnostic(
-            listOf(run.note, run.output).filter { it.isNotEmpty() }.joinToString("\n\n"), copyLabel = R.string.diagnostic_copy_result)
-        if (run.note.isNotEmpty()) DiagnosticText(run.note)
+        if (result.note.isNotEmpty()) Text(result.note.lineSequence().first(), style = MaterialTheme.typography.bodySmall)
         // Места в коде из вывода (D-153): касание — файл дерева вкладкой на строке.
         var found by remember { mutableStateOf<com.dpsmpx.dpai.ui.BuildProblemList?>(null) }
-        LaunchedEffect(run.output) { found = withContext(Dispatchers.Default) { com.dpsmpx.dpai.ui.BuildProblems.parse(run.output) }.takeIf { it.items.isNotEmpty() } }
+        LaunchedEffect(result.output) { found = withContext(Dispatchers.Default) { com.dpsmpx.dpai.ui.BuildProblems.parse(result.output) }.takeIf { it.items.isNotEmpty() } }
         found?.let { list ->
             Text("Ошибки сборки — ${list.summary()}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
             for (p in list.items.take(PROBLEMS_SHOWN)) {
@@ -268,10 +272,10 @@ internal fun WorkspaceProfilePanel(model: DemoModel, view: ProjectWorkspaceView,
         }
         // Варианты без ИИ (D-188; DPmetaApp:D-168): правила по ошибке, выбор — человека; «Поручить ИИ» — последним.
         var askAi by remember { mutableStateOf(false) }
-        if (!run.blocked && run.results.lastOrNull()?.ok == false) {
+        if (!run.blocked && result.results.lastOrNull()?.ok == false) {
             val steps = (form() as? Outcome.Success)?.value?.steps.orEmpty()
             val problems = found ?: com.dpsmpx.dpai.ui.BuildProblemList(emptyList(), false)
-            val options = com.dpsmpx.dpai.ui.FailureOptions.of(steps, run.results, run.output, problems) { p -> location?.let { com.dpsmpx.dpai.ui.BuildProblems.relative(p, it.path) } }
+            val options = com.dpsmpx.dpai.ui.FailureOptions.of(steps, result.results, result.output, problems) { p -> location?.let { com.dpsmpx.dpai.ui.BuildProblems.relative(p, it.path) } }
             Text("Что делать — без ИИ", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
             for (o in options) TextButton(onClick = {
                 when (o.kind) {
@@ -312,7 +316,7 @@ internal fun WorkspaceProfilePanel(model: DemoModel, view: ProjectWorkspaceView,
                     }) { Text("Сначала снова без ИИ") }
                     TextButton(onClick = {
                         askAi = false
-                        val (title, objective) = com.dpsmpx.dpai.ui.FailureOptions.aiTask(kind, steps, run.results, run.output, problems, location?.branch.orEmpty())
+                        val (title, objective) = com.dpsmpx.dpai.ui.FailureOptions.aiTask(kind, steps, result.results, result.output, problems, location?.branch.orEmpty())
                         scope.launch {
                             val r = withContext(Dispatchers.IO) {
                                 val key = com.dpsmpx.dpai.core.ids.IdGenerator(com.dpsmpx.dpai.core.clock.Clock.SYSTEM, com.dpsmpx.dpai.core.clock.RandomSource.secure())
@@ -332,8 +336,7 @@ internal fun WorkspaceProfilePanel(model: DemoModel, view: ProjectWorkspaceView,
                 dismissButton = { TextButton(onClick = { askAi = false }) { Text("Отмена") } },
             )
         }
-        if (run.output.isNotEmpty()) DiagnosticText(run.output, fontFamily = FontFamily.Monospace,
-            style = MaterialTheme.typography.bodySmall, copyLabel = R.string.diagnostic_copy_output)
+        OperationOutput("profile-output:${view.project.project.value}:${kind.name}", result.output, result.note)
         if (kind == ManualProfileKind.BUILD) {
             val saved = remember(artifactsText) { (com.dpsmpx.dpai.files.TreeArtifacts.patterns(artifactsText) as? Outcome.Success)?.value.orEmpty() }
             // Последняя успешная сборка не старше суток — её новые APK подписываются сами (D-178).

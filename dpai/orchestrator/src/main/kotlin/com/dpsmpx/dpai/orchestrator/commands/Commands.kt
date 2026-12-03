@@ -58,6 +58,16 @@ sealed interface Command {
         override val operation: String get() = "task.add"
     }
 
+    /** Один план владельца с привязкой к проекту до передачи в долговечную очередь. */
+    data class AddTaskPlan(
+        val project: com.dpsmpx.dpai.core.ids.ProjectId,
+        val base: AddTask,
+        val steps: List<TaskPlan.Step>,
+        override val key: String,
+    ) : Command {
+        override val operation: String get() = "task.plan.add"
+    }
+
     /** Область задачи (ТЗ, §31; D-42, п. 1) — до запуска; пустая — без области. */
     data class SetScope(override val task: TaskId, val scope: Set<String>, override val key: String? = null) : Command, TaskCommand {
         override val operation: String get() = "task.scope"

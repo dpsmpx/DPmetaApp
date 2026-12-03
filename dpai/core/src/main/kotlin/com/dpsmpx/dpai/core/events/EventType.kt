@@ -8,6 +8,7 @@ package com.dpsmpx.dpai.core.events
 enum class EventType {
     // --- задачи ---
     TASK_CREATED,
+    TASK_PLAN_CREATED,
     TASK_QUEUED,
     TASK_ASSIGNED,
     TASK_STATE_CHANGED,

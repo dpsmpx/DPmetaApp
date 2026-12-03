@@ -33,16 +33,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal fun acceptanceLabel(verdict: AcceptanceVerdict): Int = when (verdict) {
+    AcceptanceVerdict.PASS -> R.string.acceptance_pass
+    AcceptanceVerdict.FAIL -> R.string.acceptance_fail
+    AcceptanceVerdict.BLOCKED -> R.string.acceptance_blocked
+    AcceptanceVerdict.NEEDS_REVIEW -> R.string.acceptance_needs_review
+    AcceptanceVerdict.INCOMPLETE -> R.string.acceptance_incomplete
+}
+
 @Composable
-internal fun VerificationAcceptance(acceptance: TaskAcceptance) {
-    val label = when (acceptance.verdict) {
-        AcceptanceVerdict.PASS -> R.string.acceptance_pass
-        AcceptanceVerdict.FAIL -> R.string.acceptance_fail
-        AcceptanceVerdict.BLOCKED -> R.string.acceptance_blocked
-        AcceptanceVerdict.NEEDS_REVIEW -> R.string.acceptance_needs_review
-        AcceptanceVerdict.INCOMPLETE -> R.string.acceptance_incomplete
-    }
-    Text(stringResource(R.string.acceptance_status, stringResource(label)), style = MaterialTheme.typography.titleSmall)
+internal fun VerificationAcceptance(acceptance: TaskAcceptance, showStatus: Boolean = true) {
+    if (showStatus) Text(
+        stringResource(R.string.acceptance_status, stringResource(acceptanceLabel(acceptance.verdict))),
+        style = MaterialTheme.typography.titleSmall,
+    )
     acceptance.verification?.reportHash?.let { hash ->
         SelectionContainer {
             Text(stringResource(R.string.acceptance_report_hash, hash.removePrefix("sha256:")), style = MaterialTheme.typography.labelSmall)

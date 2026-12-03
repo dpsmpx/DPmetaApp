@@ -6,12 +6,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -42,7 +43,10 @@ import com.dpsmpx.dpai.ui.appendDictation
 /** Один заголовок для всех подключений; действия и состояние предоставляет прежняя оболочка. */
 @Composable
 fun ChatHeader(title: String, subtitle: String? = null, onBack: () -> Unit,
-               onTitle: (() -> Unit)? = null, status: @Composable () -> Unit = {}, actions: @Composable RowScope.() -> Unit = {}) {
+               onTitle: (() -> Unit)? = null, status: @Composable () -> Unit = {},
+               conversation: String? = null, controls: (@Composable (close: () -> Unit) -> Unit)? = null) {
+    var controlsOpen by rememberSaveable(conversation) { mutableStateOf(false) }
+    val controlsTitle = stringResource(R.string.chat_controls)
     StudioBar {
         Row(Modifier.fillMaxWidth().padding(horizontal = StudioLayout.extraSmall), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text(stringResource(R.string.chat_back)) }
@@ -54,19 +58,23 @@ fun ChatHeader(title: String, subtitle: String? = null, onBack: () -> Unit,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            actions()
+            if (controls != null) {
+                IconButton(onClick = { controlsOpen = true }, modifier = Modifier.semantics { contentDescription = controlsTitle }) {
+                    Text("⋮", style = MaterialTheme.typography.titleLarge)
+                }
+            }
         }
     }
-}
-
-/** Одно место для особенностей подключения, без отдельного оформления всего чата. */
-@Composable
-fun ChatTools(content: @Composable () -> Unit) {
-    var open by rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth()) {
-        TextButton(onClick = { open = !open }) { Text(stringResource(R.string.chat_controls) + if (open) " ▾" else " ▸") }
-        if (open) content()
-    }
+    if (controlsOpen && controls != null) AlertDialog(
+        onDismissRequest = { controlsOpen = false },
+        title = { Text(controlsTitle) },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                controls { controlsOpen = false }
+            }
+        },
+        confirmButton = { TextButton(onClick = { controlsOpen = false }) { Text(stringResource(R.string.chat_artifact_close)) } },
+    )
 }
 
 /** Общая лента: сведения исполнителя не становятся разрешениями, история не переписывается. */

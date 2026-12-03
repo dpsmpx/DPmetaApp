@@ -1,5 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="ui_overlay_hide">Hide window</string>
+    <string name="ui_overlay_open">Open request</string>
+    <string name="ui_editor_tools">Tools</string>
+    <string name="ui_editor_undo">Undo edit</string>
+    <string name="ui_editor_redo">Redo edit</string>
+    <string name="ui_editor_settings">Editor appearance and settings</string>
+    <string name="ui_editor_shortcuts">Keyboard shortcuts</string>
+    <string name="ui_section">Section</string>
+    <string name="ui_environment_filters">Filters and sorting</string>
+    <string name="ui_debug_step_options">Steps ▾</string>
+    <string name="task_plan_mode">Split into steps</string>
+    <string name="task_plan_steps">Plan steps</string>
+    <string name="task_plan_format">Enter each step as “key | title | comma-separated paths | comma-separated prerequisite keys”. Keep the separators for empty fields.</string>
+    <string name="task_plan_preview">Review plan</string>
+    <string name="task_plan_no_project">Reopen the project to create a plan for it.</string>
+    <string name="task_plan_sequential">Steps run in order. Each step waits for the previous one to finish successfully.</string>
+    <plurals name="task_plan_confirm">
+        <item quantity="one">Queue %1$d task</item>
+        <item quantity="other">Queue %1$d tasks</item>
+    </plurals>
     <string name="api_task_route">Select an API model automatically</string>
     <string name="api_task_consent">Share the objective and let the selected API model read through the context profile. The model can edit only listed files in the task worktree.</string>
     <string name="api_task_exact_model">Exact model, if required</string>
@@ -471,4 +491,8 @@
     <string name="ui_project_card">Project card and GitHub</string>
     <string name="ui_settings_title">Settings</string>
     <string name="ui_project_github_cli">Pull requests via gh on the project target</string>
+    <string name="ui_task_execution">Execution settings</string>
+    <string name="ui_task_reviews">Reviews</string>
+    <string name="ui_operation_output">Command output</string>
+    <string name="ui_latest_pr">Latest pull request</string>
 </resources>

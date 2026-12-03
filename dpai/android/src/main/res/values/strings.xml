@@ -1,5 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="ui_overlay_hide">Скрыть окно</string>
+    <string name="ui_overlay_open">Открыть запрос</string>
+    <string name="ui_editor_tools">Инструменты</string>
+    <string name="ui_editor_undo">Отменить правку</string>
+    <string name="ui_editor_redo">Повторить правку</string>
+    <string name="ui_editor_settings">Вид и настройки редактора</string>
+    <string name="ui_editor_shortcuts">Горячие клавиши</string>
+    <string name="ui_section">Раздел</string>
+    <string name="ui_environment_filters">Фильтры и сортировка</string>
+    <string name="ui_debug_step_options">Шаги ▾</string>
+    <string name="task_plan_mode">Разбить на шаги</string>
+    <string name="task_plan_steps">Шаги плана</string>
+    <string name="task_plan_format">Формат строки «код | название | пути через запятую | коды зависимостей через запятую». Пустое поле оставляйте между разделителями.</string>
+    <string name="task_plan_preview">Проверить план</string>
+    <string name="task_plan_no_project">Откройте проект заново, чтобы создать план для него.</string>
+    <string name="task_plan_sequential">Шаги пойдут по очереди. Следующий начнётся после успешного завершения предыдущего.</string>
+    <plurals name="task_plan_confirm">
+        <item quantity="one">Поставить %1$d задачу</item>
+        <item quantity="few">Поставить %1$d задачи</item>
+        <item quantity="many">Поставить %1$d задач</item>
+        <item quantity="other">Поставить %1$d задачи</item>
+    </plurals>
     <string name="api_task_route">Подобрать API-исполнителя</string>
     <string name="api_task_consent">Разрешить отправку цели и чтение по профилю контекста выбранной API-модели. Модель сможет менять только перечисленные файлы в дереве задачи.</string>
     <string name="api_task_exact_model">Точная модель, если нужна</string>
@@ -462,4 +484,8 @@
     <string name="ui_project_card">Карточка проекта и GitHub</string>
     <string name="ui_settings_title">Настройки</string>
     <string name="ui_project_github_cli">PR через gh на target проекта</string>
+    <string name="ui_task_execution">Параметры выполнения</string>
+    <string name="ui_task_reviews">Ревью</string>
+    <string name="ui_operation_output">Вывод команды</string>
+    <string name="ui_latest_pr">Последний PR</string>
 </resources>

@@ -69,6 +69,7 @@ import com.dpsmpx.dpai.core.ids.TaskId
 import com.dpsmpx.dpai.core.ids.WorktreeId
 import com.dpsmpx.dpai.core.measure.Measure
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.result.map
 import com.dpsmpx.dpai.core.state.SessionState
 import com.dpsmpx.dpai.core.state.TaskState
 import com.dpsmpx.dpai.core.text.Words
@@ -94,6 +95,8 @@ import com.dpsmpx.dpai.orchestrator.accounts.accountEnvelopes
 import com.dpsmpx.dpai.orchestrator.git.GitService
 import com.dpsmpx.dpai.orchestrator.sessions.sessionEnvelopes
 import com.dpsmpx.dpai.orchestrator.tasks.taskEnvelopes
+import com.dpsmpx.dpai.orchestrator.tasks.TaskPlanRecord
+import com.dpsmpx.dpai.orchestrator.commands.TaskPlan
 import com.dpsmpx.dpai.orchestrator.verification.CompletionFlow
 import com.dpsmpx.dpai.security.Proposal
 import com.dpsmpx.dpai.sessions.AccountFact
@@ -804,6 +807,58 @@ class Orchestrator(
         // Начало ленты чата (D-59): задача — первый запрос человека.
         say(id, ChatRole.USER, if (objective.trim() == title.trim()) title else "$title\n\n$objective")
         return Outcome.success(id)
+    }
+
+    /** Проверяет граф на копии состояния; одна запись публикует шаги вместе с итогом команды. */
+    private fun addTaskPlan(command: Command.AddTaskPlan): Outcome<String> {
+        if (command.project != config.project || config.repository == null) {
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "рабочий проект плана изменился")
+        }
+        val base = command.base
+        if (base.objective.isBlank() || base.objective.length > 12_000 || !base.earlierChatTokens.empty) {
+            return Outcome.failure(DiagCode.VALUE_INVALID, "цель плана должна содержать от 1 до 12000 знаков")
+        }
+        reviewsUnsupported(base.policy)?.let { return it }
+        val ordered = when (val plan = TaskPlan.order(command.steps)) {
+            is Outcome.Failure -> return plan
+            is Outcome.Success -> plan.value
+        }
+        val at = clock.now()
+        val created = linkedMapOf<String, TaskId>()
+        val events = mutableListOf<TaskEvent>()
+        var candidate = tasks
+        fun accept(outcome: Outcome<List<TaskEvent>>): Outcome<Unit> = outcome.map { batch ->
+            events.addAll(batch)
+            candidate = Tasks.applyAll(candidate, batch)
+        }
+
+        for (step in ordered) {
+            val scope = step.scope.ifEmpty { base.scope }
+            if (base.scope.isNotEmpty() && !base.scope.containsAll(scope)) {
+                return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "${step.slug}: путь выходит за согласованную область плана")
+            }
+            if (base.policy.routeApi && scope.isEmpty()) {
+                return Outcome.failure(DiagCode.VALUE_INVALID, "${step.slug}: для API-задачи перечислите файлы")
+            }
+            val objective = "Выполни текущий шаг: ${step.title}\n\nКонтекст плана «${base.title}»: ${base.objective}"
+            if (efficiency.rejectDuplicateTasks && tasksLogic.duplicateOf(candidate, step.title, objective) != null) {
+                return Outcome.failure(DiagCode.TASK_DUPLICATE, "${step.slug}: такая задача уже в очереди")
+            }
+            val id = ids.next(IdKinds.TASK)
+            val dependencies = base.dependencies + step.after.map(created::getValue) + listOfNotNull(created.values.lastOrNull())
+            (accept(tasksLogic.create(candidate, id, step.title, objective, base.priority, at, dependencies, taskPolicy = base.policy))
+                as? Outcome.Failure)?.let { return it }
+            if (scope.isNotEmpty()) (accept(Tasks.setScope(candidate, id, scope, at)) as? Outcome.Failure)?.let { return it }
+            (accept(tasksLogic.enqueue(candidate, id, at)) as? Outcome.Failure)?.let { return it }
+            created[step.slug] = id
+        }
+        val receipt = created.values.joinToString(",") { it.value }
+        val operation = OperationRecord(command.key, command.operation, com.dpsmpx.dpai.core.operation.OperationStatus.SUCCEEDED, receipt, null, at)
+        write(listOf(recorder.envelope(EventType.TASK_PLAN_CREATED, StreamRef.SYSTEM, at, TaskPlanRecord.payload(operation, events))))
+        tasks = candidate
+        operations = OperationsProjection.applyRecord(operations, operation)
+        for ((_, id) in created) say(id, ChatRole.USER, tasks.tasks.getValue(id).objective)
+        return Outcome.success(receipt)
     }
 
     /** Такт контура: команды — в начале и между вызовами target (D-42, п. 1). */
@@ -3541,6 +3596,7 @@ class Orchestrator(
                 addTask(command.title, command.objective, command.priority, command.dependencies, scope = command.scope.ifEmpty { null },
                     policy = command.policy, earlierChatTokens = command.earlierChatTokens),
             )
+            is Command.AddTaskPlan -> OperationResult.record(command.operation, provenance, ids, clock, addTaskPlan(command))
             is Command.SetScope -> record(command, provenance) { taskEdit(command.task) { Tasks.setScope(tasks, command.task, command.scope, clock.now()) } }
             is Command.SetDependencies -> record(command, provenance) { taskEdit(command.task) { tasksLogic.setDependencies(tasks, command.task, command.dependencies, clock.now()) } }
             is Command.SetPriority -> record(command, provenance) { taskEdit(command.task) { tasksLogic.setPriority(tasks, command.task, command.priority, null, clock.now()) } }
@@ -3625,7 +3681,7 @@ class Orchestrator(
         }
         // Команда могла решить предмет запроса (задача ушла из состояния) — запрос снимается сразу, а не в такте.
         settleRequests()
-        if (key != null) {
+        if (key != null && operations.byKey[key] == null) {
             val value = result.value?.let { v -> (v as? com.dpsmpx.dpai.core.ids.TypedId)?.value ?: v.toString() }
             val rec = OperationRecord(key, command.operation, result.status, value, result.diagnostics.firstOrNull { it.isError }?.code, clock.now())
             write(recorder.operationEnvelopes(listOf(rec)))

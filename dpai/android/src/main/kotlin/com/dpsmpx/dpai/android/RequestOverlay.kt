@@ -17,6 +17,9 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.core.widget.doAfterTextChanged
 import androidx.core.net.toUri
 import com.dpsmpx.dpai.core.clock.Clock
 import com.dpsmpx.dpai.core.ids.RequestId
@@ -168,10 +171,18 @@ object RequestOverlay {
             y = position(context) ?: (48 * dp).toInt()
             horizontalMargin = 0.03f
         }
+        fun openRequest() {
+            val link = com.dpsmpx.dpai.notifications.DeepLink.of(com.dpsmpx.dpai.notifications.DeepLink.Kind.REQUEST, card.id).toUri()
+            val opened = runCatching { context.startActivity(MainActivity.internal(context).setAction(MainActivity.OPEN).putExtra(MainActivity.EXTRA_LINK, link).addFlags(MainActivity.FRONT)) }
+            if (opened.isSuccess) {
+                later += card.id.value
+                hide()
+            }
+        }
         // Верхняя строка — ручка: перетаскивание по вертикали, место запоминается; «×» — скрыть окно (AI:A-8).
         val head = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        head.addView(text("⠿ AI · ${card.kind} · ${card.origin}", 12f).apply {
-            maxLines = 1
+        head.addView(text(card.title, 16f, bold = true).apply {
+            maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
             var startY = 0f
             var startParam = 0
@@ -201,7 +212,7 @@ object RequestOverlay {
             setTextColor(fg)
             gravity = Gravity.CENTER
             recolor += { setTextColor(scheme.onSurface.toInt()) }
-            contentDescription = "Скрыть окно"
+            contentDescription = context.getString(R.string.ui_overlay_hide)
             minWidth = (48 * dp).toInt()
             minHeight = (48 * dp).toInt()
             setOnClickListener {
@@ -210,17 +221,28 @@ object RequestOverlay {
             }
         })
         root.addView(head)
-        root.addView(text(card.title, 16f, bold = true).apply {
-            maxLines = 2
+        root.addView(text(card.origin, 12f).apply {
+            maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
+            recolor += { setTextColor(scheme.onSurfaceVariant.toInt()) }
         })
-        // Окно — маленькое (AI:A-8): текст до четырёх строк, целиком — в приложении («Ещё…»).
+        // Касание текста открывает запрос с полным описанием и всеми ответами.
         root.addView(text(card.body, 14f).apply {
             maxLines = 4
             ellipsize = android.text.TextUtils.TruncateAt.END
+            minHeight = (48 * dp).toInt()
+            gravity = Gravity.CENTER_VERTICAL
+            setOnClickListener { openRequest() }
+            ViewCompat.replaceAccessibilityAction(this, AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK,
+                context.getString(R.string.ui_overlay_open)) { _, _ -> openRequest(); true }
         })
         // Ошибка — смысловым цветом под тему окна: прежний красный на тёмном фоне давал 2,7 : 1 (AI:A-8, D-74).
-        val status = text("", 12f).apply { setTextColor(com.dpsmpx.dpai.ui.AppPalette.semantic(com.dpsmpx.dpai.ui.AppPalette.Role.ERROR, night).toInt()) }
+        val status = text("", 12f).apply {
+            setTextColor(com.dpsmpx.dpai.ui.AppPalette.semantic(com.dpsmpx.dpai.ui.AppPalette.Role.ERROR, night).toInt())
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+            doAfterTextChanged { visibility = if (it.isNullOrBlank()) View.GONE else View.VISIBLE }
+        }
         recolor += { status.setTextColor(scheme.error.toInt()) }
         val input = if (card.buttons.any { it.needsText }) {
             EditText(context).apply {
@@ -240,9 +262,10 @@ object RequestOverlay {
         // Варианты — по два в строке (AI:A-8); больше трёх — два первых и «Ещё…» в приложение на этом запросе.
         val shownButtons = if (card.buttons.size > 3) card.buttons.take(2) else card.buttons
         val grid = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val columns = if (context.resources.configuration.fontScale >= 1.3f) 1 else 2
         var line: LinearLayout? = null
         fun place(v: android.view.View) {
-            val l = line?.takeIf { it.childCount < 2 } ?: LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }.also {
+            val l = line?.takeIf { it.childCount < columns } ?: LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }.also {
                 grid.addView(it)
                 line = it
             }
@@ -333,15 +356,8 @@ object RequestOverlay {
         }
         if (card.buttons.size > 3) {
             place(styled(Button(context), com.dpsmpx.dpai.ui.Tone.NEUTRAL, danger = false).apply {
-                text = "Ещё…"
-                contentDescription = "Все варианты — в приложении"
-                setOnClickListener {
-                    // Приложение на этом запросе — все варианты; окно больше не всплывает ему (как «×»).
-                    val link = com.dpsmpx.dpai.notifications.DeepLink.of(com.dpsmpx.dpai.notifications.DeepLink.Kind.REQUEST, card.id).toUri()
-                    runCatching { context.startActivity(MainActivity.internal(context).setAction(MainActivity.OPEN).putExtra(MainActivity.EXTRA_LINK, link).addFlags(MainActivity.FRONT)) }
-                    later += card.id.value
-                    hide()
-                }
+                setText(R.string.ui_overlay_open)
+                setOnClickListener { openRequest() }
             })
         }
         root.addView(grid)

@@ -13,7 +13,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -29,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.dpsmpx.dpai.android.linux.LinuxSetup
@@ -63,7 +63,6 @@ fun EnvironmentScreen(onBack: () -> Unit, controller: Controller? = null, model:
     var sort by rememberSaveable { mutableStateOf(AlpineView.Sort.NAME) }
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<AlpinePackages.Removal?>(null) }
-    var allOutput by remember { mutableStateOf(false) }
     var section by rememberSaveable { mutableStateOf(EnvSection.ALPINE) }
     var components by remember { mutableStateOf<List<AppComponents.Component>>(emptyList()) }
     var removingComponent by remember { mutableStateOf<AppComponents.Component?>(null) }
@@ -92,7 +91,6 @@ fun EnvironmentScreen(onBack: () -> Unit, controller: Controller? = null, model:
     }
 
     fun apk(action: LinuxEnvironment.Apk, names: List<String>, label: String) {
-        allOutput = false
         jobs.start(LongJobs.LINUX_APK, label, excludes = LongJobs.GUEST) {
             when (val r = LinuxSetup.apk(context, action, names)) {
                 is Outcome.Success -> LongJobs.Done(
@@ -129,7 +127,6 @@ fun EnvironmentScreen(onBack: () -> Unit, controller: Controller? = null, model:
     removingComponent?.let { c ->
         RemoveComponentDialog(c, onCancel = { removingComponent = null }) {
             removingComponent = null
-            allOutput = false
             EnvironmentComponents.remove(context, jobs, c)
         }
     }
@@ -141,11 +138,13 @@ fun EnvironmentScreen(onBack: () -> Unit, controller: Controller? = null, model:
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextButton(onClick = onBack) { Text("← Назад") }
-                Text("Окружение", style = MaterialTheme.typography.titleMedium)
-                Text("Linux в приложении: пакеты Alpine и компоненты DP_IDE — что стоит, сколько занимает, откуда и с какой суммой.", style = MaterialTheme.typography.bodySmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (sec in EnvSection.entries) FilterChip(selected = section == sec, onClick = { section = sec; open = null }, label = { Text(sec.title) })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onBack) { Text("← Назад") }
+                    Text("Окружение", style = MaterialTheme.typography.titleMedium)
+                }
+                Pick(stringResource(R.string.ui_section), section.title, EnvSection.entries.map { it.name to it.title }) {
+                    section = EnvSection.valueOf(it)
+                    open = null
                 }
                 if (!loaded) Text("Читаю базу пакетов…", style = MaterialTheme.typography.bodySmall)
                 note?.takeIf { section == EnvSection.ALPINE }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -155,9 +154,6 @@ fun EnvironmentScreen(onBack: () -> Unit, controller: Controller? = null, model:
                     // Итог проверки обновлений (D-197): версии, что новее в зеркале, — только из него, не стоявшие уже ушли.
                     val newer = updates?.packages.orEmpty().filter { u -> c.byName[u.name]?.version == u.installed }
                     if (newer.isNotEmpty()) Text("Есть новее (проверено ${EnvSnapshotStore.time(updates!!.at)}): ${newer.size} — «Обновить всё» или у пакета", style = MaterialTheme.typography.bodySmall)
-                    if (c.repositories.isNotEmpty()) {
-                        Text("Репозитории: " + c.repositories.joinToString { it.removePrefix("https://dl-cdn.alpinelinux.org/alpine/") }, style = MaterialTheme.typography.bodySmall)
-                    }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (fix in AlpineView.repairs(problems)) {
                             TextButton(enabled = !running, onClick = { apk(fix.action, fix.packages, fix.title) }) { Text(fix.title) }
@@ -168,24 +164,21 @@ fun EnvironmentScreen(onBack: () -> Unit, controller: Controller? = null, model:
                         Text("Конфликт пакетов сам не чинится: уберите один из несовместимых.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
                 }
-                for (j in listOfNotNull(work)) {
+                work?.let { j ->
                     if (j.running) {
                         TaskProgressView(j.label, j.output.joinToString("\n"))
                     } else {
                         j.note?.let { DiagnosticText(it, style = MaterialTheme.typography.labelSmall) }
+                        OperationOutput("environment:${j.runId}", j.output.joinToString("\n"))
                     }
-                }
-                val output = work?.output.orEmpty()
-                if (output.isNotEmpty()) {
-                    DiagnosticText((if (allOutput) output else output.takeLast(1)).joinToString("\n"), copyText = output.joinToString("\n"),
-                        style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, copyLabel = R.string.diagnostic_copy_output)
-                    if (output.size > 1) TextButton(onClick = { allOutput = !allOutput }) { Text(if (allOutput) "Свернуть вывод" else "Показать весь вывод (${output.size} строк)") }
                 }
                 if (current != null && section == EnvSection.ALPINE) {
                     OutlinedTextField(query, { query = it.take(100) }, label = { Text("Поиск: имя или описание") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (f in AlpineView.Filter.entries) FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f.title) })
-                        for (s in AlpineView.Sort.entries) FilterChip(selected = sort == s, onClick = { sort = s }, label = { Text(s.title) })
+                    DetailSection(stringResource(R.string.ui_environment_filters), "environment:package-filters") {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (f in AlpineView.Filter.entries) FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f.title) })
+                            for (s in AlpineView.Sort.entries) FilterChip(selected = sort == s, onClick = { sort = s }, label = { Text(s.title) })
+                        }
                     }
                     Text("Показано: ${rows.size}", style = MaterialTheme.typography.labelSmall)
                 }
@@ -199,7 +192,6 @@ fun EnvironmentScreen(onBack: () -> Unit, controller: Controller? = null, model:
         if (section == EnvSection.SNAPSHOTS) {
             item {
                 EnvironmentSnapshotsSection(running) { s ->
-                    allOutput = false
                     EnvSnapshotStore.rollback(context, jobs, s)
                 }
             }
@@ -208,15 +200,15 @@ fun EnvironmentScreen(onBack: () -> Unit, controller: Controller? = null, model:
             item {
                 EnvironmentSettingsSection(
                     current?.release, current?.repositories.orEmpty(), running,
-                    onApply = { text, label -> allOutput = false; applyRepositories(context, jobs, text, label) },
-                    onReset = { whole -> allOutput = false; resetAlpine(context, jobs, whole) },
+                    onApply = { text, label -> applyRepositories(context, jobs, text, label) },
+                    onReset = { whole -> resetAlpine(context, jobs, whole) },
                 )
             }
         }
         if (section == EnvSection.COMPONENTS) {
             items(components, key = { it.id }) { c ->
                 val install = if (EnvironmentComponents.ideInstall(c) != null || EnvironmentComponents.reinstall(c) != null) {
-                    { allOutput = false; EnvironmentComponents.install(context, jobs, c) }
+                    { EnvironmentComponents.install(context, jobs, c) }
                 } else null
                 ComponentRow(c, open == c.id, running, onToggle = { open = if (open == c.id) null else c.id }, onRemove = { removingComponent = c }, onInstall = install)
             }

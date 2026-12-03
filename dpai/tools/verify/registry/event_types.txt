@@ -1,6 +1,7 @@
 # Реестр типов событий (D-12): только дописывать.
 # Имя — публичный контракт; удалить или переименовать нельзя (tools/verify/check_contracts.py).
 TASK_CREATED
+TASK_PLAN_CREATED
 TASK_QUEUED
 TASK_ASSIGNED
 TASK_STATE_CHANGED

@@ -1,16 +1,17 @@
 package com.dpsmpx.dpai.android
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -28,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -42,6 +44,7 @@ import com.dpsmpx.dpai.lsp.dap.DebugStatus
  * переменные, вычисление выражения, вывод программы, точки останова. Пока отладка
  * не начиналась — не видна.
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun DebugPanel(modifier: Modifier = Modifier) {
     val state by Debugger.state.collectAsState()
@@ -51,6 +54,7 @@ internal fun DebugPanel(modifier: Modifier = Modifier) {
     var page by rememberSaveable { mutableStateOf(PAGE_STACK) }
     var expression by rememberSaveable { mutableStateOf("") }
     var result by remember { mutableStateOf<String?>(null) }
+    var steps by remember { mutableStateOf(false) }
     val view = state.view
     val status = view.status
     val stopped = status is DebugStatus.Stopped
@@ -68,19 +72,23 @@ internal fun DebugPanel(modifier: Modifier = Modifier) {
             if (state.missing != null) {
                 OutlinedButton(enabled = !state.busy, onClick = { Debugger.install(context) }) { Text("Поставить ${state.missing?.title?.substringBefore(" ")}") }
             }
-            if (state.active) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                OutlinedButton(enabled = stopped, onClick = Debugger::resume) { Text("Продолжить") }
-                OutlinedButton(enabled = stopped, onClick = Debugger::next) { Text("Шаг") }
-                OutlinedButton(enabled = stopped, onClick = Debugger::stepIn) { Text("Войти") }
-                OutlinedButton(enabled = stopped, onClick = Debugger::stepOut) { Text("Выйти") }
-                OutlinedButton(enabled = running, onClick = Debugger::pause) { Text("Пауза") }
+            if (state.active) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (stopped) {
+                    OutlinedButton(onClick = Debugger::resume) { Text("Продолжить") }
+                    Box {
+                        TextButton(onClick = { steps = true }) { Text(stringResource(R.string.ui_debug_step_options)) }
+                        DropdownMenu(expanded = steps, onDismissRequest = { steps = false }) {
+                            for ((label, action) in listOf("Шаг" to Debugger::next, "Войти" to Debugger::stepIn, "Выйти" to Debugger::stepOut)) {
+                                DropdownMenuItem(text = { Text(label) }, onClick = { steps = false; action() })
+                            }
+                        }
+                    }
+                }
+                if (running) OutlinedButton(onClick = Debugger::pause) { Text("Пауза") }
                 OutlinedButton(onClick = Debugger::stop) { Text("Остановить", color = MaterialTheme.colorScheme.error) }
             }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                for ((key, title) in listOf(PAGE_STACK to "Стек", PAGE_VARS to "Переменные", PAGE_EVAL to "Выражение", PAGE_OUT to "Вывод", PAGE_MARKS to "Точки · ${marks.count}")) {
-                    FilterChip(page == key, { page = key }, label = { Text(title) })
-                }
-            }
+            val pages = listOf(PAGE_STACK to "Стек", PAGE_VARS to "Переменные", PAGE_EVAL to "Выражение", PAGE_OUT to "Вывод", PAGE_MARKS to "Точки · ${marks.count}")
+            Pick(stringResource(R.string.ui_section), pages.first { it.first == page }.second, pages) { page = it }
             HorizontalDivider()
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 200.dp)) {
                 when (page) {
