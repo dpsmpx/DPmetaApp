@@ -171,6 +171,8 @@ jobs:
         env:
           DPAI_TARGET_SDK: '36'
           DPAI_RELEASE_DEBUG_KEY: '1'
+          # R8 for this variant has exhausted the default 2 GiB heap on the hosted runner.
+          GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4g -Dorg.gradle.workers.max=2'
         run: |
           set -euo pipefail
           sh tools/build-apk.sh release
