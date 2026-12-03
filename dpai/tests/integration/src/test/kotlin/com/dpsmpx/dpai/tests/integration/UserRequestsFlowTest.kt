@@ -117,8 +117,6 @@ class UserRequestsFlowTest {
 
     private fun uri(r: UserRequest, option: String) = RequestAction(r.id, option, r.hash).toUri()
 
-    private fun journalTypes() = journal.records(journal.activeFrom).map { it.event.type }
-
     @Test
     fun blockedTaskAsksAndAnswerRetriesOnce() {
         authFailsNextLaunch()
@@ -158,7 +156,8 @@ class UserRequestsFlowTest {
         // Нет профиля проверки — задача ждёт решения о непроверенном завершении.
         assertEquals(TaskState.COMPLETION_UNVERIFIED, o.tasks.tasks.getValue(task).state)
         assertTrue(o.lastContext(task)!!.sources.any { "используй gradle 9" in it.content }, "ответ человека — в контексте следующего хода")
-        assertTrue(EventType.USER_REQUEST_ANSWERED in journalTypes())
+        val answers = journal.records().count { it.event.type == EventType.USER_REQUEST_ANSWERED && it.event.stream.id == r.id.value }
+        assertEquals(1, answers, "ответ сохраняется и при ротации сегмента")
     }
 
     @Test
