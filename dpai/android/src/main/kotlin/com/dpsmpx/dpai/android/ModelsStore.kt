@@ -347,9 +347,11 @@ object ModelsStore {
 
     /** Новый разговор — в списке сразу, в файле — с первой репликой; пустой разговор профиля — переиспользуется. */
     @Synchronized
-    fun newChat(profile: ApiProfile): Conversation {
-        chatFlow.value.firstOrNull { it.profile == profile.id && it.project == null && it.entries.isEmpty() }?.let { return it }
-        val c = Conversation(ids.next(IdKinds.CORRELATION), profile.id, "", emptyList())
+    fun newChat(profile: ApiProfile, title: String = ""): Conversation {
+        if (title.isEmpty()) {
+            chatFlow.value.firstOrNull { it.profile == profile.id && it.project == null && it.title.isEmpty() && it.entries.isEmpty() }?.let { return it }
+        }
+        val c = Conversation(ids.next(IdKinds.CORRELATION), profile.id, title, emptyList())
         chatFlow.value = chatFlow.value + c
         return c
     }

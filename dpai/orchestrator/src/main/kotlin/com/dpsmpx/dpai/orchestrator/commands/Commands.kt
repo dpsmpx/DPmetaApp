@@ -64,6 +64,7 @@ sealed interface Command {
         val base: AddTask,
         val steps: List<TaskPlan.Step>,
         override val key: String,
+        val parallel: Boolean = false,
     ) : Command {
         override val operation: String get() = "task.plan.add"
     }

@@ -1294,8 +1294,8 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     val planProject = remember(model) { model.projects().current?.project }
     val noPlanProject = stringResource(R.string.task_plan_no_project)
-    var title by remember { mutableStateOf("") }
-    var objective by remember { mutableStateOf("") }
+    var title by rememberSaveable { mutableStateOf("") }
+    var objective by rememberSaveable { mutableStateOf("") }
     // Всё, что задаётся при создании (D-42, п. 1), — под «Дополнительно»: обычно хватает названия и цели.
     var more by remember { mutableStateOf(false) }
     var priority by remember { mutableStateOf(com.dpsmpx.dpai.tasks.Priority.NORMAL) }
@@ -1319,6 +1319,7 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
     var key by remember { mutableStateOf(keys.next(com.dpsmpx.dpai.core.ids.IdKinds.OPERATION).value) }
     var error by remember { mutableStateOf<String?>(null) }
     var planMode by rememberSaveable { mutableStateOf(false) }
+    var planParallel by rememberSaveable { mutableStateOf(false) }
     var planText by rememberSaveable { mutableStateOf("") }
     var preview by remember { mutableStateOf<Command.AddTaskPlan?>(null) }
     // Второе нажатие, пока первое ставит задачу, не создаёт дубль (два хода Claude с одной целью).
@@ -1356,7 +1357,7 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
                         if (project == null || model.projects().current?.project != project) {
                             Outcome.failure(DiagCode.STATE_CONFLICT, noPlanProject)
                         } else {
-                            preview = Command.AddTaskPlan(project, form.value, steps, key)
+                            preview = Command.AddTaskPlan(project, form.value, steps, key, planParallel)
                             busy = false
                             return@launch
                         }
@@ -1397,6 +1398,9 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
                         OutlinedTextField(planText, { planText = it.take(TaskPlan.MAX_DRAFT) }, modifier = Modifier.fillMaxWidth(),
                             label = { Text(stringResource(R.string.task_plan_steps)) }, minLines = 3, maxLines = 8,
                             supportingText = { Text(stringResource(R.string.task_plan_format)) })
+                        TaskPlanSuggestion(title, objective, paths) { planText = it }
+                        androidx.compose.material3.FilterChip(selected = planParallel, onClick = { planParallel = !planParallel },
+                            label = { Text(stringResource(R.string.task_plan_allow_parallel)) })
                     }
                 }
                 TextButton(onClick = { more = !more }) { Text(if (more) "Дополнительно ▾" else "Дополнительно ▸") }
@@ -1482,18 +1486,22 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
             }
     }
     preview?.let { plan ->
+        val schedule = remember(plan) { TaskPlan.schedule(plan.steps, plan.base.scope, plan.parallel).valueOrNull().orEmpty() }
         AlertDialog(
             onDismissRequest = { preview = null },
             title = { Text(stringResource(R.string.task_plan_preview)) },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.task_plan_sequential))
-                    plan.steps.forEachIndexed { index, step ->
+                    Text(stringResource(if (plan.parallel) R.string.task_plan_parallel else R.string.task_plan_sequential))
+                    schedule.forEachIndexed { index, step ->
                         Text("${index + 1}. ${step.title}")
-                        val pathsForStep = step.scope.ifEmpty { plan.base.scope }
-                        if (pathsForStep.isNotEmpty()) {
-                            Text(pathsForStep.joinToString(", "), style = MaterialTheme.typography.bodySmall)
+                        if (step.scope.isNotEmpty()) {
+                            Text(step.scope.joinToString(", "), style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (step.after.isNotEmpty()) {
+                            val prerequisites = schedule.filter { it.slug in step.after }.joinToString(", ") { it.title }
+                            Text(stringResource(R.string.task_plan_after, prerequisites), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

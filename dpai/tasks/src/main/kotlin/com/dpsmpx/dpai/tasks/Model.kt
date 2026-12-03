@@ -56,6 +56,8 @@ data class TaskPolicy(
     /** Явный выбор отправить эту задачу разрешённому проектному API-исполнителю. */
     val routeApi: Boolean = false,
     val apiRole: com.dpsmpx.dpai.accounts.ModelRole = com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER,
+    /** Шаг плана использует ветку интеграции с результатами зависимостей. */
+    val integrateDependencies: Boolean = false,
 ) {
     /** Исполнитель ревью этой задачи (D-100). */
     val reviewer: Executor get() = reviewExecutor ?: executor

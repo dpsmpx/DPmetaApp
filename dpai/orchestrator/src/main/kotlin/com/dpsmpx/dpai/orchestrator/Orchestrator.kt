@@ -811,15 +811,18 @@ class Orchestrator(
 
     /** Проверяет граф на копии состояния; одна запись публикует шаги вместе с итогом команды. */
     private fun addTaskPlan(command: Command.AddTaskPlan): Outcome<String> {
-        if (command.project != config.project || config.repository == null) {
+        if (command.project != config.project || config.repository == null || config.integrationBranch == null) {
             return Outcome.failure(DiagCode.STATE_CONFLICT, "рабочий проект плана изменился")
+        }
+        if (command.parallel && (git == null || config.worktreeRoot.isNullOrBlank() || config.worktreeRoot == config.repository.root)) {
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "для параллельных шагов нужны отдельные рабочие деревья")
         }
         val base = command.base
         if (base.objective.isBlank() || base.objective.length > 12_000 || !base.earlierChatTokens.empty) {
             return Outcome.failure(DiagCode.VALUE_INVALID, "цель плана должна содержать от 1 до 12000 знаков")
         }
         reviewsUnsupported(base.policy)?.let { return it }
-        val ordered = when (val plan = TaskPlan.order(command.steps)) {
+        val ordered = when (val plan = TaskPlan.schedule(command.steps, base.scope, command.parallel)) {
             is Outcome.Failure -> return plan
             is Outcome.Success -> plan.value
         }
@@ -827,13 +830,14 @@ class Orchestrator(
         val created = linkedMapOf<String, TaskId>()
         val events = mutableListOf<TaskEvent>()
         var candidate = tasks
+        val policy = base.policy.copy(integrateDependencies = true)
         fun accept(outcome: Outcome<List<TaskEvent>>): Outcome<Unit> = outcome.map { batch ->
             events.addAll(batch)
             candidate = Tasks.applyAll(candidate, batch)
         }
 
         for (step in ordered) {
-            val scope = step.scope.ifEmpty { base.scope }
+            val scope = step.scope
             if (base.scope.isNotEmpty() && !base.scope.containsAll(scope)) {
                 return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "${step.slug}: путь выходит за согласованную область плана")
             }
@@ -845,8 +849,8 @@ class Orchestrator(
                 return Outcome.failure(DiagCode.TASK_DUPLICATE, "${step.slug}: такая задача уже в очереди")
             }
             val id = ids.next(IdKinds.TASK)
-            val dependencies = base.dependencies + step.after.map(created::getValue) + listOfNotNull(created.values.lastOrNull())
-            (accept(tasksLogic.create(candidate, id, step.title, objective, base.priority, at, dependencies, taskPolicy = base.policy))
+            val dependencies = base.dependencies + step.after.map(created::getValue)
+            (accept(tasksLogic.create(candidate, id, step.title, objective, base.priority, at, dependencies, taskPolicy = policy))
                 as? Outcome.Failure)?.let { return it }
             if (scope.isNotEmpty()) (accept(Tasks.setScope(candidate, id, scope, at)) as? Outcome.Failure)?.let { return it }
             (accept(tasksLogic.enqueue(candidate, id, at)) as? Outcome.Failure)?.let { return it }
@@ -1047,6 +1051,7 @@ class Orchestrator(
             t.excludedSlot != null || pinned(task) != null || t.lastReason == DiagCode.CHAT_POLL_WAITING ||
             openSessions(task).isNotEmpty() || apiRecoveryReason(task) != null ||
             !apiRouteOverlapAllows(t)) return denied("задача не допускает новый API-ход")
+        (taskPlanBase(t) as? Outcome.Failure)?.let { return it }
         if (t.policy.maxBudgetUsdCents != null)
             return denied("API-провайдер не обеспечивает жёсткий денежный лимит")
         val scope = t.scope ?: return denied("нужна явная область записи")
@@ -1115,6 +1120,10 @@ class Orchestrator(
         val store = documents ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет хранилища API-намерений")
         val g = git ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "нет Git для подготовки API-задачи")
         val task = plan.task.id
+        val worktreeBase = when (val base = taskPlanBase(plan.task)) {
+            is Outcome.Failure -> return base
+            is Outcome.Success -> base.value ?: config.integrationBranch?.let { "refs/heads/$it" }
+        }
         val session = ids.next(IdKinds.SESSION)
         val reservation = when (val reserved = aiAdmission.prepareApi("task:" + session.value, plan.model, plan.modeRevision)) {
             is Outcome.Failure -> return reserved
@@ -1127,7 +1136,7 @@ class Orchestrator(
                 is Outcome.Success -> c.value
             }
             commitSessions(created.events)
-            val path = prepareWorktree(task, session, config.integrationBranch?.let { "refs/heads/" + it })
+            val path = prepareWorktree(task, session, worktreeBase)
             val tree = taskWorktree(task)
             if (path == null || tree == null || tree.owner != session || tree.path != path ||
                 tree.path == config.repository?.root || tree.branch == config.integrationBranch) {
@@ -2001,6 +2010,14 @@ class Orchestrator(
     private fun launch(task: TaskId, planned: ExecutionTargetId) {
         if (modelAdmissionWaiting(task)) return
         val t = tasks.tasks.getValue(task)
+        val worktreeBase = when (val base = taskPlanBase(t)) {
+            is Outcome.Success -> base.value
+            is Outcome.Failure -> {
+                val reason = base.errors.first()
+                waiting(task, reason.message, reason.code)
+                return
+            }
+        }
         val session = ids.next(IdKinds.SESSION)
         val pollOrigin = if (t.lastReason == DiagCode.CHAT_POLL_WAITING) lastWork(task) ?: return else null
         val poll = if (pollOrigin != null) {
@@ -2144,7 +2161,7 @@ class Orchestrator(
                 ok(sessionsLogic.create(sessions, accounts, session, "task:${task.value}:attempt:$attempt", task, slot, target, provider, clock.now(), continues?.id), "сессия задачи $task не создана")
                     ?.also { commitSessions(it.events) }
             } ?: return releaseLease(session)
-            val workDir = prepareWorktree(task, session) ?: return failLaunch(task, session, DiagCode.WORKTREE_MISSING)
+            val workDir = prepareWorktree(task, session, worktreeBase) ?: return failLaunch(task, session, DiagCode.WORKTREE_MISSING)
             val window = sessions.sessions.values.filter { it.task == task && it.review == null }.mapNotNull { it.usage.contextWindow }.maxOrNull()
             // Версия, которую видела продолжаемая сессия (а не последняя собранная); неизвестна — полный prompt.
             val seen = if (plan.mode == PromptMode.DELTA) continues?.let { sentContext(task, it) } else null
@@ -2290,7 +2307,38 @@ class Orchestrator(
 
     private fun releaseLease(session: SessionId) = commitAccounts(accountsLogic.release(accounts, session, clock.now()).valueOrNull().orEmpty())
 
-    /** Дерево задачи: своё, одно на задачу, захвачено сессией (ТЗ, §29, §118). Без репозитория — каталог проекта не задан. */
+    /** Проверяет фактическую историю Git, в том числе если ветку интеграции обновили вне студии. */
+    private fun taskPlanBase(task: TaskRecord): Outcome<String?> {
+        if (!task.policy.integrateDependencies) return Outcome.success(null)
+        fun denied(message: String) = Outcome.failure(DiagCode.STATE_CONFLICT, message, "task ${task.id}")
+        val root = config.repository?.root ?: return denied("для шага плана нужен репозиторий")
+        val branch = config.integrationBranch ?: return denied("для шага плана нужна ветка интеграции")
+        val g = git ?: return denied("Git проекта сейчас недоступен")
+        val head = g.run(GitOp.REV_PARSE, root, listOf("refs/heads/$branch")).valueOrNull()
+            ?.stdout?.singleOrNull()?.trim()?.takeIf(TaskCommit.HASH::matches)
+            ?: return denied("ветка интеграции $branch недоступна")
+        val existing = taskWorktree(task.id)
+        val treeHead = existing?.let { tree ->
+            g.run(GitOp.HEAD, tree.path).valueOrNull()?.stdout?.singleOrNull()?.trim()?.takeIf(TaskCommit.HASH::matches)
+                ?: return denied("не удалось сверить рабочее дерево шага")
+        }
+        fun contains(tip: String, commit: String): Boolean = tip == commit ||
+            g.run(GitOp.MERGE_BASE, root, listOf(tip, commit)).valueOrNull()?.stdout?.singleOrNull()?.trim() == commit
+        for (dependency in task.dependencies.sortedBy { it.value }) {
+            val commit = mergesState.commits[dependency]?.commit
+            if (commit == null) {
+                if (taskWorktree(dependency) != null) return denied("у задачи «${taskTitle(dependency)}» нет записанного коммита")
+                continue
+            }
+            if (!contains(head, commit)) return denied("шаг ждёт результата задачи «${taskTitle(dependency)}» в ветке $branch")
+            if (treeHead != null && !contains(treeHead, commit)) {
+                return denied("рабочее дерево шага не содержит проверенный коммит задачи «${taskTitle(dependency)}»")
+            }
+        }
+        return Outcome.success(head)
+    }
+
+    /** Дерево задачи: своё, одно на задачу, захвачено сессией (ТЗ, §29, §118). Без репозитория — каталог проекта. */
     private fun prepareWorktree(task: TaskId, session: SessionId, startRef: String? = null): String? {
         val repo = config.repository ?: return config.worktreeRoot ?: "."
         val g = git ?: return null

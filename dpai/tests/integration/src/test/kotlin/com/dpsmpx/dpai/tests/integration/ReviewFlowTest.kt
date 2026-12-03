@@ -39,6 +39,7 @@ import com.dpsmpx.dpai.orchestrator.Orchestrator
 import com.dpsmpx.dpai.orchestrator.ProjectConfig
 import com.dpsmpx.dpai.orchestrator.TargetSlot
 import com.dpsmpx.dpai.orchestrator.commands.Command
+import com.dpsmpx.dpai.orchestrator.commands.TaskPlan
 import com.dpsmpx.dpai.orchestrator.control.ControlSnapshot
 import com.dpsmpx.dpai.orchestrator.git.GitService
 import com.dpsmpx.dpai.orchestrator.review.Review
@@ -167,6 +168,40 @@ class ReviewFlowTest {
     private fun Orchestrator.run(c: Command) = submit(c).also { runCommands() }.get()
 
     private fun reviewRequests() = started.filter { (s, _) -> orchestrator.sessions.sessions[s]?.review != null }
+
+    @Test
+    fun planStepStartsFromIntegratedPredecessor() {
+        setUp()
+        work += MockScenario.SLOW_OUTPUT
+        val plan = Command.AddTaskPlan(
+            orchestrator.projectConfig.project,
+            Command.AddTask("План", "Дополнить справку и проверить"),
+            listOf(TaskPlan.Step("guide", "Обновить справку", setOf("README.md"), emptySet()),
+                TaskPlan.Step("check", "Проверить новую справку", setOf("test.md"), setOf("guide"))),
+            "plan-with-integration",
+        )
+        assertEquals(OperationStatus.SUCCEEDED, orchestrator.run(plan).status)
+        val first = orchestrator.tasks.tasks.values.single { it.title == "Обновить справку" }.id
+        val second = orchestrator.tasks.tasks.values.single { it.title == "Проверить новую справку" }.id
+        orchestrator.tick()
+        assertEquals(TaskState.RUNNING, task(first).state)
+        File(assertNotNull(orchestrator.taskWorktree(first)).path, "README.md").appendText("обновлено\n")
+        runUntilQuiet()
+        assertEquals(TaskState.DONE, task(first).state)
+        assertTrue(orchestrator.sessions.sessions.values.none { it.task == second },
+            "второй шаг запустился до слияния: ${orchestrator.mergesState.commits[first]}, ${orchestrator.problems.map { it.message }}")
+        assertTrue(orchestrator.waitingReason(second)?.contains("Обновить справку") == true)
+        assertEquals("проект\n", File(repo.root, "README.md").readText())
+
+        val request = orchestrator.pendingRequests().single { it.purpose == "task.merge" && it.task == first }
+        val merged = orchestrator.answer(request.id, "merge", null, request.hash, "автор")
+        assertEquals(OperationStatus.SUCCEEDED, merged.status, merged.diagnostics.toString())
+        work += MockScenario.SLOW_OUTPUT
+        orchestrator.tick()
+        val tree = assertNotNull(orchestrator.taskWorktree(second))
+        assertEquals("проект\nобновлено\n", File(tree.path, "README.md").readText())
+        assertEquals(TaskState.RUNNING, task(second).state)
+    }
 
     @Test
     fun agentCommunicationKeepsDecisionAndEvidenceAcrossRestart() {

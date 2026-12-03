@@ -268,6 +268,7 @@ object TaskCodec {
         "routingFacts" to (p.routingFacts.takeUnless { it.empty }?.json() ?: JsonNull),
         "routeApi" to (if (p.routeApi) com.dpsmpx.dpai.core.serialization.JsonBool(true) else JsonNull),
         "apiRole" to (p.apiRole.takeUnless { it == com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER }?.let { JsonString(it.name) } ?: JsonNull),
+        "integrateDependencies" to (if (p.integrateDependencies) com.dpsmpx.dpai.core.serialization.JsonBool(true) else JsonNull),
     )
 
     private fun readPolicy(f: JsonFields): TaskPolicy? {
@@ -297,12 +298,14 @@ object TaskCodec {
         val routingFacts = f.optObj("routingFacts")?.let(TaskFactsDraft::read) ?: TaskFactsDraft()
         val routeApi = if (f.has("routeApi")) f.boolean("routeApi") ?: false else false
         val apiRole = f.optString("apiRole")
+        val integrateDependencies = f.has("integrateDependencies") && f.boolean("integrateDependencies") == true
         f.finish()
         if (maxRetries == null || backoff == null || maxCont == null || timeout == null) return null
         return runCatching {
             TaskPolicy(maxRetries, backoff.milliseconds, maxCont, timeout.milliseconds, budget, taskClass, model, effort, reviews, executor,
                 reviewExecutor, minimumDifficulty, routingFacts, routeApi,
-                apiRole?.let(com.dpsmpx.dpai.accounts.ModelRole::valueOf) ?: com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER)
+                apiRole?.let(com.dpsmpx.dpai.accounts.ModelRole::valueOf) ?: com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER,
+                integrateDependencies)
         }.getOrNull()
             ?: null.also { f.diagnostics.error(DiagCode.VALUE_INVALID, "политика задачи недопустима", f.path) }
     }

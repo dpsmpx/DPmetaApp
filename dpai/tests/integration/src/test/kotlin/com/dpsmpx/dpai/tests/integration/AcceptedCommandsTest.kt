@@ -136,6 +136,32 @@ class AcceptedCommandsTest {
     }
 
     @Test
+    fun planOnlyParallelizesKnownDisjointWork() {
+        val steps = listOf(
+            TaskPlan.Step("ui", "Изменить экран", setOf("app/ui/Home.kt"), emptySet()),
+            TaskPlan.Step("docs", "Написать справку", setOf("docs/usage.md"), emptySet()),
+            TaskPlan.Step("tests", "Дополнить проверку", setOf("app/ui"), emptySet()),
+            TaskPlan.Step("build", "Обновить сборку", setOf("build.gradle.kts"), emptySet()),
+        )
+        val sequential = TaskPlan.schedule(steps, emptySet(), false).valueOrNull()!!.associate { it.slug to it.after }
+        assertEquals(setOf("ui"), sequential["docs"])
+        val parallel = TaskPlan.schedule(steps, emptySet(), true).valueOrNull()!!.associate { it.slug to it.after }
+        assertEquals(emptySet(), parallel["docs"])
+        assertEquals(setOf("ui"), parallel["tests"])
+        assertEquals(setOf("ui", "docs", "tests"), parallel["build"])
+        val cycles = listOf(steps[0].copy(after = setOf("docs")), steps[1].copy(after = setOf("ui")))
+        assertEquals(DiagCode.DEPENDENCY_CYCLE, TaskPlan.schedule(cycles, emptySet(), true).diagnostics.first().code)
+    }
+
+    @Test
+    fun modelSuggestionMustBeAValidDraft() {
+        val draft = "fix | Обновить справку | README.md |\nverify | Проверить ссылки | docs/usage.md | fix"
+        assertEquals(draft, TaskPlan.suggestion("```text\n$draft\n```").valueOrNull())
+        assertEquals("достаточно изменить строку", TaskPlan.suggestion("ONE | достаточно изменить строку").diagnostics.first().message)
+        assertIs<Outcome.Failure>(TaskPlan.suggestion(draft.replace("| fix", "| missing")))
+    }
+
+    @Test
     fun answerAndFactOfShowingAreNotRekeyed() {
         val o = boot()
         // Факт показа запроса — не решение человека: в журнал как принятая не пишется.

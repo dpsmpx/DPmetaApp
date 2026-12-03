@@ -63,6 +63,7 @@ object CommandCodec {
             is Command.AddTaskPlan -> {
                 id("project", c.project)
                 f["base"] = encode(c.base)
+                if (c.parallel) f["parallel"] = JsonBool(true)
                 f["steps"] = JsonArray(c.steps.map { step ->
                     JsonObject.of(
                         "code" to JsonString(step.slug), "title" to JsonString(step.title),
@@ -188,6 +189,7 @@ object CommandCodec {
             }
             "task.plan.add" -> {
                 val project = f.string("project")?.let { IdKinds.PROJECT.parse(it).valueOrNull() }
+                val parallel = f.has("parallel") && f.boolean("parallel") == true
                 val base = (f.raw("base") as? JsonObject)?.takeIf { (it["command"] as? JsonString)?.value == "task.add" }?.let {
                     decode(it, by).valueOrNull()?.command as? Command.AddTask
                 }
@@ -206,7 +208,7 @@ object CommandCodec {
                 if (project == null || base == null || key == null || steps.size != items.size || steps.isEmpty()) {
                     d.error(DiagCode.VALUE_INVALID, "план задач неполон", "$")
                     null
-                } else Command.AddTaskPlan(project, base, steps, key)
+                } else Command.AddTaskPlan(project, base, steps, key, parallel)
             }
             "task.scope" -> task()?.let { t -> strings("scope", required = true)?.let { Command.SetScope(t, it.toSet(), key) } }
             "task.dependencies" -> task()?.let { t -> taskIds("dependsOn", required = true)?.let { Command.SetDependencies(t, it, key) } }

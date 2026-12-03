@@ -73,16 +73,31 @@ class AutomationSourcesTest {
         assertTrue(EnvironmentAutomations.describe(true, false, "/project").none { it.available })
     }
 
-    @Test fun sharedDefaultsKeepTheFormerApiBehavior() {
+    @Test fun defaultCmakeCheckRejectsAnEmptyTestSuite() {
         val root = dir.toFile()
         root.resolve("CMakeLists.txt").writeText("project(sample)")
         val check = ProjectProfileDefaults.default(LocalTree(dir), ManualProfileKind.CHECK)!!
         assertEquals("ctest", check.steps.last().command.first())
+        assertTrue("--no-tests=error" in check.steps.last().command)
         assertEquals(2, ProjectProfileDefaults.default(LocalTree(dir), ManualProfileKind.BUILD)!!.steps.size)
         assertEquals(null, ProjectProfileDefaults.default(LocalTree(dir), ManualProfileKind.DEPENDENCIES))
         root.resolve("CMakeLists.txt").delete()
         root.resolve("Makefile").writeText("all:\n\ttrue\n")
         assertEquals(null, ProjectProfileDefaults.default(LocalTree(dir), ManualProfileKind.CHECK))
+    }
+
+    @Test fun pythonUsesTheConfiguredRunnerAndChecksTestsDirectory() {
+        val config = dir.resolve("pyproject.toml").toFile()
+        config.writeText("[project]\nname = \"sample\"\n[tool.pytest.ini_options]\n")
+        dir.resolve("tests").toFile().mkdir()
+        val tree = LocalTree(dir)
+        val pytest = ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK)!!.steps.single().command
+        assertEquals(listOf("python3", "-m", "pytest", "-q"), pytest)
+        config.writeText("[project]\nname = \"sample\"\n")
+        val unittest = ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK, TargetPlatform.WINDOWS)!!.steps.single().command
+        assertEquals(listOf("python", "-c"), unittest.take(2))
+        assertTrue("countTestCases()" in unittest[2])
+        assertEquals("tests", unittest.last())
     }
 
     @Test fun windowsDefaultsUseItsWrapperWhenBothWrappersExist() {
