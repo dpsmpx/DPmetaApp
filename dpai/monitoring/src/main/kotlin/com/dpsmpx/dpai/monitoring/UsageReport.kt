@@ -221,13 +221,16 @@ data class UsageReport(
             return UsageReport(
                 sessions = all.size,
                 turns = u.sumOf { it.turns },
-                unknownTurns = u.sumOf { it.unknownTurns },
+                unknownTurns = all.sumOf { s ->
+                    val awaiting = if (s.apiModel == null) 0 else (s.turn - s.usage.turns - s.usage.unknownTurns).coerceAtLeast(0)
+                    s.usage.unknownTurns + awaiting
+                },
                 inputTokens = u.sumOf { it.inputTokens },
                 outputTokens = u.sumOf { it.outputTokens },
                 cacheReadTokens = u.sumOf { it.cacheReadTokens },
                 cacheCreationTokens = u.sumOf { it.cacheCreationTokens },
                 thinkingTokens = u.sumOf { it.thinkingTokens },
-                apiCalls = u.sumOf { it.apiCalls },
+                apiCalls = all.sumOf { s -> if (s.apiModel == null) s.usage.apiCalls else maxOf(s.turn.toLong(), s.usage.apiCalls) },
                 subagents = u.sumOf { it.subagents },
                 costUsd = u.fold(BigDecimal.ZERO) { acc, x -> acc + x.costUsd },
                 costEstimated = u.any { it.costEstimated },

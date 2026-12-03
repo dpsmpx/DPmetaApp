@@ -67,7 +67,7 @@ class UsageReportTest {
         assertEquals(listOf(a to 10_500L), r.topTasks)
         val text = r.render()
         assertTrue("+1 без итога: суммы — нижняя граница" in text, text)
-        assertTrue("(оценка по прейскуранту)" in text && "## Контекст (оценка оркестратора)" in text)
+        assertTrue("(оценка)" in text && "## Контекст (оценка оркестратора)" in text)
     }
 
     /**
