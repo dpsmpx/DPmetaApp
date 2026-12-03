@@ -58,8 +58,8 @@ internal fun TaskEconomyDialog(model: DemoModel, project: ProjectEntry, dismiss:
     val scope = rememberCoroutineScope()
     var mode by rememberSaveable(project.project.value) { mutableStateOf(p.mode) }
     var fields by rememberSaveable(project.project.value) {
-        mutableStateOf(arrayListOf(p.taskCalls, p.sessionCalls, p.projectCalls, p.accountCalls, p.providerCalls,
-            p.taskTokens, p.projectTokens, p.auditReserve.takeIf { it > 0 }).mapTo(ArrayList()) { it?.toString().orEmpty() })
+        mutableStateOf(listOf(p.taskCalls, p.sessionCalls, p.projectCalls, p.accountCalls, p.providerCalls,
+            p.taskTokens, p.projectTokens, p.auditReserve.takeIf { it > 0 }).map { it?.toString().orEmpty() })
     }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -86,7 +86,9 @@ internal fun TaskEconomyDialog(model: DemoModel, project: ProjectEntry, dismiss:
                 Text(stringResource(R.string.task_economy_hint), style = MaterialTheme.typography.bodySmall)
                 limits.forEachIndexed { index, label ->
                     OutlinedTextField(fields[index], { value ->
-                        if (value.length < 20 && value.all { it in '0'..'9' }) fields = ArrayList(fields).apply { set(index, value) }
+                        if (value.length < 20 && value.all { it in '0'..'9' }) {
+                            fields = fields.mapIndexed { i, previous -> if (i == index) value else previous }
+                        }
                     }, Modifier.fillMaxWidth(), enabled = !busy, label = { Text(stringResource(label)) },
                         singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 }

@@ -445,5 +445,5 @@
     <string name="task_economy_work">Работа и доработки</string>
     <string name="task_economy_primary">Первичный аудит</string>
     <string name="task_economy_expert">Экспертный аудит</string>
-    <string name="task_economy_phase">%1$s · %2$d обр. · %3$s ток. · %4$d с</string>
+    <string name="task_economy_phase">%1$s · обращений %2$d · токенов %3$s · %4$d с</string>
 </resources>

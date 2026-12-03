@@ -456,5 +456,5 @@
     <string name="task_economy_work">Implementation and rework</string>
     <string name="task_economy_primary">Primary audit</string>
     <string name="task_economy_expert">Expert audit</string>
-    <string name="task_economy_phase">%1$s · %2$d calls · %3$s tokens · %4$d s</string>
+    <string name="task_economy_phase">%1$s · calls %2$d · tokens %3$s · %4$d s</string>
 </resources>
