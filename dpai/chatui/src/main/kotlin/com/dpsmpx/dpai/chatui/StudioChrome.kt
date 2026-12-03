@@ -1,6 +1,7 @@
 package com.dpsmpx.dpai.chatui
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -34,13 +35,15 @@ fun StudioBar(content: @Composable () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StudioDrawerSheet(content: @Composable () -> Unit) {
-    ModalDrawerSheet(Modifier.widthIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-        Text(
-            "DP_IDE",
-            Modifier.padding(start = 28.dp, end = StudioLayout.large, top = StudioLayout.large, bottom = StudioLayout.large),
-            style = MaterialTheme.typography.titleMedium,
-        )
-        content()
+    ModalDrawerSheet(Modifier.widthIn(max = 320.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text(
+                "DP_IDE",
+                Modifier.padding(start = 28.dp, end = StudioLayout.large, top = StudioLayout.large, bottom = StudioLayout.large),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            content()
+        }
     }
 }
 
