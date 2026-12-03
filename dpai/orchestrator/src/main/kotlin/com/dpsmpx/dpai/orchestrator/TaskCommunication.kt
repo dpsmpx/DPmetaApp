@@ -28,6 +28,7 @@ import com.dpsmpx.dpai.security.Origin
 import com.dpsmpx.dpai.sessions.SessionRecord
 import com.dpsmpx.dpai.storage.journal.EventJournal
 import com.dpsmpx.dpai.storage.journal.JournalSegmentUnreadable
+import java.io.IOException
 
 private const val ORCHESTRATOR = "orchestrator"
 private const val OWNER = "owner"
@@ -103,6 +104,8 @@ internal class TaskCommunication(private val project: ProjectId, private val jou
             Outcome.success(messages.toList())
         } catch (_: JournalSegmentUnreadable) {
             Outcome.failure(DiagCode.JOURNAL_CORRUPTED, "история сообщений задачи повреждена")
+        } catch (_: IOException) {
+            Outcome.failure(DiagCode.STORAGE_IO_FAILED, "журнал сообщений задачи временно недоступен")
         } catch (_: IllegalArgumentException) {
             Outcome.failure(DiagCode.STORAGE_CORRUPTED, "сообщение задачи не соответствует формату")
         } catch (_: ClassCastException) {

@@ -66,6 +66,26 @@ data class AgentMessage(
         require(CanonicalJson.write(data).length <= MAX_DATA)
         require(type != AgentMessageType.CONTEXT_REQUEST || origin == Origin.MODEL)
         require(type != AgentMessageType.DECISION_APPROVED && type != AgentMessageType.DECISION_REJECTED || origin == Origin.USER)
+        require(validData())
+    }
+
+    private fun validData(): Boolean {
+        fun text(key: String) = (data[key] as? JsonString)?.value
+        fun requestId() = text("request")?.let { IdKinds.REQUEST.parse(it).isSuccess } == true
+        return when (type) {
+            AgentMessageType.TASK_ASSIGNED, AgentMessageType.REVIEW_REQUEST -> text("role") in ROLES
+            AgentMessageType.TASK_ACCEPTED -> text("to") == "RUNNING"
+            AgentMessageType.CONTEXT_REQUEST -> !text("reason").isNullOrBlank() && data["messages"] is JsonArray
+            AgentMessageType.IMPLEMENTATION_RESULT -> data.fields.keys.any { it in RESULT_FIELDS }
+            AgentMessageType.REVIEW_RESULT -> text("role") in setOf("CODE", "SECURITY")
+            AgentMessageType.TEST_RESULT -> text("verdict") in setOf("PASSED", "FAILED", "INCOMPLETE", "WAIVED")
+            AgentMessageType.BLOCKER -> data.fields.isNotEmpty()
+            AgentMessageType.DECISION_REQUEST -> requestId() && data["options"] is JsonArray
+            AgentMessageType.DECISION_APPROVED, AgentMessageType.DECISION_REJECTED -> requestId() && !text("selected").isNullOrBlank()
+            AgentMessageType.TASK_COMPLETED -> text("to") == "DONE"
+            AgentMessageType.TASK_FAILED -> text("to") in setOf("FAILED", "CANCELLED")
+            AgentMessageType.DELIVERY -> ((data["turn"] as? JsonNumber)?.toLongExact() ?: 0) > 0 && evidence.isNotEmpty()
+        }
     }
 
     fun json() = JsonObject.of(
@@ -82,6 +102,7 @@ data class AgentMessage(
         private val FIELDS = setOf("format", "version", "id", "project", "task", "sender", "recipient", "revision",
             "correlation", "at", "type", "status", "origin", "data", "evidence")
         private val ROLES = setOf("IMPLEMENTER", "ARCHITECT", "DEBUGGER", "RESEARCHER", "COORDINATOR", "REVIEWER", "AUDITOR", "NEXT")
+        private val RESULT_FIELDS = setOf("commit", "summary", "requirements", "remaining", "decisions", "reason")
 
         fun correlationFor(task: TaskId): CorrelationId =
             requireNotNull(IdKinds.CORRELATION.parse("cor_" + task.value.substringAfter('_')).valueOrNull())

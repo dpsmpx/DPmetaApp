@@ -194,6 +194,8 @@ class ReviewFlowTest {
         assertTrue(com.dpsmpx.dpai.contexts.AgentMessage.read(com.dpsmpx.dpai.core.serialization.JsonObject(
             decision.json().fields + ("version" to com.dpsmpx.dpai.core.serialization.JsonNumber.of(99)))) is Outcome.Failure)
         assertTrue(orchestrator.agentContext(task)?.content?.contains("Оставить JSON") == true)
+        work += MockScenario.SLOW_OUTPUT
+        orchestrator.run(Command.Hold(other))
         orchestrator.tick()
         assertTrue(started.any { (s, r) -> orchestrator.sessions.sessions[s]?.task == task && "Оставить JSON" in r.prompt })
         val tree = requireNotNull(orchestrator.taskWorktree(task))
@@ -203,7 +205,9 @@ class ReviewFlowTest {
         val tested = messages.single { it.type == com.dpsmpx.dpai.contexts.AgentMessageType.TEST_RESULT }
         assertEquals(com.dpsmpx.dpai.contexts.AgentMessageStatus.PASSED, tested.status)
         assertTrue(tested.data["steps"] != null)
-        val implementation = messages.single { it.type == com.dpsmpx.dpai.contexts.AgentMessageType.IMPLEMENTATION_RESULT }
+        val workMessages = messages.filter { it.type == com.dpsmpx.dpai.contexts.AgentMessageType.IMPLEMENTATION_RESULT }
+        assertEquals(1, workMessages.size, "${task(task).state}, ${messages.map { it.type }}, ${orchestrator.problems.map { it.message }}")
+        val implementation = workMessages.single()
         assertTrue(implementation.evidence.any { it.reference == orchestrator.mergesState.commits[task]?.commit })
         assertTrue(messages.any { it.type == com.dpsmpx.dpai.contexts.AgentMessageType.DELIVERY &&
             it.status == com.dpsmpx.dpai.contexts.AgentMessageStatus.COMPLETED })
