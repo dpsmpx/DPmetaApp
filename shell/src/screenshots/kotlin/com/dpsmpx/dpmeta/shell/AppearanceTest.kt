@@ -1,5 +1,8 @@
 package com.dpsmpx.dpmeta.shell
 
+import com.dpsmpx.dpai.chatui.LocalStudioLook
+import com.dpsmpx.dpai.chatui.StudioAppearance
+import com.dpsmpx.dpai.chatui.StudioTheme
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -16,11 +19,9 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
-import com.dpsmpx.dpai.android.DpaiTheme
 import com.dpsmpx.dpai.android.LookCard
 import com.dpsmpx.dpai.android.Looks
 import com.dpsmpx.dpai.ui.UiLook
-import com.dpsmpx.dpmeta.app.ui.PultTheme
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -51,18 +52,18 @@ class AppearanceTest {
             val displayed = revision.value
             key(displayed) {
                 androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
-                    PultTheme {
+                    StudioTheme {
                         val scheme = MaterialTheme.colorScheme
                         val density = androidx.compose.ui.platform.LocalDensity.current
                         SideEffect { pultScheme = scheme; pultDensity = density }
                     }
-                    DpaiTheme {
+                    StudioTheme {
                         val ide = MaterialTheme.colorScheme
                         val density = androidx.compose.ui.platform.LocalDensity.current
                         val minimum = androidx.compose.ui.platform.LocalViewConfiguration.current.minimumTouchTargetSize
-                        val factor = com.dpsmpx.dpai.android.LocalUiLook.current.density.factor
+                        val factor = LocalStudioLook.current.density.factor
                         SideEffect {
-                            val native = Looks.palette(app)
+                            val native = StudioAppearance.palette(app)
                             assertEquals(pultScheme?.background, ide.background)
                             assertEquals(pultScheme?.primary, ide.primary)
                             assertEquals(pultDensity?.density, density.density)
@@ -82,7 +83,7 @@ class AppearanceTest {
         val dir = File(System.getProperty("screenshots.dir") ?: error("нет screenshots.dir"), "appearance").apply { mkdirs() }
         val hashes = mutableSetOf<String>()
         for (theme in UiLook.Theme.entries) for (presentation in UiLook.Presentation.entries) {
-            Looks.write(app, UiLook(theme = theme, accent = UiLook.Accent.WALLPAPER, text = UiLook.TextSize.XL,
+            StudioAppearance.write(app, UiLook(theme = theme, accent = UiLook.Accent.WALLPAPER, text = UiLook.TextSize.XL,
                 density = UiLook.Density.COMPACT, presentation = presentation))
             revision.value++
             repeat(5) {
@@ -90,13 +91,13 @@ class AppearanceTest {
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
             }
             assertEquals(revision.value, composed, "композиция должна обновиться после смены оформления")
-            val native = Looks.palette(app)
+            val native = StudioAppearance.palette(app)
             // Проверяем настоящий internal-адаптер Android, не расширяя продуктовый API ради теста.
             val languages = Class.forName("com.dpsmpx.dpai.android.EditorLanguages")
             val singleton = languages.getField("INSTANCE").get(null)
             check(languages.getMethod("prepare", android.content.Context::class.java).invoke(singleton, app) is com.dpsmpx.dpai.core.result.Outcome.Success<*>)
             val scheme = languages.getMethod("scheme", Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
-                com.dpsmpx.dpai.ui.AppPalette.Scheme::class.java).invoke(singleton, Looks.dark(app), true, native)
+                com.dpsmpx.dpai.ui.AppPalette.Scheme::class.java).invoke(singleton, StudioAppearance.dark(app), true, native)
             // Повторная привязка Sora сбрасывает свои цвета: палитра приложения должна сохраниться.
             val baseScheme = Class.forName("io.github.rosemoe.sora.widget.schemes.EditorColorScheme")
             baseScheme.getMethod("applyDefault").invoke(scheme)

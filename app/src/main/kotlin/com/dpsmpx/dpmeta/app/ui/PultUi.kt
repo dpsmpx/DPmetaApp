@@ -1,5 +1,10 @@
 package com.dpsmpx.dpmeta.app.ui
 
+import com.dpsmpx.dpai.chatui.StudioBar
+import com.dpsmpx.dpai.chatui.StudioDrawerItem
+import com.dpsmpx.dpai.chatui.StudioDrawerSheet
+import com.dpsmpx.dpai.chatui.StudioLayout
+import com.dpsmpx.dpai.chatui.LocalStudioLook
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -46,7 +51,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
@@ -65,8 +69,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,7 +82,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -142,92 +143,7 @@ import com.dpsmpx.dpmeta.metrics.MetricPoint
 
 /** Отступы пульта (ТЗ, §9). Цвета — не здесь: тема приложения одна (D-74), смысловые — `AppPalette`. */
 object Tokens {
-    val gap = 12.dp
-}
-
-/**
- * Тема пульта — та же, что у «AI» (D-115; D-74; UX-5): нейтральные цвета прототипа и
- * акцент из «Оформления» (файл `UiLook.PREFS`, общий с «AI»); «Обои телефона» —
- * цвета обоев (Android 12+). Тема, размер текста и плотность — оттуда же.
- */
-private val LocalPultLook = androidx.compose.runtime.staticCompositionLocalOf { com.dpsmpx.dpai.ui.UiLook() }
-
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable
-fun PultTheme(content: @Composable () -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    val prefs = remember(context) { context.getSharedPreferences(com.dpsmpx.dpai.ui.UiLook.PREFS, android.content.Context.MODE_PRIVATE) }
-    var look by remember { mutableStateOf(com.dpsmpx.dpai.ui.UiLook.fromMap(prefs.all)) }
-    androidx.compose.runtime.DisposableEffect(prefs) {
-        // Слушатель держится ссылкой: SharedPreferences хранит слабую.
-        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { p, _ -> look = com.dpsmpx.dpai.ui.UiLook.fromMap(p.all) }
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-    val dark = look.dark(isSystemInDarkTheme())
-    val adaptive = if (look.accent == com.dpsmpx.dpai.ui.UiLook.Accent.WALLPAPER && android.os.Build.VERSION.SDK_INT >= 31) {
-        val dynamic = if (dark) androidx.compose.material3.dynamicDarkColorScheme(context) else androidx.compose.material3.dynamicLightColorScheme(context)
-        dynamic.primary.toArgb().toLong() and 0xffffffffL
-    } else null
-    val scheme = schemeOf(look.palette(dark, adaptive), dark)
-    val view = androidx.compose.ui.platform.LocalView.current
-    if (!view.isInEditMode) {
-        androidx.compose.runtime.SideEffect {
-            // Значки строки состояния — под выбранную тему, а не под тему телефона.
-            (view.context as? android.app.Activity)?.window?.let { w ->
-                androidx.core.view.WindowCompat.getInsetsController(w, view).apply {
-                    isAppearanceLightStatusBars = !dark
-                    isAppearanceLightNavigationBars = !dark
-                }
-            }
-        }
-    }
-    val d = androidx.compose.ui.platform.LocalDensity.current
-    // Плотность сжимает dp, размер текста — только sp (как у «AI»).
-    val density = androidx.compose.ui.unit.Density(d.density * look.density.factor, d.fontScale * look.text.factor / look.density.factor)
-    val original = androidx.compose.ui.platform.LocalViewConfiguration.current
-    val minimum = (48f / look.density.factor).dp
-    val config = remember(original, minimum) { object : androidx.compose.ui.platform.ViewConfiguration by original {
-        override val minimumTouchTargetSize = androidx.compose.ui.unit.DpSize(minimum, minimum)
-    } }
-    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides density,
-        LocalPultLook provides look, androidx.compose.ui.platform.LocalViewConfiguration provides config,
-        androidx.compose.material3.LocalMinimumInteractiveComponentSize provides minimum) {
-        MaterialTheme(colorScheme = scheme, content = content)
-    }
-}
-
-/**
- * Схема Material 3 из ролей `AppPalette.Scheme`. Копия `schemeOf` оболочки «AI»
- * (`dpai/android/…/Look.kt`, пульт от неё не зависит): новая роль — в обе.
- */
-private fun schemeOf(p: com.dpsmpx.dpai.ui.AppPalette.Scheme, dark: Boolean): ColorScheme {
-    fun c(v: Long) = Color(v)
-    return if (dark) {
-        darkColorScheme(
-            primary = c(p.primary), onPrimary = c(p.onPrimary), primaryContainer = c(p.primaryContainer), onPrimaryContainer = c(p.onPrimaryContainer),
-            secondary = c(p.secondary), onSecondary = c(p.onSecondary), secondaryContainer = c(p.secondaryContainer), onSecondaryContainer = c(p.onSecondaryContainer),
-            tertiary = c(p.tertiary), onTertiary = c(p.onTertiary), tertiaryContainer = c(p.tertiaryContainer), onTertiaryContainer = c(p.onTertiaryContainer),
-            background = c(p.background), onBackground = c(p.onBackground), surface = c(p.surface), onSurface = c(p.onSurface),
-            surfaceVariant = c(p.surfaceVariant), onSurfaceVariant = c(p.onSurfaceVariant), outline = c(p.outline), outlineVariant = c(p.outlineVariant),
-            error = c(p.error), onError = c(p.onError), errorContainer = c(p.errorContainer), onErrorContainer = c(p.onErrorContainer),
-            surfaceContainerLowest = c(p.surfaceContainerLowest), surfaceContainerLow = c(p.surfaceContainerLow), surfaceContainer = c(p.surfaceContainer),
-            surfaceContainerHigh = c(p.surfaceContainerHigh), surfaceContainerHighest = c(p.surfaceContainerHighest),
-            inverseSurface = c(p.inverseSurface), inverseOnSurface = c(p.inverseOnSurface), inversePrimary = c(p.inversePrimary),
-        )
-    } else {
-        lightColorScheme(
-            primary = c(p.primary), onPrimary = c(p.onPrimary), primaryContainer = c(p.primaryContainer), onPrimaryContainer = c(p.onPrimaryContainer),
-            secondary = c(p.secondary), onSecondary = c(p.onSecondary), secondaryContainer = c(p.secondaryContainer), onSecondaryContainer = c(p.onSecondaryContainer),
-            tertiary = c(p.tertiary), onTertiary = c(p.onTertiary), tertiaryContainer = c(p.tertiaryContainer), onTertiaryContainer = c(p.onTertiaryContainer),
-            background = c(p.background), onBackground = c(p.onBackground), surface = c(p.surface), onSurface = c(p.onSurface),
-            surfaceVariant = c(p.surfaceVariant), onSurfaceVariant = c(p.onSurfaceVariant), outline = c(p.outline), outlineVariant = c(p.outlineVariant),
-            error = c(p.error), onError = c(p.onError), errorContainer = c(p.errorContainer), onErrorContainer = c(p.onErrorContainer),
-            surfaceContainerLowest = c(p.surfaceContainerLowest), surfaceContainerLow = c(p.surfaceContainerLow), surfaceContainer = c(p.surfaceContainer),
-            surfaceContainerHigh = c(p.surfaceContainerHigh), surfaceContainerHighest = c(p.surfaceContainerHighest),
-            inverseSurface = c(p.inverseSurface), inverseOnSurface = c(p.inverseOnSurface), inversePrimary = c(p.inversePrimary),
-        )
-    }
+    val gap = StudioLayout.medium
 }
 
 /** Состояние экрана, которое держит активность: срез, лента, строка о синхронизации, есть ли токен. */
@@ -437,7 +353,6 @@ private val Screens.Entry.icon: Int get() = when (this) {
 }
 
 /** Ширина левой панели (D-112): на планшете — не во весь экран. */
-private val DRAWER_WIDTH = 320.dp
 
 /** Широкий экран (UX-24): от этой ширины — две панели «проекты | карточка». */
 private val WIDE = 600.dp
@@ -673,29 +588,21 @@ fun PultApp(
     androidx.compose.material3.ModalNavigationDrawer(
         drawerState = drawer,
         drawerContent = {
-            androidx.compose.material3.ModalDrawerSheet(Modifier.widthIn(max = DRAWER_WIDTH)) {
-                Text("DP_IDE", Modifier.padding(horizontal = 28.dp, vertical = 16.dp), style = MaterialTheme.typography.titleMedium)
+            StudioDrawerSheet {
                 // Порядок — Screens.panelItems: тот же, что сверяет тест панели.
                 for (e in Screens.panelItems(ai = onAi != null)) {
                     val section = e.section
-                    androidx.compose.material3.NavigationDrawerItem(
-                        label = { Text(e.title) },
-                        icon = { Icon(painterResource(e.icon), contentDescription = null) },
-                        selected = section != null && tab == section,
-                        onClick = {
-                            scope.launch { drawer.close() }
-                            when {
-                                // Касание открытого — к его началу, другого — туда, где оставили.
-                                section != null -> {
-                                    if (section == Section.MORE) settingsQuery = ""
-                                    if (tab == section) stacks[section] = emptyList() else tab = section
-                                }
-                                e == Screens.Entry.IDE -> onIde?.invoke()
-                                else -> onAi?.invoke(false)
+                    StudioDrawerItem(e.title, e.icon, section != null && tab == section) {
+                        scope.launch { drawer.close() }
+                        when {
+                            section != null -> {
+                                if (section == Section.MORE) settingsQuery = ""
+                                if (tab == section) stacks[section] = emptyList() else tab = section
                             }
-                        },
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                    )
+                            e == Screens.Entry.IDE -> onIde?.invoke()
+                            else -> onAi?.invoke(false)
+                        }
+                    }
                 }
             }
         },
@@ -850,7 +757,7 @@ fun PultApp(
  */
 @Composable
 private fun Header(title: String, view: PultView, onSync: () -> Unit, onCancel: () -> Unit, onMenu: () -> Unit, tabs: (@Composable () -> Unit)? = null, onReport: (() -> Unit)? = null) {
-    Surface(tonalElevation = 3.dp) {
+    StudioBar {
         // Сверху — строка состояния, сбоку — вырез в альбомной ориентации (UX-24).
         Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -1064,7 +971,7 @@ private fun Projects(groups: List<Screens.Group>, selected: String? = null, onOp
                         }
                         Text(
                             r.working,
-                            color = if (r.working == "работает") Color(com.dpsmpx.dpai.ui.AppPalette.semantic(com.dpsmpx.dpai.ui.AppPalette.Role.DONE, LocalPultLook.current.dark(isSystemInDarkTheme()))) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (r.working == "работает") Color(com.dpsmpx.dpai.ui.AppPalette.semantic(com.dpsmpx.dpai.ui.AppPalette.Role.DONE, LocalStudioLook.current.dark(isSystemInDarkTheme()))) else MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Text(Screens.projectLine(r), style = MaterialTheme.typography.bodySmall)
@@ -1592,7 +1499,7 @@ private fun WaitingList(list: List<Screens.Waiting>, me: String?, loader: Loader
 /** Параметры остаются в композиции: токены и несохранённые формы не попадают в Bundle. */
 @Composable
 private fun SettingsDetails(title: String, content: @Composable () -> Unit) {
-    val simple = LocalPultLook.current.simple
+    val simple = LocalStudioLook.current.simple
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     var expanded by rememberSaveable(title, simple) { mutableStateOf(!simple) }
     Column(Modifier.fillMaxWidth()) {
@@ -2274,7 +2181,7 @@ private fun ProfileName(name: String, color: String?) {
     val c = com.dpsmpx.dpai.ui.ProfileColors.of(color)
     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (c != null) {
-            val dark = LocalPultLook.current.dark(isSystemInDarkTheme())
+            val dark = LocalStudioLook.current.dark(isSystemInDarkTheme())
             androidx.compose.foundation.layout.Box(
                 // Кружок — не элемент для TalkBack: имя рядом его называет.
                 Modifier.size(10.dp).background(Color(c.of(dark)), androidx.compose.foundation.shape.CircleShape)
@@ -3046,7 +2953,7 @@ private fun EditScreen(project: String, path: String, loader: Loader, onBack: ()
                                     Text(
                                         h, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                         color = when {
-                                            h.startsWith("+ ") -> Color(com.dpsmpx.dpai.ui.AppPalette.semantic(com.dpsmpx.dpai.ui.AppPalette.Role.DONE, LocalPultLook.current.dark(isSystemInDarkTheme())))
+                                            h.startsWith("+ ") -> Color(com.dpsmpx.dpai.ui.AppPalette.semantic(com.dpsmpx.dpai.ui.AppPalette.Role.DONE, LocalStudioLook.current.dark(isSystemInDarkTheme())))
                                             h.startsWith("- ") -> MaterialTheme.colorScheme.error
                                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                                         },

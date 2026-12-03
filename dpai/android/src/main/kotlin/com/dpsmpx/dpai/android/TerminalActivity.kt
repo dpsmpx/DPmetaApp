@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.android
 
+import com.dpsmpx.dpai.chatui.StudioAppearance
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipboardManager
@@ -52,14 +53,14 @@ class TerminalActivity : ComponentActivity(), TerminalHub.Observer {
     private val lookListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> runOnUiThread { applyLook() } }
 
     private fun applyLook() {
-        val palette = Looks.palette(this)
+        val palette = StudioAppearance.palette(this)
         view.applyPalette(palette)
         themedRoot?.let { Looks.styleNative(it, palette) }
         status.setTextColor(palette.onSurfaceVariant.toInt())
         markMods()
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = !Looks.dark(this@TerminalActivity)
-            isAppearanceLightNavigationBars = !Looks.dark(this@TerminalActivity)
+            isAppearanceLightStatusBars = !StudioAppearance.dark(this@TerminalActivity)
+            isAppearanceLightNavigationBars = !StudioAppearance.dark(this@TerminalActivity)
         }
     }
 
@@ -426,7 +427,7 @@ class TerminalActivity : ComponentActivity(), TerminalHub.Observer {
 
     private fun chip(text: String, onClick: () -> Unit): TextView = TextView(this).apply {
         this.text = text
-        setTextColor(Looks.palette(this@TerminalActivity).onSurface.toInt())
+        setTextColor(StudioAppearance.palette(this@TerminalActivity).onSurface.toInt())
         typeface = Typeface.MONOSPACE
         textSize = 15f
         gravity = Gravity.CENTER
@@ -784,8 +785,8 @@ class TerminalActivity : ComponentActivity(), TerminalHub.Observer {
     }
 
     private fun markMods() {
-        ctrlKey.setTextColor(if (ctrl) Looks.palette(this).primary.toInt() else Looks.palette(this).onSurface.toInt())
-        altKey.setTextColor(if (alt) Looks.palette(this).primary.toInt() else Looks.palette(this).onSurface.toInt())
+        ctrlKey.setTextColor(if (ctrl) StudioAppearance.palette(this).primary.toInt() else StudioAppearance.palette(this).onSurface.toInt())
+        altKey.setTextColor(if (alt) StudioAppearance.palette(this).primary.toInt() else StudioAppearance.palette(this).onSurface.toInt())
         // Залипание — не только цветом (терминал:A-12): подчёркнуто и сказано TalkBack.
         for ((v, on) in listOf(ctrlKey to ctrl, altKey to alt)) {
             v.paintFlags = if (on) v.paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG else v.paintFlags and android.graphics.Paint.UNDERLINE_TEXT_FLAG.inv()
@@ -862,7 +863,7 @@ class TerminalActivity : ComponentActivity(), TerminalHub.Observer {
             // Текущая вкладка — и подчёркиванием, и для TalkBack, а не только цветом (терминал:A-12).
             tabsRow.addView(chip("$state ${t.label}$title${if (bell) " •" else ""}") { show(t) }.apply {
                 isSelected = t === current
-                setTextColor(if (t === current) Looks.palette(this@TerminalActivity).primary.toInt() else Looks.palette(this@TerminalActivity).onSurfaceVariant.toInt())
+                setTextColor(if (t === current) StudioAppearance.palette(this@TerminalActivity).primary.toInt() else StudioAppearance.palette(this@TerminalActivity).onSurfaceVariant.toInt())
                 if (t === current) paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
                 stateDescription = listOfNotNull(
                     if (t === current) "выбрана" else null,

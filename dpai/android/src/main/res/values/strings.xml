@@ -11,10 +11,10 @@
     <string name="routing_cli_models">Модели CLI</string>
     <string name="routing_cli_model_id">Точный идентификатор модели</string>
     <string name="routing_cli_add">Добавить в разрешённые</string>
-    <string name="ui_mode">Представление</string>
-    <string name="ui_simple">Простое</string>
-    <string name="ui_full">Полное</string>
-    <string name="ui_mode_hint">Все функции доступны в обоих видах. Редкие параметры можно раскрыть в своём экране.</string>
+    <string name="ui_mode">Подробности</string>
+    <string name="ui_simple">По запросу</string>
+    <string name="ui_full">Сразу</string>
+    <string name="ui_mode_hint">Управляет раскрытием контекста и расширенных параметров. Разделы и действия остаются на своих местах.</string>
     <string name="ui_theme">Тема</string>
     <string name="ui_theme_system">Как в телефоне</string>
     <string name="ui_theme_white">Белая</string>
@@ -30,7 +30,9 @@
     <string name="ui_build">Собрать</string>
     <string name="ui_check">Проверить</string>
     <string name="ui_run">Запустить</string>
-    <string name="ui_tools">Инструменты проекта</string>
+    <string name="ui_tools">Операции</string>
+    <string name="ui_drafts">Черновики</string>
+    <string name="ui_back_to_files">Назад к файлам</string>
     <string name="ui_operation_open">Открыть результат</string>
     <string name="ui_operation_active">Операция выполняется</string>
     <string name="ui_next_messages">К новым сообщениям</string>
@@ -196,6 +198,17 @@
     <string name="chat_full_access_confirm">Подтвердить PIN/биометрией</string>
     <string name="chat_full_access_cancel">Отмена</string>
     <string name="chat_full_access_failed">Не удалось включить режим: проект или target изменился либо запись недоступна.</string>
+    <string name="ui_settings_search">Найти настройку</string>
+    <string name="ui_settings_sections">Разделы</string>
+    <string name="ui_settings_no_results">Ничего не найдено. Попробуйте «тема», «токен», «Linux» или «место».</string>
+    <string name="ui_settings_to_search">К поиску</string>
+    <string name="ui_health_open">Диагностика</string>
+    <plurals name="ui_health_issues">
+        <item quantity="one">%d проблема</item>
+        <item quantity="few">%d проблемы</item>
+        <item quantity="many">%d проблем</item>
+        <item quantity="other">%d проблемы</item>
+    </plurals>
     <string name="ui_navigation">Открыть меню приложения</string>
     <string name="ui_signing_keys">Управление ключами подписи</string>
     <string name="ui_code_commands">Команды кода</string>

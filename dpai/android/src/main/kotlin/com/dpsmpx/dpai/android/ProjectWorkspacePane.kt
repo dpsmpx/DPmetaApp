@@ -1,11 +1,15 @@
 package com.dpsmpx.dpai.android
 
+import com.dpsmpx.dpai.chatui.LocalStudioLook
+import com.dpsmpx.dpai.chatui.StudioBar
+import com.dpsmpx.dpai.chatui.StudioLayout
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -31,9 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.text.Words
@@ -44,11 +47,10 @@ import com.dpsmpx.dpai.files.SubTree
 import com.dpsmpx.dpai.ui.ProjectWorkspaceView
 import com.dpsmpx.dpai.ui.WorkspaceLocation
 import com.dpsmpx.dpai.ui.WorkspacePaths
+import com.dpsmpx.dpai.ui.WorkspacePresentation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-private enum class WorkspacePage(val title: String, val label: Int? = null) { FILES("Файлы"), AI("ИИ"), CHANGES("Изменения"), CHECKS("Проверки"), BUILD("Сборка"), RUN("Запуск"), DEPENDENCIES("", R.string.dependencies_title), AUTOMATIONS("", R.string.automation_title) }
 
 /** Первый общий рабочий экран: представление одного настроенного проекта (D-132). */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -77,19 +79,26 @@ internal fun ProjectWorkspacePane(model: DemoModel, onTargets: () -> Unit, onSes
     val previous = remember(project.project.value) { IdeState.state.value.lastPlace?.split("\u0001") }
     var taskKey by rememberSaveable(project.project.value) { mutableStateOf(previous?.takeIf { it.size == 3 && it[0] == "workspace" && it[1] == project.project.value }?.get(2)?.ifEmpty { null }) }
     LaunchedEffect(project.project, taskKey) { IdeState.place("workspace\u0001${project.project.value}\u0001${taskKey.orEmpty()}") }
-    var page by rememberSaveable(project.project.value) { mutableStateOf(WorkspacePage.FILES.name) }
-    val simple = LocalUiLook.current.simple
+    var page by rememberSaveable(project.project.value) { mutableStateOf("FILES") }
+    val simple = LocalStudioLook.current.simple
     var operation by rememberSaveable(project.project.value) { mutableStateOf<String?>(null) }
     fun openPage(name: String) {
-        if (simple && name in com.dpsmpx.dpai.ui.WorkspacePresentation.operations) operation = name
-        else { operation = null; page = name }
+        if (name in WorkspacePresentation.operations) {
+            operation = name
+        } else {
+            page = WorkspacePresentation.restore(name).primary
+            operation = null
+        }
     }
-    LaunchedEffect(simple, page) {
-        if (simple) {
-            val restored = com.dpsmpx.dpai.ui.WorkspacePresentation.restore(page)
-            if (restored.operation != null) { page = restored.primary; operation = restored.operation }
-        } else operation?.let { page = it; operation = null }
+    // В прежнем полном виде операция могла сохраниться как основная страница.
+    LaunchedEffect(page) {
+        val restored = WorkspacePresentation.restore(page)
+        if (restored.primary != page) {
+            page = restored.primary
+            operation = restored.operation
+        }
     }
+    val visiblePage = WorkspacePresentation.restore(page).primary
 
     // Переход к ошибке из терминала запуска (D-153, D-155): запрос для этого дерева — на «Файлы», там его выполнит панель вкладок.
     val jump by IdeState.jump.collectAsState()
@@ -100,24 +109,24 @@ internal fun ProjectWorkspacePane(model: DemoModel, onTargets: () -> Unit, onSes
     if (draftsOpen) FileDraftsDialog { draftsOpen = false }
     val selected = current.tasks.firstOrNull { it.id.value == taskKey }
     val location = if (taskKey == null) current.main else selected?.location
-    LaunchedEffect(jump, location?.key) { if (jump != null && jump?.root == location?.key) openPage(WorkspacePage.FILES.name) }
+    LaunchedEffect(jump, location?.key) { if (jump != null && jump?.root == location?.key) openPage("FILES") }
     // Документ из пульта (DPmetaApp:D-177): основное дерево этого проекта, «Файлы», вкладка — через переход к месту.
     val fileRequest by IdeState.fileRequest.collectAsState()
     LaunchedEffect(fileRequest, project.project.value) {
         val r = fileRequest?.takeIf { it.project == project.project.value } ?: return@LaunchedEffect
         if (!IdeState.fileRequest.compareAndSet(r, null)) return@LaunchedEffect
         taskKey = null
-        openPage(WorkspacePage.FILES.name)
+        openPage("FILES")
         IdeState.jumpTo(current.main.key, r.path, 1)
     }
     val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val focus = LocalFocusManager.current
     val pageStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     if (taskSheet && selected != null) TaskSheet(model, selected.id, onSession = onSession) { taskSheet = false }
     // «В ИИ» из редактора (D-165): выбранная задача — направление «в сессию».
     aiRequest?.let { req -> EditorAiSheet(model, current.project, selected, req) { aiRequest = null } }
     val zen = ideZen()
     val context = LocalContext.current
-    val toolsTitle = androidx.compose.ui.res.stringResource(R.string.ui_tools)
     val contextTitle = androidx.compose.ui.res.stringResource(R.string.ui_context)
     val activeTitle = androidx.compose.ui.res.stringResource(R.string.ui_operation_active)
     val resultTitle = androidx.compose.ui.res.stringResource(R.string.ui_operation_open)
@@ -134,7 +143,8 @@ internal fun ProjectWorkspacePane(model: DemoModel, onTargets: () -> Unit, onSes
     }
     val menu = LocalAppMenu.current
     var tools by remember { mutableStateOf(false) }
-    var contextOpen by rememberSaveable(project.project.value) { mutableStateOf(false) }
+    var contextOverride by rememberSaveable(project.project.value) { mutableStateOf<Boolean?>(null) }
+    val contextOpen = contextOverride ?: !simple
     fun title(name: String): Int = when (name) {
         "FILES" -> R.string.ui_code; "AI" -> R.string.ui_chat; "CHANGES" -> R.string.ui_changes
         "BUILD" -> R.string.ui_build; "CHECKS" -> R.string.ui_check; "RUN" -> R.string.ui_run
@@ -143,13 +153,13 @@ internal fun ProjectWorkspacePane(model: DemoModel, onTargets: () -> Unit, onSes
     @Composable fun androidx.compose.foundation.layout.ColumnScope.pageContent(targetPage: String) {
         pageStates.SaveableStateProvider("${location?.key ?: "${project.project.value}:$taskKey"}:$targetPage") {
             when (targetPage) {
-                WorkspacePage.FILES.name -> if (location == null) Text("У задачи ещё нет доступного рабочего дерева", Modifier.padding(12.dp)) else {
+                "FILES" -> if (location == null) Text("У задачи ещё нет доступного рабочего дерева", Modifier.padding(12.dp)) else {
                     // Файлы проекта: ИИ-дополнение берёт источник и согласие проекта (D-170).
                     androidx.compose.runtime.CompositionLocalProvider(LocalAiCompletion provides AiCompletionPlace(model, project)) {
                         WorkspaceFiles(model, current, location, readOnly = current.paused || current.pendingEdit || !current.ready || selected?.owner != null, modifier = Modifier.weight(1f), onAi = { aiRequest = it })
                     }
                 }
-                WorkspacePage.AI.name -> Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState())) {
+                "AI" -> Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState())) {
                     TextButton(onClick = { ApiQuickStartRequests.request(project = project.project.value) }) { Text(androidx.compose.ui.res.stringResource(R.string.api_work_title)) }
                     if (selected == null) Text("Выберите задачу контура, чтобы открыть её чат и действия") else {
                         Text("${selected.title} · ${Words.task(selected.state)}")
@@ -157,34 +167,34 @@ internal fun ProjectWorkspacePane(model: DemoModel, onTargets: () -> Unit, onSes
                         TextButton(onClick = { taskSheet = true }) { Text("Действия и история задачи") }
                     }
                 }
-                WorkspacePage.CHANGES.name -> Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState())) {
+                "CHANGES" -> Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState())) {
                     location?.let { WorkspaceGitPanel(model, project, it) }
                     if (selected == null) Text("Выберите задачу: её изменения сравниваются с веткой интеграции") else ChangesSection(model, selected.id)
                 }
-                WorkspacePage.RUN.name -> WorkspaceRunPanel(model, current, location)
-                WorkspacePage.AUTOMATIONS.name -> if (taskKey != null) Column(Modifier.padding(12.dp)) {
+                "RUN" -> WorkspaceRunPanel(model, current, location)
+                "AUTOMATIONS" -> if (taskKey != null) Column(Modifier.padding(12.dp)) {
                     Text(androidx.compose.ui.res.stringResource(R.string.automation_main_tree))
                     TextButton(onClick = { taskKey = null }) { Text(androidx.compose.ui.res.stringResource(R.string.automation_select_main)) }
                 } else AutomationCenter(project) { definition ->
                     when (definition.source) {
                         com.dpsmpx.dpai.automation.AutomationSource.PULT -> AutomationBridge.openPult?.invoke(context)
-                        com.dpsmpx.dpai.automation.AutomationSource.DEVELOPMENT -> openPage(WorkspacePage.FILES.name)
+                        com.dpsmpx.dpai.automation.AutomationSource.DEVELOPMENT -> openPage("FILES")
                         com.dpsmpx.dpai.automation.AutomationSource.ENVIRONMENT -> environment = true
-                        com.dpsmpx.dpai.automation.AutomationSource.VERIFICATION -> { openPage(WorkspacePage.AI.name); if (selected != null) taskSheet = true }
+                        com.dpsmpx.dpai.automation.AutomationSource.VERIFICATION -> { openPage("AI"); if (selected != null) taskSheet = true }
                         com.dpsmpx.dpai.automation.AutomationSource.MANUAL -> openPage(when (definition.id) {
-                            "manual.check" -> WorkspacePage.CHECKS.name
-                            "manual.build" -> WorkspacePage.BUILD.name
-                            "manual.dependencies" -> WorkspacePage.DEPENDENCIES.name
-                            else -> WorkspacePage.RUN.name
+                            "manual.check" -> "CHECKS"
+                            "manual.build" -> "BUILD"
+                            "manual.dependencies" -> "DEPENDENCIES"
+                            else -> "RUN"
                         })
                     }
                 }
-                WorkspacePage.DEPENDENCIES.name -> WorkspaceDependenciesPanel(model, current, location)
-                WorkspacePage.CHECKS.name, WorkspacePage.BUILD.name -> {
-                    val kind = if (targetPage == WorkspacePage.CHECKS.name) com.dpsmpx.dpai.ui.ManualProfileKind.CHECK else com.dpsmpx.dpai.ui.ManualProfileKind.BUILD
+                "DEPENDENCIES" -> WorkspaceDependenciesPanel(model, current, location)
+                "CHECKS", "BUILD" -> {
+                    val kind = if (targetPage == "CHECKS") com.dpsmpx.dpai.ui.ManualProfileKind.CHECK else com.dpsmpx.dpai.ui.ManualProfileKind.BUILD
                     // Место из вывода — во вкладку «Файлов» этого дерева (D-153): запрос ждёт панель дерева, страница переключается.
                     WorkspaceProfilePanel(model, current, location, kind) { path, line ->
-                        location?.let { IdeState.jumpTo(it.key, path, line); openPage(WorkspacePage.FILES.name) }
+                        location?.let { IdeState.jumpTo(it.key, path, line); openPage("FILES") }
                     }
                 }
             }
@@ -192,35 +202,49 @@ internal fun ProjectWorkspacePane(model: DemoModel, onTargets: () -> Unit, onSes
     }
     Column(Modifier.fillMaxSize()) {
         if (!zen) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                androidx.compose.material3.IconButton(onClick = menu) {
-                    androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_ai_menu), androidx.compose.ui.res.stringResource(R.string.ui_navigation))
-                }
-                Text(project.root.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\'), Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                androidx.compose.foundation.layout.Box {
-                    androidx.compose.material3.IconButton(onClick = { tools = true }, modifier = Modifier.semantics { contentDescription = toolsTitle }) { Text("⋮", style = MaterialTheme.typography.titleLarge) }
-                    DropdownMenu(tools, onDismissRequest = { tools = false }) {
-                        for (name in com.dpsmpx.dpai.ui.WorkspacePresentation.operations) DropdownMenuItem(
-                            text = { Text(androidx.compose.ui.res.stringResource(title(name))) }, onClick = { tools = false; openPage(name) })
-                        current.target?.let { target -> DropdownMenuItem(text = { Text(androidx.compose.ui.res.stringResource(R.string.ui_terminal)) }, onClick = { tools = false; TerminalActivity.start(context, target.id.value) }) }
-                        DropdownMenuItem(text = { Text(androidx.compose.ui.res.stringResource(R.string.ui_environment)) }, onClick = { tools = false; environment = true })
-                        DropdownMenuItem(text = { Text("Черновики") }, onClick = { tools = false; draftsOpen = true })
-                        DropdownMenuItem(text = { Text("← Файлы") }, onClick = { tools = false; onClose() })
+            StudioBar {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    androidx.compose.material3.IconButton(onClick = menu) {
+                        androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_ai_menu), androidx.compose.ui.res.stringResource(R.string.ui_navigation))
+                    }
+                    Column(
+                        Modifier.weight(1f)
+                            .heightIn(min = StudioLayout.touchTarget)
+                            .clickable(onClickLabel = contextTitle, role = androidx.compose.ui.semantics.Role.Button) {
+                                if (keyboard) focus.clearFocus()
+                                contextOverride = !contextOpen
+                            }
+                            .padding(vertical = StudioLayout.extraSmall),
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                    ) {
+                        Text(project.root.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\'),
+                            style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        Text("${current.target?.label ?: "—"} · ${location?.branch ?: "—"} ${if (contextOpen) "▴" else "▾"}",
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                    androidx.compose.foundation.layout.Box {
+                        TextButton(onClick = { tools = true }) { Text(androidx.compose.ui.res.stringResource(R.string.ui_tools)) }
+                        DropdownMenu(tools, onDismissRequest = { tools = false }) {
+                            for (name in WorkspacePresentation.operations) DropdownMenuItem(
+                                text = { Text(androidx.compose.ui.res.stringResource(title(name))) }, onClick = { tools = false; openPage(name) })
+                            androidx.compose.material3.HorizontalDivider()
+                            current.target?.let { target -> DropdownMenuItem(text = { Text(androidx.compose.ui.res.stringResource(R.string.ui_terminal)) }, onClick = { tools = false; TerminalActivity.start(context, target.id.value) }) }
+                            DropdownMenuItem(text = { Text(androidx.compose.ui.res.stringResource(R.string.ui_environment)) }, onClick = { tools = false; environment = true })
+                            DropdownMenuItem(text = { Text(androidx.compose.ui.res.stringResource(R.string.ui_drafts)) }, onClick = { tools = false; draftsOpen = true })
+                            DropdownMenuItem(text = { Text(androidx.compose.ui.res.stringResource(R.string.ui_back_to_files)) }, onClick = { tools = false; onClose() })
+                        }
                     }
                 }
             }
             if (!keyboard) {
-                TextButton(onClick = { contextOpen = !contextOpen }, modifier = Modifier.semantics { contentDescription = contextTitle }) {
-                    Text("${current.target?.label ?: "Target?"} · ${location?.branch ?: "—"} ▾", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                }
                 if (current.paused) Text("Проект на паузе: ручной профиль", Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error)
                 if (!current.ready) {
                     Text("Контроллер не готов для этой конфигурации", Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error)
                     TextButton(onClick = { environment = true }) { Text(androidx.compose.ui.res.stringResource(R.string.ui_environment)) }
                 }
                 if (selected?.owner != null) Text("Редактор: только чтение — дерево занято ИИ", Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error)
-                if (contextOpen || !simple) {
+                if (contextOpen) {
                     val all = remember(project.project) { model.projects() }
                     val switchScope = androidx.compose.runtime.rememberCoroutineScope()
                     if (all.projects.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
@@ -240,16 +264,19 @@ internal fun ProjectWorkspacePane(model: DemoModel, onTargets: () -> Unit, onSes
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
-                    val pages = if (simple) com.dpsmpx.dpai.ui.WorkspacePresentation.primary else WorkspacePage.entries.map { it.name }
-                    for (name in pages) FilterChip(selected = page == name, onClick = { openPage(name) }, label = { Text(androidx.compose.ui.res.stringResource(title(name))) })
-                }
-                if (simple) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                    for (name in listOf("BUILD", "CHECKS", "RUN")) TextButton(onClick = { openPage(name) }) { Text(androidx.compose.ui.res.stringResource(title(name))) }
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = StudioLayout.medium),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(StudioLayout.extraSmall),
+                ) {
+                    for (name in WorkspacePresentation.primary) FilterChip(
+                        selected = visiblePage == name,
+                        onClick = { openPage(name) },
+                        label = { Text(androidx.compose.ui.res.stringResource(title(name))) },
+                    )
                 }
             }
         }
-        pageContent(page)
+        pageContent(visiblePage)
         manual.active?.takeIf { it.project.project == project.project }?.let { active ->
             androidx.compose.material3.Surface(tonalElevation = 2.dp) {
                 TextButton(onClick = { openPage(if (active.profile.kind == com.dpsmpx.dpai.ui.ManualProfileKind.CHECK) "CHECKS" else "BUILD") }) {
@@ -258,7 +285,7 @@ internal fun ProjectWorkspacePane(model: DemoModel, onTargets: () -> Unit, onSes
             }
         }
     }
-    operation?.takeIf { simple }?.let { name ->
+    operation?.let { name ->
         androidx.compose.material3.ModalBottomSheet(onDismissRequest = { operation = null },
             sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             Column(Modifier.fillMaxWidth().fillMaxSize(0.92f)) {

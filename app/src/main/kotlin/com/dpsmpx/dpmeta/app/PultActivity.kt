@@ -1,5 +1,6 @@
 package com.dpsmpx.dpmeta.app
 
+import com.dpsmpx.dpai.chatui.StudioTheme
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
@@ -33,7 +34,6 @@ import com.dpsmpx.dpmeta.app.ui.ProjectsPrompt
 import com.dpsmpx.dpmeta.app.ui.Loader
 import com.dpsmpx.dpmeta.app.ui.PultApp
 import com.dpsmpx.dpmeta.github.GitHub
-import com.dpsmpx.dpmeta.app.ui.PultTheme
 import com.dpsmpx.dpmeta.app.ui.SyncEnd
 import com.dpsmpx.dpmeta.app.ui.PultView
 import java.io.File
@@ -608,7 +608,7 @@ open class PultActivity : ComponentActivity() {
         val ai: ((Boolean) -> Unit)? = if (aiIntent() != null) { requests -> aiIntent(requests)?.let(::startActivity) } else null
         takeSection(intent)
         setContent {
-            PultTheme {
+            StudioTheme {
                 PultApp(
                     view.value, loader, onSync = ::sync, onSaveToken = ::saveToken, onForgetToken = ::forgetToken,
                     onAi = ai, onIde = ideIntent()?.let { i -> { startActivity(i) } }, onExport = ::export,

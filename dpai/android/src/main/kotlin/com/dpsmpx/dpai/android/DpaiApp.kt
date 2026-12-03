@@ -1,5 +1,8 @@
 package com.dpsmpx.dpai.android
 
+import com.dpsmpx.dpai.chatui.StudioBar
+import com.dpsmpx.dpai.chatui.StudioDrawerItem
+import com.dpsmpx.dpai.chatui.StudioDrawerSheet
 import androidx.compose.foundation.layout.widthIn
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
@@ -400,8 +403,7 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
         drawerState = drawer,
         gesturesEnabled = !ideFullscreen,
         drawerContent = {
-            androidx.compose.material3.ModalDrawerSheet(Modifier.widthIn(max = 320.dp)) {
-                Text("DP_IDE", Modifier.padding(horizontal = 28.dp, vertical = 16.dp), style = MaterialTheme.typography.titleMedium)
+            StudioDrawerSheet {
                 val activity = androidx.activity.compose.LocalActivity.current
                 fun section(sec: com.dpsmpx.dpai.ui.AppSection) {
                     // Разделы пульта: окно пульта под «AI» выходит вперёд на нужном разделе, «AI» закрывается.
@@ -409,13 +411,8 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
                 }
                 val ide = tab == AiTab.FILES.ordinal && !settings
                 @Composable
-                fun item(title: String, icon: Int, selected: Boolean, onClick: () -> Unit) = androidx.compose.material3.NavigationDrawerItem(
-                    label = { Text(title) },
-                    icon = { androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(icon), contentDescription = null) },
-                    selected = selected,
-                    onClick = { scope.launch { drawer.close() }; onClick() },
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
+                fun item(title: String, icon: Int, selected: Boolean, onClick: () -> Unit) =
+                    StudioDrawerItem(title, icon, selected) { scope.launch { drawer.close() }; onClick() }
                 if (pultBelow) item(com.dpsmpx.dpai.ui.AppSection.SUMMARY.title, R.drawable.ic_ai_summary, false) { section(com.dpsmpx.dpai.ui.AppSection.SUMMARY) }
                 if (pultBelow) item(com.dpsmpx.dpai.ui.AppSection.PROJECTS.title, R.drawable.ic_ai_tasks, false) { section(com.dpsmpx.dpai.ui.AppSection.PROJECTS) }
                 item("IDE", R.drawable.ic_ai_files, ide) { openTab(AiTab.FILES) }
@@ -442,7 +439,7 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
             topBar = top@ {
                 if (selectedId != null || apiChatOpen || ideFullscreen || (ideChrome.workspace && tab == AiTab.FILES.ordinal && !settings && selectedId == null)) return@top
                 // Узкая строка (D-61): больше места чату; в окне сессии — кружок состояния и имя (нажатие — переименовать).
-                androidx.compose.material3.Surface(tonalElevation = 3.dp) {
+                StudioBar {
                     Row(
                         // Сверху — строка состояния, сбоку — вырез в альбомной ориентации (AI:A-24).
                         Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).heightIn(min = 48.dp).padding(horizontal = 4.dp),
@@ -539,8 +536,9 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
                 if (healthCount > 0 && !(settings && settingsSub == SETTINGS_CHECK)) {
                     androidx.compose.material3.Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Проверка: проблем — $healthCount. Что не так и как исправить — на экране «Проверка».", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                            TextButton(onClick = { selectedId = null; settings = true; settingsSub = SETTINGS_CHECK }) { Text("Открыть") }
+                            Text(androidx.compose.ui.res.pluralStringResource(R.plurals.ui_health_issues, healthCount, healthCount),
+                                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { selectedId = null; settings = true; settingsSub = SETTINGS_CHECK }) { Text(androidx.compose.ui.res.stringResource(R.string.ui_health_open)) }
                         }
                     }
                 }

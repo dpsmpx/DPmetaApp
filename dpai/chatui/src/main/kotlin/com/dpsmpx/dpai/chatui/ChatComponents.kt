@@ -43,14 +43,19 @@ import com.dpsmpx.dpai.ui.appendDictation
 @Composable
 fun ChatHeader(title: String, subtitle: String? = null, onBack: () -> Unit,
                onTitle: (() -> Unit)? = null, status: @Composable () -> Unit = {}, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = onBack) { Text(stringResource(R.string.chat_back)) }
-        status()
-        Column(Modifier.weight(1f).clickable(enabled = onTitle != null) { onTitle?.invoke() }.padding(horizontal = 4.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            subtitle?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    StudioBar {
+        Row(Modifier.fillMaxWidth().padding(horizontal = StudioLayout.extraSmall), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text(stringResource(R.string.chat_back)) }
+            status()
+            Column(Modifier.weight(1f).clickable(enabled = onTitle != null) { onTitle?.invoke() }.padding(horizontal = StudioLayout.extraSmall)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                subtitle?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            actions()
         }
-        actions()
     }
 }
 

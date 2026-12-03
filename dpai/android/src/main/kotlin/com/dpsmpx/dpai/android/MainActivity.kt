@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.android
 
+import com.dpsmpx.dpai.chatui.StudioTheme
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -92,7 +93,7 @@ class MainActivity : ComponentActivity() {
         val model = DemoModel.get(this)
         AppLogs.get(this).step("экран открыт")
         setContent {
-            DpaiTheme {
+            StudioTheme {
                 DpaiApp(model, controller, incoming.value) { incoming.value = Incoming() }
             }
         }

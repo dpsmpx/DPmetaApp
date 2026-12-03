@@ -6,11 +6,13 @@ import kotlin.test.assertNull
 
 class WorkspacePresentationTest {
     @Test fun everyPreviouslySavedPageStillOpensItsContent() {
-        // Контракт сохранённого состояния dev.46, а не номера новых вкладок.
-        for (old in listOf("FILES", "AI", "CHANGES", "CHECKS", "BUILD", "RUN", "DEPENDENCIES", "AUTOMATIONS")) {
-            val place = WorkspacePresentation.restore(old)
-            assertEquals(old, place.operation ?: place.primary)
-        }
+        // Имена сохранённых страниц остаются строками и переживают перестройку навигации.
+        val tabs = listOf("FILES", "AI", "CHANGES")
+        val tools = listOf("CHECKS", "BUILD", "RUN", "DEPENDENCIES", "AUTOMATIONS")
+        assertEquals(tabs, WorkspacePresentation.primary)
+        assertEquals(tools, WorkspacePresentation.operations)
+        for (tab in tabs) assertEquals(WorkspacePresentation.Place(tab), WorkspacePresentation.restore(tab))
+        for (tool in tools) assertEquals(WorkspacePresentation.Place("FILES", tool), WorkspacePresentation.restore(tool))
         assertEquals("FILES", WorkspacePresentation.restore("removed-or-unknown").primary)
         assertNull(WorkspacePresentation.restore("removed-or-unknown").operation)
     }

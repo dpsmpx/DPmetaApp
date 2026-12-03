@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.android
 
+import com.dpsmpx.dpai.chatui.LocalStudioLook
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -280,7 +281,7 @@ internal fun CodeAssist(buffer: CodeEditorBuffer, guestPath: String, guestRoot: 
                 is CodeService.State.Ready -> {
                     TextButton(onClick = { problems = true }) { Text(Assist.summary(diagnostics)) }
                     TextButton(onClick = { commandsOpen = !commandsOpen }) { Text(androidx.compose.ui.res.stringResource(R.string.ui_code_commands) + if (commandsOpen) " ▾" else " ▸") }
-                    if (commandsOpen || !LocalUiLook.current.simple) {
+                    if (commandsOpen || !LocalStudioLook.current.simple) {
                     TextButton(enabled = !busy, onClick = {
                         launch("…") {
                             val r = withClient { c, t, cursor -> c.hover(session.uri, LineIndex(t).position(cursor)) }

@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.android
 
+import com.dpsmpx.dpai.chatui.LocalStudioLook
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -270,7 +271,7 @@ private fun AndroidSdkDialog(onCancel: () -> Unit, onInstall: (Boolean, Boolean,
     var ndkUrl by remember { mutableStateOf("") }
     var ndkSha by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf<String?>(null) }
-    val simple = LocalUiLook.current.simple
+    val simple = LocalStudioLook.current.simple
     var advanced by remember { mutableStateOf(!simple) }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onCancel,

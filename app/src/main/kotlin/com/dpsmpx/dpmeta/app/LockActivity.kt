@@ -1,5 +1,6 @@
 package com.dpsmpx.dpmeta.app
 
+import com.dpsmpx.dpai.chatui.StudioTheme
 import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -29,7 +30,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.dpsmpx.dpmeta.app.ui.PultTheme
 
 /**
  * Экран входа (D-59): непрозрачный, поверх любого окна приложения; спрашивает
@@ -56,7 +56,7 @@ class LockActivity : ComponentActivity() {
         // От края до края: значки строки состояния — по теме экрана, а не по теме окна (UX-5).
         enableEdgeToEdge()
         setContent {
-            PultTheme {
+            StudioTheme {
                 // Фон и цвет текста — из темы: без Surface текст был чёрным на тёмном окне (UX-5).
                 Surface(Modifier.fillMaxSize()) {
                     // По центру — значок, имя и одно главное действие (UX-19): «Закрыть приложение» — текстовой кнопкой.

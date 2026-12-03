@@ -11,10 +11,10 @@
     <string name="routing_cli_models">CLI models</string>
     <string name="routing_cli_model_id">Exact model identifier</string>
     <string name="routing_cli_add">Add to allowed models</string>
-    <string name="ui_mode">Interface</string>
-    <string name="ui_simple">Simple</string>
-    <string name="ui_full">Full</string>
-    <string name="ui_mode_hint">All features remain available in both views. Expand advanced options within each screen.</string>
+    <string name="ui_mode">Details</string>
+    <string name="ui_simple">On demand</string>
+    <string name="ui_full">Expanded</string>
+    <string name="ui_mode_hint">Controls when context and advanced options are expanded. Sections and actions stay in the same place.</string>
     <string name="ui_theme">Theme</string>
     <string name="ui_theme_system">System</string>
     <string name="ui_theme_white">White</string>
@@ -30,7 +30,9 @@
     <string name="ui_build">Build</string>
     <string name="ui_check">Check</string>
     <string name="ui_run">Run</string>
-    <string name="ui_tools">Project tools</string>
+    <string name="ui_tools">Operations</string>
+    <string name="ui_drafts">Drafts</string>
+    <string name="ui_back_to_files">Back to files</string>
     <string name="ui_operation_open">Open result</string>
     <string name="ui_operation_active">Operation running</string>
     <string name="ui_next_messages">Latest messages</string>
@@ -209,6 +211,15 @@
     <string name="chat_full_access_confirm">Verify PIN/biometrics</string>
     <string name="chat_full_access_cancel">Cancel</string>
     <string name="chat_full_access_failed">Full access could not be enabled: the project or target changed, or storage failed.</string>
+    <string name="ui_settings_search">Find a setting</string>
+    <string name="ui_settings_sections">Sections</string>
+    <string name="ui_settings_no_results">No results. Try “theme”, “token”, “Linux”, or “storage”.</string>
+    <string name="ui_settings_to_search">Back to search</string>
+    <string name="ui_health_open">Diagnostics</string>
+    <plurals name="ui_health_issues">
+        <item quantity="one">%d issue</item>
+        <item quantity="other">%d issues</item>
+    </plurals>
     <string name="ui_navigation">Open application menu</string>
     <string name="ui_signing_keys">Manage signing keys</string>
     <string name="ui_code_commands">Code commands</string>

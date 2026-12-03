@@ -1,22 +1,23 @@
 package com.dpsmpx.dpai.android
 
+import com.dpsmpx.dpai.chatui.LocalStudioLook
+import com.dpsmpx.dpai.chatui.StudioLayout
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
@@ -53,29 +55,47 @@ fun SettingsDocument(projects: (@Composable () -> Unit)?, initialQuery: String =
     val scope = rememberCoroutineScope()
     val sections = remember(projects != null) { sections(projects != null) }
     val shown = sections.filter { it.matches(query) }
-    val look = Looks.remember()
-    androidx.compose.runtime.CompositionLocalProvider(LocalUiLook provides look) {
-    LazyColumn(state = list, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxSize()) {
+    var indexOpen by remember { mutableStateOf(false) }
+    LazyColumn(
+        state = list,
+        contentPadding = PaddingValues(StudioLayout.medium),
+        verticalArrangement = Arrangement.spacedBy(StudioLayout.medium),
+        modifier = Modifier.fillMaxSize(),
+    ) {
         item(key = "search") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(StudioLayout.small)) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    label = { Text("Найти настройку") },
+                    label = { Text(stringResource(R.string.ui_settings_search)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
+                    trailingIcon = if (query.isBlank()) {
+                        {
+                            Box {
+                                TextButton(onClick = { indexOpen = true }) { Text(stringResource(R.string.ui_settings_sections)) }
+                                DropdownMenu(expanded = indexOpen, onDismissRequest = { indexOpen = false }) {
+                                    shown.forEachIndexed { index, section ->
+                                        DropdownMenuItem(text = { Text(section.title) }, onClick = {
+                                            indexOpen = false
+                                            scope.launch { list.animateScrollToItem(index + 1) }
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    } else null,
                 )
-                // Оглавление (D-112): разделы по смыслу; касание — к разделу.
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    shown.forEachIndexed { i, s -> SuggestionChip(onClick = { scope.launch { list.animateScrollToItem(i + 1) } }, label = { Text(s.title) }) }
-                }
-                if (shown.isEmpty()) Text("Ничего не найдено. Попробуйте другое слово: «тема», «токен», «Linux», «место».", style = MaterialTheme.typography.bodyMedium)
+                if (shown.isEmpty()) Text(stringResource(R.string.ui_settings_no_results), style = MaterialTheme.typography.bodyMedium)
             }
         }
         for (s in shown) {
             item(key = s.key) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DetailSection(s.title, "settings:${s.key}", expandedInitially = query.isNotBlank() || !LocalUiLook.current.simple || s.key == LOOK, description = s.about) {
+                DetailSection(
+                    s.title, "settings:${s.key}",
+                    expandedInitially = query.isNotBlank() || !LocalStudioLook.current.simple || s.key == LOOK,
+                    description = s.about,
+                ) {
                     when (s.key) {
                         LOOK -> LookCard(showTitle = false)
                         PROJECTS -> projects?.let { block -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { block() } } }
@@ -109,12 +129,12 @@ fun SettingsDocument(projects: (@Composable () -> Unit)?, initialQuery: String =
                             Entry("Все настройки AI", "окно «AI»: targets и остальные экраны") { onAiSettings(null) }
                         }
                     }
-                    }
                 }
             }
         }
-        item(key = "top") { TextButton(onClick = { scope.launch { list.animateScrollToItem(0) } }) { Text("К оглавлению") } }
-    }
+        item(key = "top") {
+            TextButton(onClick = { scope.launch { list.animateScrollToItem(0) } }) { Text(stringResource(R.string.ui_settings_to_search)) }
+        }
     }
 }
 

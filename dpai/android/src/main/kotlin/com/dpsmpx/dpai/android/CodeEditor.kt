@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.android
 
+import com.dpsmpx.dpai.chatui.LocalStudioLook
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -61,7 +62,7 @@ internal fun CodeEditor(buffer: CodeEditorBuffer, path: String, revision: Int, o
     var wrap by rememberSaveable(path) { mutableStateOf(false) }
     var symbols by rememberSaveable(path) { mutableStateOf(true) }
     // Начальный размер — «Шрифт редактора» из «Оформления» (DPmetaApp:D-115); A− и A+ меняют его для файла.
-    val startFont = LocalUiLook.current.editorFont
+    val startFont = LocalStudioLook.current.editorFont
     var fontSize by rememberSaveable(path) { mutableStateOf(startFont) }
     var width by rememberSaveable(path) { mutableStateOf(4) }
     var tabs by rememberSaveable(path) { mutableStateOf(false) }

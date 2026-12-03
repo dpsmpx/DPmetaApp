@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.android
 
+import com.dpsmpx.dpai.chatui.LocalStudioLook
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
@@ -32,7 +33,7 @@ internal val LocalSectionVisible = staticCompositionLocalOf { true }
  * Скрытая часть не участвует в касаниях/TalkBack и не продолжает Poll.
  */
 @Composable
-internal fun DetailSection(title: String, stateKey: String, expandedInitially: Boolean = !LocalUiLook.current.simple,
+internal fun DetailSection(title: String, stateKey: String, expandedInitially: Boolean = !LocalStudioLook.current.simple,
     description: String? = null, content: @Composable () -> Unit) {
     var expanded by rememberSaveable(stateKey, expandedInitially) { mutableStateOf(expandedInitially) }
     val focus = LocalFocusManager.current

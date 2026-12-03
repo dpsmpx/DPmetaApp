@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.android
 
+import com.dpsmpx.dpai.chatui.StudioAppearance
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -38,8 +39,8 @@ import com.dpsmpx.dpai.ui.UiLook
 @Composable
 fun LookCard(showTitle: Boolean = true) {
     val context = LocalContext.current.applicationContext
-    val look = Looks.remember()
-    fun set(l: UiLook) = Looks.write(context, l)
+    val look = StudioAppearance.observe()
+    fun set(l: UiLook) = StudioAppearance.write(context, l)
     val simpleTitle = stringResource(R.string.ui_simple)
     val fullTitle = stringResource(R.string.ui_full)
     val themeNames = mapOf(UiLook.Theme.SYSTEM to stringResource(R.string.ui_theme_system), UiLook.Theme.LIGHT to stringResource(R.string.ui_theme_white),

@@ -1,6 +1,6 @@
 package com.dpsmpx.dpai.ui
 
-/** Прежние имена страниц остаются маршрутами и после группировки (DPmetaApp:D-194). */
+/** Прежние имена страниц остаются маршрутами и после группировки (DPmetaApp:D-194, D-205). */
 object WorkspacePresentation {
     val primary = listOf("FILES", "AI", "CHANGES")
     val operations = listOf("CHECKS", "BUILD", "RUN", "DEPENDENCIES", "AUTOMATIONS")

@@ -1,5 +1,7 @@
 package com.dpsmpx.dpmeta.shell
 
+import com.dpsmpx.dpai.chatui.StudioAppearance
+import com.dpsmpx.dpai.chatui.StudioTheme
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
@@ -23,7 +25,6 @@ import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpmeta.app.screens.Screens
 import com.dpsmpx.dpmeta.app.ui.Loader
 import com.dpsmpx.dpmeta.app.ui.PultApp
-import com.dpsmpx.dpmeta.app.ui.PultTheme
 import com.dpsmpx.dpmeta.app.ui.PultView
 import com.dpsmpx.dpmeta.model.ProjectList
 import com.dpsmpx.dpai.core.serialization.JsonParser
@@ -70,7 +71,7 @@ class ScreenshotsTest {
             ai = Screens.AiCounts(true, Measure.observed(2L), Measure.observed(1L), Measure.observed(0L)),
         )
         return Shot(name) {
-            PultTheme {
+            StudioTheme {
                 PultApp(
                     view, loader, onSync = {}, onSaveToken = {}, onForgetToken = {}, onAi = {}, onIde = {}, goTo = goTo,
                     settingsDocument = { query, projects -> com.dpsmpx.dpai.android.SettingsDocument(projects, query) {} },
@@ -84,7 +85,7 @@ class ScreenshotsTest {
         val model = com.dpsmpx.dpai.android.DemoModel.get(app)
         val controller = com.dpsmpx.dpai.android.Controller.get(app.filesDir)
         return Shot(name) {
-            com.dpsmpx.dpai.android.DpaiTheme {
+            StudioTheme {
                 com.dpsmpx.dpai.android.DpaiApp(model, controller, com.dpsmpx.dpai.android.Incoming(tab = tab.name))
             }
         }
@@ -108,10 +109,10 @@ class ScreenshotsTest {
                 File(com.dpsmpx.dpai.android.GuestPaths.home(app), "projects/sample").apply { mkdirs() }
                     .resolve("README.md").writeText("# Sample project\n")
             }
-            val look = com.dpsmpx.dpai.android.Looks.read(app)
-            com.dpsmpx.dpai.android.Looks.write(app, look.copy(presentation = if (full) com.dpsmpx.dpai.ui.UiLook.Presentation.FULL else com.dpsmpx.dpai.ui.UiLook.Presentation.SIMPLE))
+            val look = StudioAppearance.read(app)
+            StudioAppearance.write(app, look.copy(presentation = if (full) com.dpsmpx.dpai.ui.UiLook.Presentation.FULL else com.dpsmpx.dpai.ui.UiLook.Presentation.SIMPLE))
         }) {
-            com.dpsmpx.dpai.android.DpaiTheme {
+            StudioTheme {
                 com.dpsmpx.dpai.android.DpaiApp(model, controller, com.dpsmpx.dpai.android.Incoming(tab = "FILES", workspace = true))
             }
         }
@@ -121,7 +122,7 @@ class ScreenshotsTest {
 
     /** Состояния общего интерфейса: обычный вопрос, очередь CLI и поток ответа. */
     private fun chat(name: String, queued: Boolean = false, streaming: Boolean = false): Shot = Shot(name) {
-        com.dpsmpx.dpai.android.DpaiTheme {
+        StudioTheme {
             if (name == "chat-api") com.dpsmpx.dpai.chatui.Clipboard.Sensitive {
                 val clipboard = androidx.compose.ui.platform.LocalClipboard.current
                 androidx.compose.runtime.LaunchedEffect(Unit) {

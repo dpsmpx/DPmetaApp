@@ -1,5 +1,7 @@
 package com.dpsmpx.dpai.android
 
+import com.dpsmpx.dpai.chatui.LocalStudioLook
+import com.dpsmpx.dpai.chatui.StudioAppearance
 import android.content.Context
 import android.graphics.Typeface
 import android.text.InputType
@@ -289,7 +291,7 @@ internal fun NativeCodeField(buffer: CodeEditorBuffer, path: String, revision: I
     val context = LocalContext.current
     val activity = androidx.activity.compose.LocalActivity.current
     val dark = appDark()
-    val chrome = Looks.palette(context, LocalUiLook.current)
+    val chrome = StudioAppearance.palette(context, LocalStudioLook.current)
     var ready by remember { mutableStateOf(false) }
     val change by rememberUpdatedState(onChange)
     val action by rememberUpdatedState(onCommand)

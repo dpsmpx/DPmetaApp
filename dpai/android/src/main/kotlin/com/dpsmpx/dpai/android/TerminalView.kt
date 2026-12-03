@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.android
 
+import com.dpsmpx.dpai.chatui.StudioAppearance
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -127,7 +128,7 @@ class TerminalView(context: Context) : View(context) {
      * системе; после ввода курсор сразу виден.
      */
     private var blinkOn = true
-    private var appPalette = Looks.palette(context)
+    private var appPalette = StudioAppearance.palette(context)
 
     /** Меняем только цвета по умолчанию; SGR/truecolor программы сохраняются. */
     fun applyPalette(palette: com.dpsmpx.dpai.ui.AppPalette.Scheme) {

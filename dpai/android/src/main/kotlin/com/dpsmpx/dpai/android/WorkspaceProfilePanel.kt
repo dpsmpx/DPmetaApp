@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.android
 
+import com.dpsmpx.dpai.chatui.LocalStudioLook
 import com.dpsmpx.dpai.ui.ManualStep
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.semantics.semantics
@@ -125,7 +126,7 @@ internal fun WorkspaceProfilePanel(model: DemoModel, view: ProjectWorkspaceView,
             }
         }
         Text(androidx.compose.ui.res.stringResource(R.string.ui_profile_summary, rows.count { it.command.isNotBlank() }), style = MaterialTheme.typography.bodySmall)
-        DetailSection(androidx.compose.ui.res.stringResource(R.string.ui_profile_settings), "profile:${view.project.project.value}:${kind.name}", expandedInitially = !LocalUiLook.current.simple || setupRequired) {
+        DetailSection(androidx.compose.ui.res.stringResource(R.string.ui_profile_settings), "profile:${view.project.project.value}:${kind.name}", expandedInitially = !LocalStudioLook.current.simple || setupRequired) {
         Text("Шаги выполняются по порядку в выбранном дереве, без shell; следующий — только после кода 0 предыдущего. Для скрипта укажите интерпретатор явно. Секреты в команду не добавляйте.", style = MaterialTheme.typography.bodySmall)
         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
             Text("Шаблон:", style = MaterialTheme.typography.bodySmall)

@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.android
 
+import com.dpsmpx.dpai.chatui.StudioAppearance
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
@@ -127,9 +128,9 @@ object RequestOverlay {
         val dp = context.resources.displayMetrics.density
         val pad = (12 * dp).toInt()
         val recolor = mutableListOf<() -> Unit>()
-        val night = Looks.dark(context)
+        val night = StudioAppearance.dark(context)
         // Цвета — роли схемы приложения (AI:A-8, DPmetaApp:D-74): контраст текста к фону — не ниже 4,5 : 1 (AppPaletteTest).
-        var scheme = Looks.palette(context)
+        var scheme = StudioAppearance.palette(context)
         val fg = scheme.onSurface.toInt()
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -344,7 +345,7 @@ object RequestOverlay {
             })
         }
         root.addView(grid)
-        fun refresh() { scheme = Looks.palette(context); recolor.forEach { it() } }
+        fun refresh() { scheme = StudioAppearance.palette(context); recolor.forEach { it() } }
         val preferences = context.getSharedPreferences(com.dpsmpx.dpai.ui.UiLook.PREFS, Context.MODE_PRIVATE)
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> main.post { refresh() } }
         val configuration = object : android.content.ComponentCallbacks {
