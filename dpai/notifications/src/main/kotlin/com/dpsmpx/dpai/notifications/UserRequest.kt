@@ -176,12 +176,12 @@ data class UserRequest(
         val PURPOSE = Regex("[a-z][a-z0-9_.-]{0,63}")
 
         /**
-         * Назначения решающих запросов (D-91) — коды `RequestPurpose`
+         * Запросы с решающими вариантами ACCEPT и DESTRUCTIVE (D-91), коды `RequestPurpose`
          * оркестратора: `task.merge`, `task.unverified`, `task.review`,
          * `recovery.question`. Список — здесь: его читают и канал `dpai`, и
          * кнопки уведомления и окна (D-128), а модуль ниже оркестратора.
          */
-        val DECISIVE_PURPOSES: Set<String> = setOf("task.merge", "task.unverified", "task.review", "recovery.question", "task.architecture")
+        val DECISIVE_PURPOSES: Set<String> = setOf("task.merge", "task.unverified", "task.review", "recovery.question")
 
         private val DECISIVE_ROLES = setOf(OptionRole.ACCEPT, OptionRole.DESTRUCTIVE)
 

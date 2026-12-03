@@ -34,6 +34,14 @@ class RequestActionTest {
     }
 
     @Test
+    fun architectureChoiceAndRejectionBothRequireTheOwner() {
+        val decision = request("task.architecture", RequestOption("option-1", "JSON", OptionRole.ACCEPT),
+            RequestOption("option-2", "YAML", OptionRole.ACCEPT), reject, kind = RequestKind.CHOICE)
+        assertEquals(mapOf("option-1" to true, "option-2" to true, "decline" to true), confirms(decision))
+        assertEquals(false, decision.decisive("absent"))
+    }
+
+    @Test
     fun acceptOfOtherPurposesIsOneTap() {
         val r = request("task.blocked", RequestOption("retry", "Повторить", OptionRole.ACCEPT), RequestOption("no", "Нет", OptionRole.REJECT))
         assertEquals(mapOf("retry" to false, "no" to false), confirms(r))
