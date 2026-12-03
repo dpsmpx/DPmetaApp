@@ -25,7 +25,7 @@ class ToolLoopBudgetTest {
         )
         assertEquals(DiagCode.LOOP_DETECTED, result.errors.single().code)
         assertEquals(3, requests)
-        assertEquals(listOf(10L, 10L, 10L), measured)
+        assertEquals(listOf<Long?>(10L, 10L, 10L), measured.toList())
     }
 
     @Test

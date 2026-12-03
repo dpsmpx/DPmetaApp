@@ -1786,7 +1786,7 @@ class Orchestrator(
             is Outcome.Failure -> cleared
             is Outcome.Success -> {
                 if (finalTask == TaskState.BLOCKED) askBlocked(task.id, session,
-                    if (reason == DiagCode.RUN_BUDGET_EXHAUSTED) "Измените предел расхода и продолжите задачу. Правки сохранены."
+                    if (reason == DiagCode.RUN_BUDGET_EXHAUSTED) "Измените предел расхода. Перед новым API-ходом сверьте сохранённые правки и зафиксируйте их в ветке задачи."
                     else "Проверьте повторяющиеся отказы и уточните задачу. Правки сохранены.")
                 Outcome.success(finalTask, cleared.diagnostics)
             }
@@ -2597,10 +2597,14 @@ class Orchestrator(
             return denied("патч ревью превышает предел проектного контекста")
         val estimate = expected.policy.routingAssessment()
         val difficulty = maxOf(estimate.difficulty, identity.difficulty ?: estimate.difficulty)
-        val candidate = apiReviewSelection(profiles, policy, role, estimate.copy(difficulty = difficulty), previous, tokens)
-            .candidates.firstOrNull() ?: return denied("нет независимой модели для ${Review.label(role)}")
-        val quota = checkQuota(task, null, candidate.ref.profile?.value, candidate.ref.backend, role == ReviewRole.SECURITY, tokens)
-        if (quota is Outcome.Failure) return quota
+        val candidates = apiReviewSelection(profiles, policy, role, estimate.copy(difficulty = difficulty), previous, tokens).candidates
+        var exhausted: Outcome.Failure? = null
+        val candidate = candidates.firstOrNull {
+            when (val quota = checkQuota(task, null, it.ref.profile?.value, it.ref.backend, role == ReviewRole.SECURITY, tokens)) {
+                is Outcome.Failure -> { exhausted = quota; false }
+                is Outcome.Success -> true
+            }
+        } ?: return exhausted ?: denied("нет независимой модели для ${Review.label(role)}")
         val session = ids.next(IdKinds.SESSION)
         val preparation = when (val reserved = aiAdmission.prepareApi("review:" + session.value, candidate.ref, mode.revision)) {
             is Outcome.Failure -> return reserved
