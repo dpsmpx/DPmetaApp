@@ -183,6 +183,7 @@ fun TaskSheet(
                     Text("Кому передавалась:", style = MaterialTheme.typography.labelSmall)
                     d.assignments.forEach { Text("• $it", style = MaterialTheme.typography.labelSmall) }
                 }
+                d.acceptance?.let { VerificationAcceptance(it) }
                 if (d.reviews.isNotEmpty()) ReviewsSection(d.reviews)
                 d.waiting?.let { Text("Ждёт: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 if (d.state == com.dpsmpx.dpai.core.state.TaskState.READY.name && !d.held) ApiQueueRouteSection(model, task)

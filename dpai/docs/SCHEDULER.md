@@ -182,6 +182,13 @@ CLI (ТЗ, §86; `docs/research/CLAUDE_CODE_CLI.md`).
 почему, `VERIFICATION_WAIVED`). Прямой переход в `DONE` отвергается
 (`VERIFICATION_REQUIRED`).
 
+В цепочке приёмки (DPmetaApp:D-203) шаги профиля идут по трём этапам:
+механика, инструментальные и специализированные проверки. Первичный
+аудитор может передать работу эксперту с записанной причиной.
+Для критической задачи и после эскалации обязательную проверку и
+экспертный аудит пропустить нельзя. Состояние приёмки выводится из
+фактов текущей попытки; исключение политики даёт INCOMPLETE.
+
 Ревью (D-73). Роли политики (`TaskPolicy.reviews`: `CODE`, `SECURITY`; у
 `TRIVIAL` — отказ; у проекта без Git — отказ `UNSUPPORTED` при постановке:
 ревьюер читает изменения ветки задачи) идут после проверки и коммита: задача остаётся
@@ -206,6 +213,6 @@ CANCELLED`): отказ — до того, как трогать идущее р
 пользователь в настройках оркестратора, а не репозиторий (T4); внешний
 DP-Verify — шаг профиля со своей командой (D-16). Уровни: `plan` —
 `Verifier.plan`, `baseline` — `Verifier.baseline`, `report` —
-`VerificationReport.render` и формат `dpai.verification-report` v1;
+`VerificationReport.render` и формат `dpai.verification-report` v2;
 `doctor` target — `docs/EXECUTION_MODEL.md`, §1.2.
 

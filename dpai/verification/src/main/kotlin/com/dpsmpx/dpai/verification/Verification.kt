@@ -23,8 +23,12 @@ import kotlin.time.Duration.Companion.nanoseconds
 /** Уровень проверки (ТЗ, §33): `FAST` — static, `NORMAL` — affected, `FULL` — full. */
 enum class VerifyLevel { FAST, NORMAL, FULL }
 
+/** Уровни 1–3 цепочки приёмки. VerifyLevel выбирает профиль, а этап — порядок его шагов. */
+enum class VerifyStage { MECHANICAL, INSTRUMENTAL, SPECIALIZED }
+
 /** Шаг профиля: команда в рабочем дереве; [required] — без него проверка не достаточна. */
-data class VerifyStep(val name: String, val command: List<String>, val required: Boolean = true, val timeout: Duration = 30.minutes) {
+data class VerifyStep(val name: String, val command: List<String>, val required: Boolean = true, val timeout: Duration = 30.minutes,
+                      val stage: VerifyStage = VerifyStage.INSTRUMENTAL) {
     init {
         require(name.isNotBlank() && command.isNotEmpty()) { "у шага нет имени или команды" }
     }
@@ -62,6 +66,7 @@ data class StepEvidence(
     val tail: List<String>,
     /** Выжимка вывода непрошедшего шага ([OutputDigest]) — то, что увидит следующий исполнитель (D-40). */
     val digest: List<String> = emptyList(),
+    val stage: VerifyStage = VerifyStage.INSTRUMENTAL,
 )
 
 /**
@@ -72,7 +77,7 @@ data class StepEvidence(
  */
 enum class Verdict { PASSED, FAILED, INCOMPLETE }
 
-/** Отчёт `dpai.verification-report` v1 (`docs/DATA_MODEL.md`, §4). */
+/** Отчёт `dpai.verification-report` (`docs/DATA_MODEL.md`, §4). */
 data class VerificationReport(
     val project: ProjectId?,
     val level: VerifyLevel,
@@ -91,7 +96,8 @@ data class VerificationReport(
             "steps" to JsonArray(steps.map { s ->
                 JsonObject.of(
                     "name" to JsonString(s.name), "command" to JsonArray(s.command.map(::JsonString)), "required" to JsonBool(s.required),
-                    "result" to JsonString(s.result.name), "exitCode" to (s.exitCode?.let { JsonNumber.of(it) } ?: JsonNull),
+                    "stage" to JsonString(s.stage.name), "result" to JsonString(s.result.name),
+                    "exitCode" to (s.exitCode?.let { JsonNumber.of(it) } ?: JsonNull),
                     "outputHash" to (s.outputHash?.let { JsonString(it.toString()) } ?: JsonNull),
                     "durationMs" to JsonNumber.of(s.duration.inWholeMilliseconds), "startedAt" to JsonNumber.of(s.startedAt.epochMillis),
                 )
@@ -133,7 +139,7 @@ data class VerificationReport(
                 StepResult.PRE_EXISTING -> "○"
                 StepResult.UNAVAILABLE -> "?"
             }
-            appendLine("- $mark ${s.name}" + (s.exitCode?.let { " (код $it)" } ?: "") + if (!s.required) " — необязательный" else "")
+            appendLine("- $mark ${s.name} [${s.stage.name}]" + (s.exitCode?.let { " (код $it)" } ?: "") + if (!s.required) " — необязательный" else "")
         }
         if (diagnostics.isNotEmpty()) {
             appendLine()
@@ -143,7 +149,7 @@ data class VerificationReport(
 
     companion object {
         const val FORMAT = "dpai.verification-report"
-        const val VERSION = 1
+        const val VERSION = 2
     }
 }
 
@@ -158,7 +164,7 @@ data class Baseline(val commit: String?, val failing: Set<String>)
 class Verifier(private val runner: StepRunner, private val clock: Clock) {
     /** Что будет запущено (`plan`), без запуска. */
     fun plan(profile: VerificationProfile?, level: VerifyLevel): Outcome<List<VerifyStep>> =
-        profile?.levels?.get(level)?.takeIf { it.isNotEmpty() }?.let { Outcome.success(it) }
+        profile?.levels?.get(level)?.takeIf { it.isNotEmpty() }?.let { Outcome.success(it.sortedBy(VerifyStep::stage)) }
             ?: Outcome.failure(DiagCode.VERIFICATION_PROFILE_MISSING, "у проекта нет профиля уровня $level", profile?.project?.let { "project $it" })
 
     fun verify(profile: VerificationProfile?, level: VerifyLevel, worktree: String, commit: String?, baseline: Baseline? = null): VerificationReport {
@@ -176,7 +182,7 @@ class Verifier(private val runner: StepRunner, private val clock: Clock) {
             when (r) {
                 is Outcome.Failure -> {
                     notes += Diagnostic.of(DiagCode.VERIFICATION_STEP_UNAVAILABLE, "шаг ${step.name} не выполнен", step.name, causes = r.errors)
-                    StepEvidence(step.name, step.command, step.required, StepResult.UNAVAILABLE, null, null, duration, startedAt, emptyList())
+                    StepEvidence(step.name, step.command, step.required, StepResult.UNAVAILABLE, null, null, duration, startedAt, emptyList(), stage = step.stage)
                 }
                 is Outcome.Success -> {
                     val done = r.value
@@ -191,14 +197,15 @@ class Verifier(private val runner: StepRunner, private val clock: Clock) {
                     }
                     val all = done.stdout + done.stderr
                     val digest = if (result == StepResult.PASSED) emptyList() else OutputDigest.digest(all).lines
-                    StepEvidence(step.name, step.command, step.required, result, done.exitCode, Hashing.sha256(output), duration, startedAt, all.takeLast(20), digest)
+                    StepEvidence(step.name, step.command, step.required, result, done.exitCode, Hashing.sha256(output), duration, startedAt, all.takeLast(20), digest, step.stage)
                 }
             }
         }
         val required = evidence.filter { it.required }
+        if (required.isEmpty()) notes += Diagnostic.warning(DiagCode.VERIFICATION_PROFILE_MISSING, "в профиле нет обязательных шагов", worktree)
         val verdict = when {
             required.any { it.result == StepResult.FAILED } -> Verdict.FAILED
-            required.any { it.result == StepResult.UNAVAILABLE } -> Verdict.INCOMPLETE
+            required.isEmpty() || required.any { it.result == StepResult.UNAVAILABLE } -> Verdict.INCOMPLETE
             else -> Verdict.PASSED
         }
         if (verdict == Verdict.FAILED) {

@@ -13,6 +13,8 @@ import com.dpsmpx.dpai.tasks.ReviewRole
 import com.dpsmpx.dpai.tasks.ReviewVerdict
 import com.dpsmpx.dpai.tasks.TaskClass
 import com.dpsmpx.dpai.tasks.TaskRecord
+import com.dpsmpx.dpai.tasks.TaskAcceptance
+import com.dpsmpx.dpai.tasks.acceptance
 
 /**
  * Действие человека с задачей (D-42, п. 2); [dangerous] — только после
@@ -71,6 +73,7 @@ data class TaskDetail(
     /** Роли ревью задачи (D-73) — из политики — и итог каждой; без ревью — пусто. */
     val reviews: List<ReviewLine> = emptyList(),
     val policy: com.dpsmpx.dpai.tasks.TaskPolicy = com.dpsmpx.dpai.tasks.TaskPolicy(),
+    val acceptance: TaskAcceptance? = null,
 )
 
 /** Роль ревью в листе задачи (D-73): итог словами, находки — блокирующие первыми, пометка (кто решил, почему без итога). */
@@ -127,7 +130,7 @@ object TaskScreens {
         if (t.state == TaskState.BLOCKED) add(TaskAction.REPLY)
         if (t.state == TaskState.COMPLETION_UNVERIFIED) {
             add(TaskAction.VERIFY)
-            add(TaskAction.WAIVE)
+            if (!t.expertAuditRequired) add(TaskAction.WAIVE)
         }
         if (!t.terminal && t.state != TaskState.VERIFIED) add(TaskAction.CANCEL)
         if (t.terminal) add(if (t.archived) TaskAction.UNARCHIVE else TaskAction.ARCHIVE)
@@ -227,7 +230,8 @@ object TaskScreens {
         executor = sessions.sessions.values.filter { it.task == t.id && !it.terminal }.maxByOrNull { it.createdAt.epochMillis }
             ?.let { slotName(accounts, it, targetLabel) },
         assignments = assignments(t.id, sessions, accounts, targetLabel, handoffs),
-        reviews = t.policy.reviews.sorted().map { review(it, t.reviews[it]) },
+        reviews = t.reviewRoles().sorted().map { review(it, t.reviews[it]) },
+        acceptance = t.acceptance(),
         policy = t.policy,
     )
 
@@ -239,6 +243,7 @@ object TaskScreens {
             ReviewVerdict.BLOCKED -> "нужно исправить" to Tone.WARNING
             ReviewVerdict.FAILED -> "без итога" to Tone.ERROR
             ReviewVerdict.WAIVED -> "принято без ревью" to Tone.WARNING
+            ReviewVerdict.NEEDS_EXPERT -> "передано эксперту" to Tone.WARNING
         }
         val note = listOfNotNull(
             r?.by?.let { "решил: $it" },

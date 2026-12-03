@@ -366,6 +366,13 @@ class Controller(private val root: File, val version: String?, workspaceCopyRoot
     @Synchronized
     fun removeProject(id: com.dpsmpx.dpai.core.ids.ProjectId): Outcome<Unit> = writeProjects(projects().remove(id))
 
+    @Synchronized
+    internal fun updateProjectChecks(p: ProjectEntry, steps: List<com.dpsmpx.dpai.verification.VerifyStep>): Outcome<Unit> {
+        val current = projects()
+        if (p !in current.projects) return Outcome.failure(DiagCode.STATE_CONFLICT, "рабочий проект изменился")
+        return writeProjects(current.copy(projects = current.projects.map { if (it == p) p.copy(checks = steps) else it }))
+    }
+
     /** [claudeOn] — где идёт ход Claude, если не на [target] (D-50); ключ и known_hosts — пути на нём. */
     fun projectForm(
         target: TargetEntry,

@@ -1,5 +1,7 @@
 package com.dpsmpx.dpai.orchestrator.control
 
+import com.dpsmpx.dpai.tasks.acceptance
+
 import com.dpsmpx.dpai.core.clock.Clock
 import com.dpsmpx.dpai.core.clock.RandomSource
 import com.dpsmpx.dpai.core.clock.Timestamp
@@ -373,8 +375,9 @@ object ControlSnapshot {
                             ).apply {
                                 t.policy.model?.let { put("model", JsonString(it)) }
                                 // Роли ревью (D-73) и итог каждой: нет итога — роли нет в `verdicts`.
-                                if (t.policy.reviews.isNotEmpty()) {
-                                    put("reviews", JsonArray(t.policy.reviews.sorted().map { JsonString(it.name) }))
+                                put("acceptance", JsonString(t.acceptance().verdict.name))
+                                if (t.reviewRoles().isNotEmpty()) {
+                                    put("reviews", JsonArray(t.reviewRoles().sorted().map { JsonString(it.name) }))
                                     put("verdicts", JsonObject(t.reviews.entries.sortedBy { it.key }.associateTo(linkedMapOf<String, JsonValue>()) { (r, v) -> r.name to JsonString(v.verdict.name) }))
                                 }
                                 // Причина — пока что-то не так; у выполненной это уже история (отмена до повтора и т. п.).
@@ -468,8 +471,12 @@ object ControlSnapshot {
     /** Роли ревью задачи и итоги с находками (D-73); `null` — нет такой задачи. */
     fun reviews(o: Orchestrator, task: com.dpsmpx.dpai.core.ids.TaskId): JsonObject? {
         val t = o.tasks.tasks[task] ?: return null
+        val acceptance = t.acceptance()
         return JsonObject.of(
-            "roles" to JsonArray(t.policy.reviews.sorted().map { JsonString(it.name) }),
+            "acceptance" to JsonString(acceptance.verdict.name),
+            "pendingReviews" to JsonArray(acceptance.pendingReviews.map { JsonString(it.name) }),
+            "reportHash" to (acceptance.verification?.reportHash?.let(::JsonString) ?: com.dpsmpx.dpai.core.serialization.JsonNull),
+            "roles" to JsonArray(t.reviewRoles().sorted().map { JsonString(it.name) }),
             "reviews" to JsonArray(
                 t.reviews.values.sortedBy { it.role }.map { r ->
                     JsonObject(

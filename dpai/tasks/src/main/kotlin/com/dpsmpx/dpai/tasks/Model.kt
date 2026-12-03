@@ -64,6 +64,10 @@ data class TaskPolicy(
     fun routingAssessment(fresh: TaskFacts = TaskFacts()): DifficultyAssessment =
         TaskDifficultyClassifier.assess(routingFacts.applyTo(fresh), minimumDifficulty, taskClass)
 
+    val expertAuditRequired: Boolean = (routeApi && ReviewRole.SECURITY in reviews) || routingAssessment().independentAudit
+
+    fun plannedReviews(): Set<ReviewRole> = if (expertAuditRequired) reviews + ReviewRole.SECURITY else reviews
+
     init {
         require(reviews.isEmpty() || taskClass != TaskClass.TRIVIAL) { "у простых задач ревью нет: смените класс или снимите роли" }
         require(model == null || if (routeApi) model.length in 1..128 && model.none { it.isISOControl() || it.isWhitespace() }
@@ -136,9 +140,22 @@ data class TaskRecord(
      */
     val excludedSlot: AccountId? = null,
 ) {
-    /** Роли политики, у которых ещё нет итога, позволяющего `DONE` (прошло или принято без ревью); по порядку ролей. */
+    val expertAuditRequired: Boolean get() =
+        policy.expertAuditRequired || reviews[ReviewRole.CODE]?.verdict == ReviewVerdict.NEEDS_EXPERT
+
+    fun reviewRoles(): Set<ReviewRole> =
+        if (expertAuditRequired) policy.reviews + ReviewRole.SECURITY else policy.reviews
+
+    /** Первичный аудит с запросом эскалации завершён, итог даст эксперт. */
     fun reviewsLeft(): List<ReviewRole> =
-        policy.reviews.sorted().filter { reviews[it]?.verdict.let { v -> v != ReviewVerdict.PASSED && v != ReviewVerdict.WAIVED } }
+        reviewRoles().sorted().filter { role ->
+            when (reviews[role]?.verdict) {
+                ReviewVerdict.PASSED -> false
+                ReviewVerdict.WAIVED -> role == ReviewRole.SECURITY && expertAuditRequired
+                ReviewVerdict.NEEDS_EXPERT -> role != ReviewRole.CODE
+                else -> true
+            }
+        }
 
     val terminal: Boolean get() = state in TaskLifecycle.table.terminal
 }
@@ -177,7 +194,7 @@ data class ReviewFinding(val severity: FindingSeverity, val title: String, val f
  * `FAILED` — итога нет (сбой сессии, ответ не по схеме), `WAIVED` —
  * человек принял без ревью.
  */
-enum class ReviewVerdict { PASSED, BLOCKED, FAILED, WAIVED }
+enum class ReviewVerdict { PASSED, BLOCKED, FAILED, WAIVED, NEEDS_EXPERT }
 
 /**
  * Запись ревью роли: [attempt] — которая попытка ревью этой роли в
@@ -201,6 +218,7 @@ data class ReviewRecord(
         require(verdict != ReviewVerdict.BLOCKED || findings.any { it.severity == FindingSeverity.BLOCKING }) { "BLOCKED — только с блокирующей находкой" }
         require(verdict == ReviewVerdict.BLOCKED || findings.none { it.severity == FindingSeverity.BLOCKING }) { "блокирующая находка — только у BLOCKED" }
         require(verdict != ReviewVerdict.WAIVED || (!by.isNullOrBlank() && !reason.isNullOrBlank())) { "у принятого без ревью — кто и почему" }
+        require(verdict != ReviewVerdict.NEEDS_EXPERT || (role == ReviewRole.CODE && !reason.isNullOrBlank())) { "эскалация первичного ревью требует причины" }
         require(reason == null || reason.length <= MAX_DETAIL) { "причина — до $MAX_DETAIL знаков" }
     }
 

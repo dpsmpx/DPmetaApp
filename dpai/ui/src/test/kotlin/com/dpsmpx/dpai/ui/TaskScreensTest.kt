@@ -197,7 +197,7 @@ class TaskScreensTest {
         // «Перенести» (D-77) — у рабочей сессии незавершённой задачи, не на проверке.
         assertTrue(SessionAction.REASSIGN !in Screens.sessionActions(work.id, sessions, TasksState(mapOf(id to task(TaskState.VERIFIED)))))
         assertTrue(SessionAction.REASSIGN !in Screens.sessionActions(work.id, sessions, TasksState(mapOf(id to task(TaskState.DONE)))))
-        assertEquals("ревью кода", Screens.reviewLabel("CODE"))
+        assertEquals("первичный аудит", Screens.reviewLabel("CODE"))
         assertEquals("ревью STYLE", Screens.reviewLabel("STYLE"))
         // A-14: почему не пишут — настоящая причина, а не «проверяется или завершена» на всё.
         assertEquals(null, Screens.noSend(work.id, sessions, tasks), "в рабочую сессию ждущей задачи — пишут")

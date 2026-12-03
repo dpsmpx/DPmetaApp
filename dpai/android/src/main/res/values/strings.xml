@@ -406,4 +406,23 @@
     <string name="task_message_completed">Задача выполнена</string>
     <string name="task_message_failed">Задача прервана</string>
     <string name="task_message_delivery">Передача контекста</string>
+    <string name="verification_task_profile">Профиль приёмки задач</string>
+    <string name="verification_profile_hint">Шаги идут по этапам, затем запускается аудит из политики задачи. Указывайте команды проекта, которым доверяете.</string>
+    <string name="verification_step_name">Название шага</string>
+    <string name="verification_step_command">Команда</string>
+    <string name="verification_step_timeout">Таймаут, секунды</string>
+    <string name="verification_mechanical">Механика</string>
+    <string name="verification_instrumental">Инструменты</string>
+    <string name="verification_specialized">Спецпроверки</string>
+    <string name="verification_step_required">Обязательный шаг</string>
+    <string name="verification_add_step">Добавить шаг</string>
+    <string name="verification_remove_step">Убрать шаг</string>
+    <string name="verification_save_profile">Сохранить профиль</string>
+    <string name="acceptance_status">Приёмка · %1$s</string>
+    <string name="acceptance_pass">PASS · пройдена</string>
+    <string name="acceptance_fail">FAIL · найдены ошибки</string>
+    <string name="acceptance_blocked">BLOCKED · заблокирована</string>
+    <string name="acceptance_needs_review">NEEDS_REVIEW · ждёт аудита</string>
+    <string name="acceptance_incomplete">INCOMPLETE · не завершена</string>
+    <string name="acceptance_report_hash">Отчёт SHA-256 %1$s</string>
 </resources>

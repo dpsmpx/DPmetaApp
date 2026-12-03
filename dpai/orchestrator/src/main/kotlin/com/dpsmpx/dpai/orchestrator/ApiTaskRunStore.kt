@@ -100,7 +100,11 @@ internal fun apiVerificationProfileHash(project: ProjectId, level: VerifyLevel, 
         "steps" to JsonArray(steps.map { step -> JsonObject.of(
             "name" to JsonString(step.name), "command" to JsonArray(step.command.map(::JsonString)),
             "required" to JsonBool(step.required), "timeout" to JsonString(step.timeout.toString()),
-        ) }),
+        ).let { fields ->
+            // Старые свидетельства без разбиения остаются действительными для того же набора шагов.
+            if (step.stage == com.dpsmpx.dpai.verification.VerifyStage.INSTRUMENTAL) fields
+            else JsonObject(fields.fields + ("stage" to JsonString(step.stage.name)))
+        } }),
     )).hex
 
 /**

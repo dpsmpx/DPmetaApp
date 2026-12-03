@@ -395,6 +395,8 @@ class Tasks(val policy: SchedulerPolicy = SchedulerPolicy()) {
                 else -> move(state, id, TaskState.DONE, now)
             }
             TaskState.COMPLETION_UNVERIFIED -> {
+                if (t.expertAuditRequired)
+                    return Outcome.failure(DiagCode.VERIFICATION_REQUIRED, "обязательная проверка и экспертный аудит ещё не завершены", "task $id")
                 val (who, why) = waiver ?: return Outcome.failure(DiagCode.VERIFICATION_REQUIRED, "без проверки DONE — только с исключением политики", "task $id")
                 if (who.isBlank() || why.isBlank()) return Outcome.failure(DiagCode.VALUE_INVALID, "у исключения — кто и почему", "task $id")
                 val waived = TaskEvent.VerificationRecorded(id, VerificationRecord("WAIVED", t.verification?.reportHash, who, why), now)
@@ -414,7 +416,9 @@ class Tasks(val policy: SchedulerPolicy = SchedulerPolicy()) {
     fun recordReview(state: TasksState, id: TaskId, record: ReviewRecord, now: Timestamp): Outcome<List<TaskEvent>> {
         val t = state.tasks[id] ?: return notFound(id)
         if (t.state != TaskState.VERIFIED) return Outcome.failure(DiagCode.INVALID_TRANSITION, "ревью — у проверенной задачи, а эта ${t.state}", "task $id")
-        if (record.role !in t.policy.reviews) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "ревью ${record.role} нет в политике задачи", "task $id")
+        if (record.role !in t.reviewRoles()) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "ревью ${record.role} нет в политике задачи", "task $id")
+        if (record.role == ReviewRole.SECURITY && t.expertAuditRequired && record.verdict == ReviewVerdict.WAIVED)
+            return Outcome.failure(DiagCode.REVIEW_REQUIRED, "экспертный аудит обязателен", "task $id")
         return Outcome.success(listOf(TaskEvent.ReviewRecorded(id, record, now)))
     }
 
@@ -544,7 +548,10 @@ class Tasks(val policy: SchedulerPolicy = SchedulerPolicy()) {
                 is TaskEvent.HoldChanged -> tasks.computeIfPresent(e.task) { _, t -> t.copy(held = e.held, updatedAt = e.at) }
                 is TaskEvent.CountersReset -> tasks.computeIfPresent(e.task) { _, t -> t.copy(retries = 0, continuations = 0, failures = emptyMap(), updatedAt = e.at) }
                 is TaskEvent.ArchiveChanged -> tasks.computeIfPresent(e.task) { _, t -> t.copy(archived = e.archived, updatedAt = e.at) }
-                is TaskEvent.ReviewRecorded -> tasks.computeIfPresent(e.task) { _, t -> t.copy(reviews = t.reviews + (e.record.role to e.record), updatedAt = e.at) }
+                is TaskEvent.ReviewRecorded -> tasks.computeIfPresent(e.task) { _, t ->
+                    val reviews = if (e.record.verdict == ReviewVerdict.NEEDS_EXPERT) t.reviews - ReviewRole.SECURITY else t.reviews
+                    t.copy(reviews = reviews + (e.record.role to e.record), updatedAt = e.at)
+                }
                 is TaskEvent.SlotExcluded -> tasks.computeIfPresent(e.task) { _, t -> t.copy(excludedSlot = e.slot, updatedAt = e.at) }
             }
         }

@@ -5,13 +5,17 @@ import com.dpsmpx.dpai.core.clock.RandomSource
 import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.serialization.JsonArray
 import com.dpsmpx.dpai.core.serialization.JsonNumber
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonString
+import com.dpsmpx.dpai.verification.VerifyStage
+import com.dpsmpx.dpai.verification.VerifyStep
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.time.Duration.Companion.seconds
 
 /** Рабочие проекты (D-179): список, выбранный проект, каталог журнала и чтение прежнего одиночного документа. */
 class ProjectBookTest {
@@ -26,6 +30,19 @@ class ProjectBookTest {
         assertEquals(listOf(old), read.projects)
         assertEquals(old, read.current)
         assertEquals("live", read.journalDir(old.project), "прежний контур — на прежнем месте журнала")
+    }
+
+    @Test
+    fun preservesStagesAndReadsOldChecks() {
+        val checks = listOf(VerifyStep("формат", listOf("./check", "'\""), timeout = 20.seconds, stage = VerifyStage.MECHANICAL),
+            VerifyStep("устройство", listOf("./device"), required = false, stage = VerifyStage.SPECIALIZED))
+        val p = project("pipeline").copy(checks = checks)
+        val saved = ProjectBook.toJson(p)
+        assertEquals(p, ProjectBook.fromJson(saved).valueOrNull())
+        assertEquals(checks, VerifyStepDraft.validate(checks.map(VerifyStepDraft::of)).valueOrNull())
+        val oldChecks = JsonArray(checks.map { JsonObject.of("name" to JsonString(it.name), "command" to JsonArray(it.command.map(::JsonString))) })
+        val old = JsonObject(saved.fields + mapOf("version" to JsonNumber.of(2), "checks" to oldChecks))
+        assertEquals(checks.map { VerifyStep(it.name, it.command) }, ProjectBook.fromJson(old).valueOrNull()?.checks)
     }
 
     @Test

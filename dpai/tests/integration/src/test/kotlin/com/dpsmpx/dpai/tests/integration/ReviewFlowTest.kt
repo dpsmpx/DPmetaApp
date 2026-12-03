@@ -388,15 +388,17 @@ class ReviewFlowTest {
         }
         val architect = profile("model-a", com.dpsmpx.dpai.accounts.ModelRole.ARCHITECT)
         val auditor = profile("model-b", com.dpsmpx.dpai.accounts.ModelRole.AUDITOR)
-        val profiles = listOf(architect, auditor)
+        val reviewer = profile("model-c", com.dpsmpx.dpai.accounts.ModelRole.REVIEWER)
+        val profiles = listOf(architect, auditor, reviewer)
         val architectRef = AiModelRef.api(architect)
         val auditorRef = AiModelRef.api(auditor)
+        val reviewerRef = AiModelRef.api(reviewer)
         val gate = AiAdmission()
-        assertTrue(gate.configure("unconfigured", AiModePolicy(AiMode.MULTI_SEQUENTIAL, listOf(architectRef, auditorRef)), true).isSuccess)
+        assertTrue(gate.configure("unconfigured", AiModePolicy(AiMode.MULTI_SEQUENTIAL, listOf(architectRef, auditorRef, reviewerRef)), true).isSuccess)
         setUp(admission = gate, apiProject = true, recordPreparation = true)
         val task = orchestrator.addTask("Architecture", "Change README", scope = setOf("README.md"), policy = TaskPolicy(
             routeApi = true, apiRole = com.dpsmpx.dpai.accounts.ModelRole.ARCHITECT,
-            taskClass = com.dpsmpx.dpai.tasks.TaskClass.CRITICAL_REVIEW, reviews = setOf(ReviewRole.SECURITY),
+            taskClass = com.dpsmpx.dpai.tasks.TaskClass.CRITICAL_REVIEW, reviews = setOf(ReviewRole.CODE),
         )).valueOrNull()!!
         val ready = mutableListOf<TaskId>()
         orchestrator.tick(apiReady = { ready += it.id })
@@ -433,18 +435,31 @@ class ReviewFlowTest {
         assertTrue(orchestrator.mergesState.pending.isEmpty())
         boot()
         orchestrator.recover { null }
-        var review: com.dpsmpx.dpai.orchestrator.PreparedApiReview? = null
-        orchestrator.tick(apiReviewReady = { t, role, count ->
-            review = orchestrator.prepareApiReview(t, role, count, profiles).valueOrNull()
-        })
-        val next = requireNotNull(review)
+        fun nextAudit(): com.dpsmpx.dpai.orchestrator.PreparedApiReview {
+            var review: com.dpsmpx.dpai.orchestrator.PreparedApiReview? = null
+            orchestrator.tick(apiReviewReady = { t, role, count ->
+                review = orchestrator.prepareApiReview(t, role, count, profiles).valueOrNull()
+            })
+            return requireNotNull(review)
+        }
+        val initial = nextAudit()
+        initial.use { assertEquals(reviewerRef, it.model) }
+        assertEquals(TaskState.VERIFIED, orchestrator.finishApiReview(initial.session,
+            """{"findings":[],"expertReason":"Нужна проверка архитектуры"}""", initial).valueOrNull())
+        assertEquals(JsonString("NEEDS_REVIEW"), ControlSnapshot.reviews(orchestrator, task)?.get("acceptance"))
+        assertTrue(orchestrator.mergesState.pending.isEmpty())
+        boot()
+        orchestrator.recover { null }
+        val next = nextAudit()
         next.use {
             assertEquals(auditorRef, it.model)
             assertTrue(it.prompt.contains("+API architecture"))
+            assertTrue(it.prompt.contains("Нужна проверка архитектуры"))
             assertTrue(gate.acquire("other", architectRef) is Outcome.Failure)
         }
         assertEquals(TaskState.DONE, orchestrator.finishApiReview(next.session, """{"findings":[]}""", next).valueOrNull())
         assertEquals(com.dpsmpx.dpai.tasks.ReviewVerdict.PASSED, task(task).reviews[ReviewRole.SECURITY]?.verdict)
+        assertEquals(JsonString("PASS"), ControlSnapshot.reviews(orchestrator, task)?.get("acceptance"))
         assertEquals(1, orchestrator.mergesState.pending.size)
         assertTrue(started.isEmpty())
         assertEquals(emptyList(), orchestrator.invariants())

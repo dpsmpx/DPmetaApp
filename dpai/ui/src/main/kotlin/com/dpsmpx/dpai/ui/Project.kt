@@ -10,14 +10,18 @@ import com.dpsmpx.dpai.core.ids.RepositoryId
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.FormatHeader
 import com.dpsmpx.dpai.core.serialization.JsonArray
+import com.dpsmpx.dpai.core.serialization.JsonBool
 import com.dpsmpx.dpai.core.serialization.JsonFields
+import com.dpsmpx.dpai.core.serialization.JsonNumber
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.core.serialization.JsonValue
 import com.dpsmpx.dpai.git.Repository
 import com.dpsmpx.dpai.verification.VerificationProfile
 import com.dpsmpx.dpai.verification.VerifyLevel
+import com.dpsmpx.dpai.verification.VerifyStage
 import com.dpsmpx.dpai.verification.VerifyStep
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Проект контроллера (D-35): репозиторий на одном target, каталог рабочих
@@ -51,6 +55,32 @@ data class ProjectEntry(
  * target проекта.
  */
 data class ClaudeRoute(val target: ExecutionTargetId, val identityFile: String, val knownHostsFile: String? = null)
+
+/** Поля шага, редактируемые владельцем проекта. Команда хранится как argv. */
+data class VerifyStepDraft(val name: String, val command: String, val timeout: String, val stage: VerifyStage, val required: Boolean) {
+    companion object {
+        fun of(step: VerifyStep): VerifyStepDraft = VerifyStepDraft(
+            step.name, ManualProfile.quote(step.command), step.timeout.inWholeSeconds.toString(), step.stage, step.required,
+        )
+
+        fun validate(rows: List<VerifyStepDraft>): Outcome<List<VerifyStep>> {
+            if (rows.size > ManualProfile.MAX_STEPS)
+                return Outcome.failure(DiagCode.VALUE_INVALID, "слишком много шагов проверки (до ${ManualProfile.MAX_STEPS})")
+            val names = mutableSetOf<String>()
+            val steps = rows.mapIndexed { i, draft ->
+                val step = ManualStep(draft.name.trim(), ProjectForm.words(draft.command).orEmpty(), draft.timeout.trim().toLongOrNull() ?: 0)
+                if (!step.valid || step.command.first().isBlank() || step.command.first().startsWith("-"))
+                    return Outcome.failure(DiagCode.VALUE_INVALID, "шаг ${i + 1}: проверьте название, команду и таймаут в секундах")
+                if (!names.add(step.name))
+                    return Outcome.failure(DiagCode.VALUE_INVALID, "название шага повторяется: ${step.name}")
+                VerifyStep(step.name, step.command, draft.required, step.timeoutSeconds.seconds, draft.stage)
+            }
+            if (steps.isNotEmpty() && steps.none { it.required })
+                return Outcome.failure(DiagCode.VERIFICATION_PROFILE_MISSING, "отметьте хотя бы один обязательный шаг")
+            return Outcome.success(steps.sortedBy(VerifyStep::stage))
+        }
+    }
+}
 
 /** Форма проекта: пути — абсолютные на target, ветка — без пробелов и `..`, проверка — команда строкой. */
 object ProjectForm {
@@ -142,15 +172,19 @@ object ProjectForm {
 /** Проект приложения — документ `dpai.app-project` (`docs/DATA_MODEL.md`). */
 object ProjectBook {
     const val FORMAT = "dpai.app-project"
-    /** v2 — ход Claude на другом target (`claude`, D-50); v1 читается, у его проекта ход — на target проекта. */
-    const val VERSION = 2
+    /** v3 — этап, обязательность и таймаут шага; v1 и v2 читаются с прежними значениями. */
+    const val VERSION = 3
 
     fun toJson(p: ProjectEntry): JsonObject = JsonObject(
         linkedMapOf<String, JsonValue>(
             *FormatHeader.write(FORMAT, VERSION),
             "project" to JsonString(p.project.value), "repository" to JsonString(p.repository.value), "target" to JsonString(p.target.value),
             "root" to JsonString(p.root), "worktreeRoot" to JsonString(p.worktreeRoot), "integrationBranch" to JsonString(p.integrationBranch),
-            "checks" to JsonArray(p.checks.map { s -> JsonObject(linkedMapOf("name" to JsonString(s.name), "command" to JsonArray(s.command.map(::JsonString)))) }),
+            "checks" to JsonArray(p.checks.map { s -> JsonObject.of(
+                "name" to JsonString(s.name), "command" to JsonArray(s.command.map(::JsonString)),
+                "stage" to JsonString(s.stage.name), "required" to JsonBool(s.required),
+                "timeoutSeconds" to JsonNumber.of(s.timeout.inWholeSeconds),
+            ) }),
         ).also { m ->
             p.claude?.let { c ->
                 m["claude"] = JsonObject(
@@ -176,9 +210,18 @@ object ProjectBook {
             val s = JsonFields(o, "$.checks[$i]", d)
             val name = s.string("name")
             val command = s.array("command")?.items?.map { (it as? JsonString)?.value }
+            val stage = if (version < 3) VerifyStage.INSTRUMENTAL else s.string("stage")?.let { code -> VerifyStage.entries.firstOrNull { it.name == code } }
+            val required = if (version < 3) true else s.boolean("required")
+            val timeout = if (version < 3) 1800L else s.long("timeoutSeconds")
             s.finish()
-            if (name != null && command != null && command.isNotEmpty() && command.none { it == null }) VerifyStep(name, command.filterNotNull()) else null
+            if (name.isNullOrBlank() || command.isNullOrEmpty() || command.any { it == null } || stage == null ||
+                required == null || timeout == null || timeout !in 1..86400) {
+                d.error(DiagCode.VALUE_INVALID, "недопустимый шаг проверки", s.path)
+                null
+            } else VerifyStep(name, command.filterNotNull(), required, timeout.seconds, stage)
         }
+        if (checks != null && checks.map { it.name }.toSet().size != checks.size)
+            d.error(DiagCode.VALUE_INVALID, "имена шагов проверки повторяются", "$.checks")
         val claude = if (version >= 2) {
             f.optObj("claude")?.let { c ->
                 val t = c.string("target")?.let { IdKinds.TARGET.parse(it).valueOrNull() }

@@ -360,6 +360,7 @@ private fun LinuxEntry(onOpen: () -> Unit) {
 private fun ProjectsCard(controller: Controller, model: DemoModel, targets: List<TargetEntry>, projects: com.dpsmpx.dpai.ui.Projects, onChanged: () -> Unit) {
     val scope = rememberCoroutineScope()
     var asking by remember { mutableStateOf<ProjectEntry?>(null) }
+    var editingChecks by remember { mutableStateOf<ProjectEntry?>(null) }
     var failed by remember { mutableStateOf<String?>(null) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
@@ -385,6 +386,9 @@ private fun ProjectsCard(controller: Controller, model: DemoModel, targets: List
                         Text("Claude — на $on (вход его слота), дерево — по SSH ключом ${c.identityFile}", style = MaterialTheme.typography.bodySmall)
                     }
                     Text(p.checks.firstOrNull()?.let { "проверка: ${it.command.joinToString(" ")}" } ?: "без проверки", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { editingChecks = p }) {
+                        Text(androidx.compose.ui.res.stringResource(R.string.verification_task_profile))
+                    }
                     Row {
                         if (p != current) TextButton(onClick = {
                             scope.launch {
@@ -400,6 +404,9 @@ private fun ProjectsCard(controller: Controller, model: DemoModel, targets: List
             }
             failed?.let { DiagnosticText(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
         }
+    }
+    editingChecks?.let { p ->
+        VerificationProfileDialog(model, p, dismiss = { editingChecks = null }, saved = { editingChecks = null; onChanged() })
     }
     asking?.let { p ->
         ConfirmDialog(

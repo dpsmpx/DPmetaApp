@@ -68,6 +68,30 @@ class TasksTest {
 
     private val log = mutableListOf<TaskEvent>()
 
+    @Test
+    fun acceptsOnlyWithEvidenceAndRequiresExpertAfterEscalation() {
+        val id = task(policy = TaskPolicy(reviews = setOf(ReviewRole.CODE)))
+        ok(Outcome.success(tasks.promote(state, clock.now())))
+        ok(tasks.start(state, id, clock.now()))
+        ok(tasks.implemented(state, id, clock.now()))
+        ok(tasks.recordVerification(state, id, "PASSED", "f".repeat(64), clock.now()))
+        assertEquals(AcceptanceVerdict.NEEDS_REVIEW, state.tasks.getValue(id).acceptance().verdict)
+        ok(tasks.recordReview(state, id, ReviewRecord(ReviewRole.CODE, ReviewVerdict.NEEDS_EXPERT, 1, null,
+            reason = "нужна оценка архитектуры"), clock.now()))
+        val replay = TaskCodec.decodeState(TaskCodec.encodeState(state)).valueOrNull()!!
+        assertEquals(listOf(ReviewRole.SECURITY), replay.tasks.getValue(id).acceptance().pendingReviews)
+        assertIs<Outcome.Failure>(tasks.complete(replay, id, clock.now()))
+        assertIs<Outcome.Failure>(tasks.waiveReview(replay, id, ReviewRole.SECURITY, "владелец", "пропустить", clock.now()))
+        ok(tasks.recordReview(state, id, ReviewRecord(ReviewRole.SECURITY, ReviewVerdict.PASSED, 1, null), clock.now()))
+        ok(tasks.complete(state, id, clock.now()))
+        val done = state.tasks.getValue(id)
+        assertEquals(AcceptanceVerdict.PASS, done.acceptance().verdict)
+        assertEquals(AcceptanceVerdict.INCOMPLETE, done.copy(verification = null).acceptance().verdict)
+        assertEquals(AcceptanceVerdict.FAIL, done.copy(verification = VerificationRecord("FAILED", null)).acceptance().verdict)
+        assertEquals(AcceptanceVerdict.BLOCKED, done.copy(state = TaskState.BLOCKED).acceptance().verdict)
+        assertEquals(setOf(ReviewRole.SECURITY), TaskPolicy(taskClass = TaskClass.CRITICAL_REVIEW).plannedReviews())
+    }
+
     private fun ok(out: Outcome<List<TaskEvent>>): List<TaskEvent> {
         val es = assertIs<Outcome.Success<List<TaskEvent>>>(out, out.diagnostics.toString()).value
         log += es

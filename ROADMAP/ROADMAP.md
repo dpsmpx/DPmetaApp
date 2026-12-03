@@ -608,8 +608,9 @@ Galdhold выполнены; контент и соцсети не входят 
   - [+] 5. Agent Communication: структурированные сообщения, журнал
         результатов и решений, доказательства, восстановление.
         [Протокол обмена и приёмка](../docs/AGENT_COMMUNICATION.md).
-  - [ ] 6. Verification Pipeline: единая цепочка проверок, правила
+  - [+] 6. Verification Pipeline: единая цепочка проверок, правила
         обязательного аудита, приёмка PASS/FAIL/BLOCKED/NEEDS_REVIEW/INCOMPLETE.
+        [Профиль и условия приёмки](../docs/VERIFICATION_PIPELINE.md).
   - [ ] 7. Token Optimization: учёт расходов и лимитов, оптимизация маршрутов,
         защита от бесполезных повторов.
   - [ ] 8. Advanced Orchestration: разбиение задач, управляемая

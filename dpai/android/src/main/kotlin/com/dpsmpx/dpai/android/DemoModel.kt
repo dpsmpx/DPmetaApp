@@ -412,7 +412,7 @@ class DemoModel(
         val assessment = task.policy.routingAssessment(facts)
         if (assessment.unknown.isNotEmpty())
             return Outcome.failure(DiagCode.VALUE_INVALID, "Уточните факты в политике задачи: " + assessment.unknown.joinToString())
-        if (assessment.independentAudit && com.dpsmpx.dpai.tasks.ReviewRole.SECURITY !in task.policy.reviews)
+        if (assessment.independentAudit && com.dpsmpx.dpai.tasks.ReviewRole.SECURITY !in task.policy.plannedReviews())
             return Outcome.failure(DiagCode.REVIEW_REQUIRED, "Добавьте ревью безопасности в политику критической задачи")
         val o = view.orchestrator
         val prepared = lock.withLock {
@@ -624,6 +624,16 @@ class DemoModel(
 
     /** Показывать проект [id]: контуры не пересобираются, меняется только выбранный. */
     fun selectProject(id: com.dpsmpx.dpai.core.ids.ProjectId): Outcome<Unit> = controller.selectProject(id)
+
+    internal fun saveVerificationProfile(project: ProjectEntry, steps: List<com.dpsmpx.dpai.verification.VerifyStep>): Outcome<Unit> = lock.withLock {
+        current()
+        if (controller.manualProfiles.snapshot().active != null || contours.values.any { view ->
+                view.orchestrator.storageBroken || view.orchestrator.sessions.sessions.values.any { !it.terminal }
+            } || contours[project.project]?.orchestrator?.tasks?.tasks?.values.orEmpty().any {
+                it.state in setOf(com.dpsmpx.dpai.core.state.TaskState.VERIFIED, com.dpsmpx.dpai.core.state.TaskState.VERIFYING)
+            }) return Outcome.failure(DiagCode.STATE_CONFLICT, "сохраните профиль после завершения активных операций и приёмки задач")
+        controller.updateProjectChecks(project, steps)
+    }
 
     /**
      * Убрать рабочий проект [id] (D-179) — под замком такта: между проверкой и записью
