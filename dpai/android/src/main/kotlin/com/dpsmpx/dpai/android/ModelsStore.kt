@@ -28,6 +28,7 @@ import com.dpsmpx.dpai.core.measure.ChatToolState
 import com.dpsmpx.dpai.core.measure.ChatTokens
 import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.result.map
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.text.Words
 import com.dpsmpx.dpai.providers.AIProvider
@@ -763,6 +764,7 @@ object ModelsStore {
                                 onToolRoundUsage = recordUsage,
                                 image = image,
                                 pdf = pdf,
+                                continuationScope = "${conversationId.value}:${session.contextScope}",
                                 beforeSend = { when (val allowed = authorize()) { is Outcome.Failure -> allowed; is Outcome.Success -> session.authorizeContext() } }),
                                 session.tools, cancel, onText) { call ->
                                 toolsStarted = true
@@ -789,7 +791,12 @@ object ModelsStore {
                             contextScope = session.evidenceScope
                             contextSources = session.evidenceSources
                             contextCommit = session.evidenceCommit
-                            when (val valid = session.validateEvidence()) { is Outcome.Failure -> valid; is Outcome.Success -> answer }
+                            when (val valid = session.validateEvidence()) {
+                                is Outcome.Failure -> valid
+                                is Outcome.Success -> answer.map { reply ->
+                                    if (session.evidenceScope == session.contextScope && !cancel.cancelled) reply else reply.copy(deepSeekTurn = null)
+                                }
+                            }
                         }
                     }
                 }
@@ -810,7 +817,8 @@ object ModelsStore {
             val elapsed = ((Clock.SYSTEM.monotonicNanos() - started) / 1_000_000).coerceAtLeast(0)
             val entry = when (r) {
                 is Outcome.Success -> {
-                    val response = reply(answerModel, r.value).copy(contextScope = contextScope, contextSources = contextSources, contextCommit = contextCommit)
+                    val response = reply(answerModel, r.value).copy(contextScope = contextScope, contextSources = contextSources,
+                        contextCommit = contextCommit, deepSeekTurn = r.value.deepSeekTurn)
                     val poll = if (!cancel.cancelled && r.value.stop == StopKind.END) PollQuestion.extract(response.text) else null
                     if (poll == null) response else response.copy(text = poll.first,
                         poll = ChatPoll(ids.next(IdKinds.OPERATION), poll.second, origin.profile.id, pollBinding(withUser, origin.profile), origin.options.effort))

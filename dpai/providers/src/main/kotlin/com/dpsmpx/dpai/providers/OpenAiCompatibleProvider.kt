@@ -2,9 +2,11 @@ package com.dpsmpx.dpai.providers
 
 import com.dpsmpx.dpai.accounts.ApiProfile
 import com.dpsmpx.dpai.accounts.ApiPresets
+import com.dpsmpx.dpai.contexts.TokenEstimate
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.Secret
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.result.map
 import com.dpsmpx.dpai.core.serialization.CanonicalJson
 import com.dpsmpx.dpai.core.serialization.JsonArray
 import com.dpsmpx.dpai.core.serialization.JsonBool
@@ -57,11 +59,11 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
         if (xaiResponses) return streamResponses(request, cancel, onText)
         val messages = messages(request, MessageFormat.CHAT)
         val body = linkedMapOf<String, JsonValue>("model" to jstr(request.model), "stream" to JsonBool(true), "messages" to JsonArray(messages))
-        if (profile.host == OPENAI_HOST || profile.host == ApiPresets.XAI_HOST) {
+        if (profile.host == OPENAI_HOST || profile.host == ApiPresets.XAI_HOST || DeepSeekChat.supports(profile, request.model)) {
             body["stream_options"] = JsonObject.of("include_usage" to JsonBool(true))
         }
         request.maxOutputTokens?.let { body[if (profile.host == OPENAI_HOST) "max_completion_tokens" else "max_tokens"] = JsonNumber.of(it) }
-        request.effort?.let { body["reasoning_effort"] = jstr(it) }
+        chatThinkingParameters(request, body)
         (checkContext(request, body, messages, MessageFormat.CHAT) as? Outcome.Failure)?.let { return it }
         val call = HttpCall(
             "POST", url("/chat/completions"), headers + ("accept" to "text/event-stream"),
@@ -89,7 +91,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             o["usage"].obj()?.let { u ->
                 u["prompt_tokens"].long()?.let { input = it }
                 outputTokens(u, MessageFormat.CHAT)?.let { output = it }
-                u["prompt_tokens_details"].obj()?.get("cached_tokens").long()?.let { cacheRead = it }
+                cachedPromptTokens(u, request.model)?.let { cacheRead = it }
             }
             true
         }
@@ -105,15 +107,34 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
         ApiChatOptions.effortFailure(profile, request.model, request.effort)?.let { return it }
         ApiChatOptions.attachmentFailure(profile, request)?.let { return it }
         if (profile.host == OPENAI_HOST || xaiResponses) return responses(request, tools, cancel, onText, run)
-        val messages = messages(request, MessageFormat.CHAT).toMutableList()
+        val deepSeek = DeepSeekChat.supports(profile, request.model)
+        val deepSeekThinking = deepSeek && request.effort != "none"
+        val binding = if (deepSeekThinking) DeepSeekChat.binding(profile, request) else null
+        val toolDefinitions = JsonArray(tools.map { JsonObject.of("type" to jstr("function"), "function" to ToolLoop.schema(it)) })
+        fun bodyOf(history: List<JsonValue>): Map<String, JsonValue> = linkedMapOf<String, JsonValue>(
+            "model" to jstr(request.model), "stream" to JsonBool(false), "messages" to JsonArray(history), "tools" to toolDefinitions,
+        ).apply {
+            request.maxOutputTokens?.let { put("max_tokens", JsonNumber.of(it)) }
+            chatThinkingParameters(request, this)
+        }
+        val history = if (deepSeekThinking) {
+            val system = listOfNotNull(systemMessage(request, MessageFormat.CHAT))
+            val restored = DeepSeekChat.history(request.messages, binding, reuse = true)
+                ?: return Outcome.failure(DiagCode.VALUE_INVALID, "для проектного запроса DeepSeek нужен текущий вопрос человека")
+            val initial = system + restored
+            val fits = request.inputBudget?.let { budget ->
+                val wire = CanonicalJson.write(JsonObject(bodyOf(initial)))
+                budget.fits(wire.length, TokenEstimate.of(wire))
+            } ?: true
+            if (fits) initial else system + checkNotNull(DeepSeekChat.history(request.messages, null, reuse = false))
+        } else messages(request, MessageFormat.CHAT)
+        val messages = history.toMutableList()
+        var terminal: JsonObject? = null
         var visualTokens = ApiChatOptions.estimatedImageTokens(profile, request.model, request.image)
         // OpenAI требует отдельное сообщение tool на каждый вызов, поэтому они разворачиваются перед HTTP.
-        return ToolLoop.run(messages, tools, cancel, onText, turn = turn@{ history ->
-            val flattened = history.flatMap { if (it is JsonArray) it.items else listOf(it) }
-            val body = linkedMapOf<String, JsonValue>("model" to jstr(request.model), "stream" to JsonBool(false), "messages" to JsonArray(flattened),
-                "tools" to JsonArray(tools.map { JsonObject.of("type" to jstr("function"), "function" to ToolLoop.schema(it)) }))
-            request.maxOutputTokens?.let { body[if (profile.host == OPENAI_HOST) "max_completion_tokens" else "max_tokens"] = JsonNumber.of(it) }
-            request.effort?.let { body["reasoning_effort"] = jstr(it) }
+        return ToolLoop.run(messages, tools, cancel, onText, turn = turn@{ roundHistory ->
+            val flattened = roundHistory.flatMap { if (it is JsonArray) it.items else listOf(it) }
+            val body = bodyOf(flattened)
             (checkContext(request, body, flattened, MessageFormat.CHAT, visualTokens) as? Outcome.Failure)?.let { return@turn it }
             val reply = when (val r = json(HttpCall("POST", url("/chat/completions"), headers, CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret()), cancel)) {
                 is Outcome.Failure -> return@turn r
@@ -123,6 +144,9 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             val message = choice?.get("message").obj()
             val reason = choice?.get("finish_reason").str()
             if (message == null || reason == null) return@turn Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "нет завершённого ответа API")
+            if (deepSeekThinking && reason == "tool_calls" && message["reasoning_content"].str() == null) {
+                return@turn Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "DeepSeek не вернул данные для продолжения раунда инструментов", subject)
+            }
             val calls = arrayListOf<ToolCall>()
             for (value in message["tool_calls"].arr()) {
                 val o = value.obj()
@@ -138,12 +162,30 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             if (request.image != null) {
                 usage?.get("prompt_tokens_details").obj()?.get("image_tokens").long()?.let { visualTokens = maxOf(visualTokens, it) }
             }
+            val echo = if (deepSeek) {
+                val fields = message.fields.filterKeys { it in DEEPSEEK_ASSISTANT_FIELDS && (deepSeekThinking || it != "reasoning_content") }
+                JsonObject(fields + ("role" to jstr("assistant")))
+            } else message
+            if (binding != null && reason == "stop") terminal = echo
             Outcome.success(ToolLoop.Round(message["content"].str().orEmpty(), stopKind(reason), reason, usage?.get("prompt_tokens").long(),
-                usage?.let { outputTokens(it, MessageFormat.CHAT) }, message, calls, reason == "tool_calls",
-                usage?.get("prompt_tokens_details").obj()?.get("cached_tokens").long()))
+                usage?.let { outputTokens(it, MessageFormat.CHAT) }, echo, calls, reason == "tool_calls",
+                usage?.let { cachedPromptTokens(it, request.model) }))
         }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("role" to jstr("tool"), "tool_call_id" to jstr(call.id), "content" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) },
-            execute = run, onUsage = request.onToolRoundUsage, onRequestUsage = request.onRequestUsage, failedRoundLimit = request.failedToolRoundLimit)
+            execute = run, onUsage = request.onToolRoundUsage, onRequestUsage = request.onRequestUsage, failedRoundLimit = request.failedToolRoundLimit).map { reply ->
+                val final = terminal ?: return@map reply
+                val completed = messages.drop(history.size).flatMap { if (it is JsonArray) it.items else listOf(it) } + final
+                reply.copy(deepSeekTurn = DeepSeekChat.remember(binding, request, reply, completed))
+            }
     }
+
+    private fun chatThinkingParameters(request: ChatRequest, body: MutableMap<String, JsonValue>) {
+        if (DeepSeekChat.supports(profile, request.model)) DeepSeekChat.parameters(body, request.effort)
+        else request.effort?.let { body["reasoning_effort"] = jstr(it) }
+    }
+
+    private fun cachedPromptTokens(usage: JsonObject, model: String): Long? =
+        usage["prompt_tokens_details"].obj()?.get("cached_tokens").long()
+            ?: usage["prompt_cache_hit_tokens"].long().takeIf { DeepSeekChat.supports(profile, model) }
 
     private fun messages(request: ChatRequest, format: MessageFormat): List<JsonValue> = buildList {
         systemMessage(request, format)?.let(::add)
@@ -316,6 +358,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
     }
 
     companion object {
+        private val DEEPSEEK_ASSISTANT_FIELDS = setOf("content", "reasoning_content", "tool_calls")
         const val OPENAI_HOST = "api.openai.com"
 
         fun stopKind(s: String?): StopKind = when (s) {

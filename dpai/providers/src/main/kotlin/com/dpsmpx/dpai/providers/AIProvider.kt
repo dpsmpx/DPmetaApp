@@ -20,7 +20,7 @@ import java.net.URI
 
 enum class ChatRole { USER, ASSISTANT }
 
-data class ChatMessage(val role: ChatRole, val text: String)
+data class ChatMessage(val role: ChatRole, val text: String, val deepSeekTurn: DeepSeekTurn? = null)
 
 /**
  * Запрос чата: модель, переписка (первая реплика — человека), системная подсказка, предел
@@ -46,6 +46,8 @@ data class ChatRequest(
     val onRequestUsage: ((ChatUsage) -> Unit)? = null,
     /** Для задач: остановить одинаковые последовательные раунды, целиком состоящие из ошибок. */
     val failedToolRoundLimit: Int? = null,
+    /** Идентификатор разговора вместе с областью проектного контекста. */
+    val continuationScope: String? = null,
 )
 
 /** Инструмент для модели (D-118): имя, когда его звать, схема входа (JSON Schema). */
@@ -103,7 +105,7 @@ data class ChatUsage(val input: Measure<Long>, val output: Measure<Long>,
     }
 }
 
-data class ChatReply(val text: String, val stop: StopKind, val stopReason: String?, val usage: ChatUsage)
+data class ChatReply(val text: String, val stop: StopKind, val stopReason: String?, val usage: ChatUsage, val deepSeekTurn: DeepSeekTurn? = null)
 
 /**
  * Провайдер модели (ТЗ, §52; D-98): список моделей — он же проверка ключа

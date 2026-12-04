@@ -45,6 +45,8 @@ data class ChatEntry(
     val imported: Boolean = false,
     val poll: ChatPoll? = null,
     val image: ChatImageReceipt? = null,
+    /** Последние ответы DeepSeek могут продолжаться в том же чате до закрытия процесса. */
+    val deepSeekTurn: DeepSeekTurn? = null,
 ) {
     val contextText: String get() = poll?.question?.forContext(text) ?: text
 
@@ -95,7 +97,7 @@ data class Conversation(val id: CorrelationId, val profile: AccountId, val title
             val cost = com.dpsmpx.dpai.contexts.TokenEstimate.of(text)
             if (text.length <= chars && cost <= tokens) { chosen += e; chars -= text.length; tokens -= cost }
         }
-        val messages = chosen.sortedBy { it.index }.map { ChatMessage(it.value.role, it.value.contextText) }
+        val messages = chosen.sortedBy { it.index }.map { ChatMessage(it.value.role, it.value.contextText, it.value.deepSeekTurn) }
         return Outcome.success(ProjectChatContext(messages, entries.size - messages.size))
     }
 
@@ -111,7 +113,11 @@ data class Conversation(val id: CorrelationId, val profile: AccountId, val title
 
     fun plus(e: ChatEntry): Conversation {
         val all = entries + e
-        return copy(entries = all.takeLast(ChatBook.MAX_ENTRIES), earlierTokens = all.dropLast(ChatBook.MAX_ENTRIES).tokensSince(earlierTokens))
+        val retained = all.takeLast(ChatBook.MAX_ENTRIES)
+        val recent = retained.size - DeepSeekChat.RECENT_ENTRIES
+        return copy(entries = retained.mapIndexed { index, entry ->
+            if (index < recent && entry.deepSeekTurn != null) entry.copy(deepSeekTurn = null) else entry
+        }, earlierTokens = all.dropLast(ChatBook.MAX_ENTRIES).tokensSince(earlierTokens))
     }
 
     companion object {

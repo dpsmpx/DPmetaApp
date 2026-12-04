@@ -9,6 +9,8 @@ import com.dpsmpx.dpai.core.serialization.JsonObject
 /** Бюджет учитывает текст тела запроса и визуальные токены изображения. */
 data class ContextInputBudget(val maxChars: Int, val maxTokens: Long) {
     init { require(maxChars > 0 && maxTokens > 0) }
+    internal fun fits(chars: Int, tokens: Long, visualTokens: Long = 0): Boolean =
+        chars <= maxChars && visualTokens <= maxTokens && tokens <= maxTokens - visualTokens
 }
 
 internal fun ChatRequest.checkContext(body: JsonObject, visualTokens: Long = 0): Outcome<Unit> {
@@ -18,7 +20,7 @@ internal fun ChatRequest.checkContext(body: JsonObject, visualTokens: Long = 0):
     if (budget == null && reserve == null) return Outcome.success(Unit)
     val text = CanonicalJson.write(body)
     val estimated = TokenEstimate.of(text)
-    if (budget != null && (text.length > budget.maxChars || visualTokens > budget.maxTokens || estimated > budget.maxTokens - visualTokens))
+    if (budget != null && !budget.fits(text.length, estimated, visualTokens))
         return Outcome.failure(DiagCode.CONTEXT_BUDGET_EXCEEDED, "тело запроса с инструментами превышает бюджет контекста; завершите ход и подготовьте меньшую выборку")
     return reserve?.invoke(estimated + visualTokens.coerceIn(0L, Long.MAX_VALUE - estimated)) ?: Outcome.success(Unit)
 }
