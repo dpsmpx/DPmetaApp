@@ -24,6 +24,7 @@ import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.notifications.RequestEvent
 import com.dpsmpx.dpai.notifications.UserRequest
 import com.dpsmpx.dpai.orchestrator.requests.UserRequestsProjection
+import com.dpsmpx.dpai.orchestrator.tasks.TaskPlanRecord
 import com.dpsmpx.dpai.security.Origin
 import com.dpsmpx.dpai.sessions.SessionRecord
 import com.dpsmpx.dpai.storage.journal.EventJournal
@@ -36,10 +37,19 @@ private const val NEXT = "role:NEXT"
 
 /** Протокол поверх основного журнала. Старые события остаются доступными без миграции. */
 internal class TaskCommunication(private val project: ProjectId, private val journal: EventJournal) {
+    // Граница не выше события создания. Все связанные сессии и запросы появляются после него.
+    private val starts = object : LinkedHashMap<TaskId, Long>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TaskId, Long>?) = size > 1_024
+    }
+
+    fun rememberStart(task: TaskId, position: Long) = synchronized(starts) { starts[task] = position }
+
     fun page(task: TaskId, sessions: List<SessionRecord>, requests: List<UserRequest>, before: Long? = null,
         limit: Int = 40, usefulOnly: Boolean = false, onlyRequest: String? = null, evidence: String? = null,
         sameRequest: Triple<AgentMessageType, String, JsonObject>? = null): Outcome<List<AgentMessage>> {
         require(limit in 1..100)
+        val start = synchronized(starts) { starts[task] }
+        if (start != null && before != null && before <= start) return Outcome.success(emptyList())
         val sessionById = sessions.filter { it.task == task }.associateBy { it.id.value }
         val requestById = requests.filter { it.task == task }.associateBy { it.id.value }
         val taskStream = StreamRef.of(task)
@@ -48,10 +58,18 @@ internal class TaskCommunication(private val project: ProjectId, private val jou
         val detailedReports = LinkedHashSet<String>()
         val detailedCommits = LinkedHashSet<String>()
         val pendingDelivery = HashMap<String, Pair<EventId, AgentMessageFields>>()
+        var creation = start
         return try {
-            journal.forEachRecord { record ->
+            journal.forEachRecord(start ?: 1L) { record ->
                 if (before != null && record.position >= before) return@forEachRecord false
                 val event = record.event
+                if (creation == null && when (event.type) {
+                    EventType.TASK_CREATED -> event.stream == taskStream
+                    EventType.TASK_PLAN_CREATED -> TaskPlanRecord.creates(event, task)
+                    else -> false
+                }) {
+                    creation = record.position
+                }
                 val session = sessionById[event.stream.id]
                 val request = requestById[event.stream.id]
                 if (event.stream == taskStream || session != null || request != null) {
@@ -101,6 +119,7 @@ internal class TaskCommunication(private val project: ProjectId, private val jou
                 }
                 true
             }
+            if (start == null) creation?.let { rememberStart(task, it) }
             Outcome.success(messages.toList())
         } catch (_: JournalSegmentUnreadable) {
             Outcome.failure(DiagCode.JOURNAL_CORRUPTED, "история сообщений задачи повреждена")

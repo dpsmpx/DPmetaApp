@@ -133,7 +133,10 @@ class EventJournal private constructor(
      * который в этот миг рос или очищался ротацией.
      */
     @Synchronized
-    private fun view(): Triple<List<String>, Long, List<JournalRecord>> = Triple(sealed.toList(), offset, ArrayList(records))
+    private fun view(from: Long): Triple<List<String>, Long, List<JournalRecord>> {
+        val skip = (from.coerceAtLeast(1) - offset - 1).coerceIn(0, records.size.toLong()).toInt()
+        return Triple(sealed.toList(), offset, ArrayList(records.subList(skip, records.size)))
+    }
 
     /**
      * Записи с номера [from] включительно — списком. Для чтения всей истории
@@ -154,7 +157,7 @@ class EventJournal private constructor(
      * называет причину словами (аудит надёжности, A-6).
      */
     fun forEachRecord(from: Long = 1, body: (JournalRecord) -> Boolean) {
-        val (names, active, records) = view()
+        val (names, active, records) = view(from)
         for ((i, name) in names.withIndex()) {
             val nextFirst = names.getOrNull(i + 1)?.let(::firstOf) ?: (active + 1)
             if (nextFirst <= from) continue
@@ -175,7 +178,7 @@ class EventJournal private constructor(
             if (last + 1 != nextFirst) throw JournalSegmentUnreadable("пропали записи №${last + 1}…${nextFirst - 1} после сегмента $name")
             for (r in parsed.loaded) if (r.position >= from && !body(r)) return
         }
-        for (r in records) if (r.position >= from && !body(r)) return
+        for (r in records) if (!body(r)) return
     }
 
     /** Копия запечатанного сегмента, если её ещё нет (D-95); не записалась — сказать, а не молчать. */

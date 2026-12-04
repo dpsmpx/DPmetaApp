@@ -2,6 +2,7 @@ package com.dpsmpx.dpai.orchestrator.tasks
 
 import com.dpsmpx.dpai.core.events.EventEnvelope
 import com.dpsmpx.dpai.core.events.EventType
+import com.dpsmpx.dpai.core.ids.TaskId
 import com.dpsmpx.dpai.core.serialization.JsonArray
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonString
@@ -18,6 +19,12 @@ internal object TaskPlanRecord {
             JsonObject.of("kind" to JsonString(TaskCodec.type(it).name), "payload" to TaskCodec.payload(it))
         }),
     )
+
+    fun creates(envelope: EventEnvelope, task: TaskId): Boolean = (envelope.payload["events"] as? JsonArray)?.items.orEmpty().any { value ->
+        val event = value as? JsonObject ?: return@any false
+        event["kind"] == JsonString(EventType.TASK_CREATED.name) &&
+            (event["payload"] as? JsonObject)?.get("task") == JsonString(task.value)
+    }
 
     fun events(envelope: EventEnvelope): List<TaskEvent> {
         val array = checkNotNull(envelope.payload["events"] as? JsonArray) { "нет событий плана №${envelope.sequence}" }

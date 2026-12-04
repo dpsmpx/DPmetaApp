@@ -802,6 +802,7 @@ class Orchestrator(
             val saved = saveTaskDocument("chat-tokens", id, TaskChat.origin(earlierChatTokens))
             if (saved is Outcome.Failure) return saved
         }
+        communication.rememberStart(id, journal.position + 1)
         commitTasks(created.valueOrNull()!! + withScope)
         commitTasks(tasksLogic.enqueue(tasks, id, clock.now()).valueOrNull()!!)
         // Начало ленты чата (D-59): задача — первый запрос человека.
@@ -858,6 +859,8 @@ class Orchestrator(
         }
         val receipt = created.values.joinToString(",") { it.value }
         val operation = OperationRecord(command.key, command.operation, com.dpsmpx.dpai.core.operation.OperationStatus.SUCCEEDED, receipt, null, at)
+        val start = journal.position + 1
+        for (id in created.values) communication.rememberStart(id, start)
         write(listOf(recorder.envelope(EventType.TASK_PLAN_CREATED, StreamRef.SYSTEM, at, TaskPlanRecord.payload(operation, events))))
         tasks = candidate
         operations = OperationsProjection.applyRecord(operations, operation)
