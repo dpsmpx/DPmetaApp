@@ -157,6 +157,19 @@ class SessionCommandsTest {
         assertEquals(before, o.chat(t))
         assertEquals(TaskState.DONE, o.tasks.tasks.getValue(t).state)
         assertEquals(1, sessionsOf(o, t).size)
+        val policyBefore = o.tasks.tasks.getValue(t).policy
+        for (invalid in listOf(
+            Command.SendToSession(first.id, "не отправлять", model = "bad model"),
+            Command.SendToSession(first.id, "не отправлять", effort = "bad effort", fresh = true),
+        )) {
+            assertEquals(DiagCode.VALUE_INVALID, o.run(invalid).diagnostics.single().code)
+            assertEquals(before, o.chat(t))
+            assertEquals(TaskState.DONE, o.tasks.tasks.getValue(t).state)
+            assertEquals(policyBefore, o.tasks.tasks.getValue(t).policy)
+            assertTrue(o.queued(t).isEmpty())
+            o.tick()
+            assertEquals(1, sessionsOf(o, t).size, "отказ не планирует следующий ход")
+        }
         val r = o.run(Command.SendToSession(first.id, "добавь ещё одну проверку", model = "haiku", effort = "low"))
         assertEquals(OperationStatus.SUCCEEDED, r.status, r.diagnostics.toString())
         advance(o, runner, 3)
@@ -199,6 +212,17 @@ class SessionCommandsTest {
         assertEquals(DiagCode.VALUE_INVALID, o.run(Command.SendToSession(s.id, "я".repeat(limit + 1), afterCurrent = true)).diagnostics.single().code)
         assertEquals(before, o.chat(t))
         assertTrue(o.queued(t).isEmpty())
+        val policyBefore = o.tasks.tasks.getValue(t).policy
+        for (invalid in listOf(
+            Command.SendToSession(s.id, "не ставить в очередь", model = "bad model", afterCurrent = true),
+            Command.SendToSession(s.id, "не ставить в очередь", effort = "bad effort", afterCurrent = true),
+        )) {
+            assertEquals(DiagCode.VALUE_INVALID, o.run(invalid).diagnostics.single().code)
+            assertEquals(before, o.chat(t))
+            assertEquals(policyBefore, o.tasks.tasks.getValue(t).policy)
+            assertTrue(o.queued(t).isEmpty())
+            assertEquals(setOf(run), host.runIds())
+        }
         val boundary = "я".repeat(limit - 1) + "!"
         assertEquals(OperationStatus.SUCCEEDED, o.run(Command.SendToSession(s.id, boundary, afterCurrent = true)).status)
         assertEquals(listOf(boundary), o.queued(t).map { it.text })

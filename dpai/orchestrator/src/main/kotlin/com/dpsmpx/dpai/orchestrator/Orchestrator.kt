@@ -3983,12 +3983,21 @@ class Orchestrator(
         if (afterCurrent != null && afterCurrent != running) {
             return Outcome.failure(DiagCode.STATE_CONFLICT, "Состояние хода изменилось. Проверьте кнопку и отправьте черновик снова", "session $session")
         }
+        // Проверяем параметры до записи очереди, истории и handoff: отказ не должен начать новый ход.
+        val requestedModel = model?.trim()?.ifEmpty { null }
+        val requestedEffort = effort?.trim()?.ifEmpty { null }
+        val currentPolicy = tasks.tasks.getValue(task).policy
+        val requestedPolicy = if (requestedModel == null && requestedEffort == null) null else try {
+            currentPolicy.copy(model = requestedModel ?: currentPolicy.model, effort = requestedEffort ?: currentPolicy.effort)
+        } catch (e: IllegalArgumentException) {
+            return Outcome.failure(DiagCode.VALUE_INVALID, e.message ?: "модель или усилие недопустимы", "task $task")
+        }
         if (running) {
             // Ход не прерывается (D-60): сообщение — в очередь задачи, уйдёт в ту же сессию сразу после хода.
             if (fresh || clean == null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "ход идёт: свежая сессия — после него", "session $session")
             val list = queued(task)
             if (list.size >= QueuedMessages.MAX) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "очередь сообщений заполнена", "session $session")
-            val saved = setQueued(task, list + QueuedMessage(clean, clock.now(), model?.trim()?.ifEmpty { null }, effort?.trim()?.ifEmpty { null },
+            val saved = setQueued(task, list + QueuedMessage(clean, clock.now(), requestedModel, requestedEffort,
                 ids.next(IdKinds.OPERATION)))
             if (saved is Outcome.Failure) return saved
             say(task, ChatRole.EVENT, "в очереди до завершения хода", session)
@@ -4000,14 +4009,8 @@ class Orchestrator(
         if (echo) clean?.let { say(task, ChatRole.USER, it, session) }
         if (fresh) say(task, ChatRole.EVENT, "свежая сессия по запросу человека", session)
         if (!last.terminal) handOff(task, last.id, reason, next) else writeHandoff(task, last.id, reason, next)
-        if (model != null || effort != null) {
-            val t = tasks.tasks.getValue(task)
-            val policy = try {
-                t.policy.copy(model = model?.trim()?.ifEmpty { null } ?: t.policy.model, effort = effort?.trim()?.ifEmpty { null } ?: t.policy.effort)
-            } catch (e: IllegalArgumentException) {
-                return Outcome.failure(DiagCode.VALUE_INVALID, e.message ?: "модель или усилие недопустимы", "task $task")
-            }
-            commitTasks(ok(tasksLogic.setPolicy(tasks, task, policy, clock.now()), "модель запроса").orEmpty())
+        if (requestedPolicy != null) {
+            commitTasks(ok(tasksLogic.setPolicy(tasks, task, requestedPolicy, clock.now()), "модель запроса").orEmpty())
         }
         return Outcome.success(tasks.tasks.getValue(task).state)
     }
