@@ -3970,7 +3970,11 @@ class Orchestrator(
         val s = sessions.sessions[session] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой сессии", "session $session")
         if (s.apiModel != null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "API-сессия требует своего механизма продолжения")
         val task = s.task
-        val clean = text?.trim()?.takeIf { it.isNotEmpty() }?.let { if (echo) it.take(UserRequest.MAX_TEXT) else it }
+        val clean = text?.trim()?.takeIf { it.isNotEmpty() }
+        // Прямой вызов команды не должен молча терять хвост вложения или запроса.
+        // Внутренний вызов доставки уже принятых сообщений объединяет очередь без повторного ограничения.
+        if (echo && clean != null && clean.length > UserRequest.MAX_TEXT)
+            return Outcome.failure(DiagCode.VALUE_INVALID, "сообщение длиннее ${UserRequest.MAX_TEXT} знаков", "session $session")
         if (clean == null && !fresh) return Outcome.failure(DiagCode.VALUE_INVALID, "запрос без текста")
         if (s.review != null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "сессия ревью только читает (D-73): запрос — в рабочую сессию задачи", "session $session")
         val last = lastWork(task)!!

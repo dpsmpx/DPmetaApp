@@ -151,6 +151,12 @@ class SessionCommandsTest {
         assertEquals(TaskState.DONE, o.tasks.tasks.getValue(t).state)
         val first = sessionsOf(o, t).last()
         assertEquals(DiagCode.VALUE_INVALID, o.run(Command.SendToSession(first.id, "  ")).diagnostics.single().code, "запрос без текста")
+        val limit = com.dpsmpx.dpai.notifications.UserRequest.MAX_TEXT
+        val before = o.chat(t)
+        assertEquals(DiagCode.VALUE_INVALID, o.run(Command.SendToSession(first.id, "я".repeat(limit + 1))).diagnostics.single().code)
+        assertEquals(before, o.chat(t))
+        assertEquals(TaskState.DONE, o.tasks.tasks.getValue(t).state)
+        assertEquals(1, sessionsOf(o, t).size)
         val r = o.run(Command.SendToSession(first.id, "добавь ещё одну проверку", model = "haiku", effort = "low"))
         assertEquals(OperationStatus.SUCCEEDED, r.status, r.diagnostics.toString())
         advance(o, runner, 3)
@@ -188,6 +194,15 @@ class SessionCommandsTest {
         val run = host.runIds().single()
         repeat(2) { runner.advance(run) }
         o.tick()
+        val limit = com.dpsmpx.dpai.notifications.UserRequest.MAX_TEXT
+        val before = o.chat(t)
+        assertEquals(DiagCode.VALUE_INVALID, o.run(Command.SendToSession(s.id, "я".repeat(limit + 1), afterCurrent = true)).diagnostics.single().code)
+        assertEquals(before, o.chat(t))
+        assertTrue(o.queued(t).isEmpty())
+        val boundary = "я".repeat(limit - 1) + "!"
+        assertEquals(OperationStatus.SUCCEEDED, o.run(Command.SendToSession(s.id, boundary, afterCurrent = true)).status)
+        assertEquals(listOf(boundary), o.queued(t).map { it.text })
+        assertEquals(OperationStatus.SUCCEEDED, o.run(Command.WithdrawQueuedMessage(s.id, QueuedMessages.revision(o.queued(t)), 0)).status)
         val queued = o.run(Command.SendToSession(s.id, "ещё"))
         assertEquals(OperationStatus.SUCCEEDED, queued.status, queued.diagnostics.toString())
         assertEquals(listOf("ещё"), o.queued(t).map { it.text }, "сообщение — в очереди задачи")
