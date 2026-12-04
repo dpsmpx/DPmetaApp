@@ -19,6 +19,23 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class ChatFileAttachmentsTest {
+    @Test fun genericSafMimeUsesSignaturesWithoutTrustingTheFileName() {
+        val png = byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10, 0)
+        val jpeg = byteArrayOf(255.toByte(), 216.toByte(), 255.toByte(), 0)
+        val webp = "RIFF0000WEBP".toByteArray()
+        val pdf = "%PDF-1.7".toByteArray()
+        val formats = listOf(png to "image/png", jpeg to "image/jpeg", webp to "image/webp", pdf to "application/pdf")
+        for (mime in listOf(null, "", "application/octet-stream", "binary/octet-stream", "*/*")) {
+            for ((bytes, expected) in formats) assertEquals(expected, attachmentMediaType(mime, bytes))
+            assertEquals(null, attachmentMediaType(mime, byteArrayOf()))
+            assertEquals(null, attachmentMediaType(mime, "ordinary text".toByteArray()))
+            assertEquals(null, attachmentMediaType(mime, "RIFF0000WAVE".toByteArray()))
+            assertEquals(null, attachmentMediaType(mime, "%PDF-".toByteArray()))
+        }
+        assertEquals("text/plain", attachmentMediaType("text/plain", pdf))
+        assertEquals("image/png", attachmentMediaType("image/png", jpeg))
+    }
+
     @Test fun changedTreeOrContextRefusesOnlyTheStaleProjectAttachment() {
         val ids = IdGenerator(ManualClock(), RandomSource.seeded(55))
         val target = TargetEntry(ids.next(IdKinds.TARGET), "Linux", "localhost", 22, "user", TargetPlatform.POSIX, "dpai", inApp = true)

@@ -35,7 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dpsmpx.dpai.chatui.ChatAttachmentSource
 import com.dpsmpx.dpai.chatui.readChatDocument
-import com.dpsmpx.dpai.chatui.readChatTextDocument
+import com.dpsmpx.dpai.chatui.ChatDocument
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.result.map
@@ -170,14 +170,28 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                 var pickedPdf = false
                 val limit = ChatAttachments.MAX_FILES + 2
                 for (uri in uris.take(limit)) {
-                    val type = withContext(Dispatchers.IO) { runCatching { context.contentResolver.getType(uri) }.getOrNull() }
+                    val declared = withContext(Dispatchers.IO) {
+                        runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                    }
+                    val readLimit = if (genericAttachmentMime(declared) || declared in ChatImage.mediaTypes ||
+                        declared == ChatPdf.MEDIA_TYPE) maxOf(ChatImage.MAX_BYTES, ChatPdf.MAX_BYTES).toLong()
+                    else ChatAttachments.MAX_BYTES
+                    val file = when (val result = withContext(Dispatchers.IO) { readChatDocument(context, uri, readLimit) }) {
+                        is Outcome.Failure -> {
+                            errors += result.diagnostics.first().message
+                            continue
+                        }
+                        is Outcome.Success -> result.value
+                    }
+                    val type = attachmentMediaType(declared, file.bytes)
                     if (type in ChatImage.mediaTypes) {
                         when {
                             type !in imageTypes -> errors += imageNotSupported
                             pickedImage -> errors += oneImage
                             else -> {
-                                pickedImage = true
-                                state.addImage(withContext(Dispatchers.IO) { readChatImage(context, uri) })
+                                val result = withContext(Dispatchers.IO) { decodeChatImage(file, imageTypes) }
+                                state.addImage(result)
+                                pickedImage = result is Outcome.Success
                                 state.error?.let(errors::add)
                             }
                         }
@@ -186,16 +200,17 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                             !allowPdf -> errors += pdfNotSupported
                             pickedPdf -> errors += onePdf
                             else -> {
-                                pickedPdf = true
-                                state.addPdf(withContext(Dispatchers.IO) { readChatPdf(context, uri) })
+                                val result = withContext(Dispatchers.IO) { inspectChatPdf(context, file) }
+                                state.addPdf(result)
+                                pickedPdf = result is Outcome.Success
                                 state.error?.let(errors::add)
                             }
                         }
                     } else if (state.files.size >= ChatAttachments.MAX_FILES) {
                         errors += maxFiles
                     } else {
-                        state.add(withContext(Dispatchers.IO) {
-                            readChatTextDocument(context, uri).map { ChatFileAttachments.Entry(it.name, it.text) }
+                        state.add(withContext(Dispatchers.Default) {
+                            ChatAttachments.decode(file.bytes).map { ChatFileAttachments.Entry(file.name, it) }
                         })
                         state.error?.let(errors::add)
                     }
@@ -210,7 +225,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
         if (uri != null && !state.reading) scope.launch {
             state.reading = true
             try {
-                state.addImage(withContext(Dispatchers.IO) { readChatImage(context, uri) })
+                state.addImage(withContext(Dispatchers.IO) { readChatImage(context, uri, imageTypes) })
             } finally { state.reading = false }
         }
     } else null
@@ -265,12 +280,36 @@ private suspend fun readChatPdf(context: Context, uri: Uri): Outcome<ChatPdf> =
         is Outcome.Success -> inspectChatPdf(context, file.value)
     }
 
-private fun readChatImage(context: Context, uri: Uri): Outcome<ChatImage> =
-    readChatDocument(context, uri, ChatImage.MAX_BYTES.toLong()).then { file ->
-        val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(file.bytes, 0, file.bytes.size, dimensions)
-        ChatImage.fromBytes(file.name, dimensions.outMimeType, dimensions.outWidth, dimensions.outHeight, file.bytes)
+/** Некоторые SAF-провайдеры не знают MIME; имя файла не является доказательством формата. */
+internal fun genericAttachmentMime(type: String?): Boolean =
+    type.isNullOrBlank() || type == "application/octet-stream" || type == "binary/octet-stream" || type == "*/*"
+
+internal fun attachmentMediaType(declared: String?, bytes: ByteArray): String? {
+    if (!genericAttachmentMime(declared)) return declared
+    fun prefix(vararg values: Int): Boolean =
+        bytes.size >= values.size && values.indices.all { (bytes[it].toInt() and 255) == values[it] }
+    return when {
+        ChatPdf.hasHeader(bytes) -> ChatPdf.MEDIA_TYPE
+        prefix(137, 80, 78, 71, 13, 10, 26, 10) -> "image/png"
+        prefix(255, 216, 255) -> "image/jpeg"
+        bytes.size >= 12 && String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+            String(bytes, 8, 4, Charsets.US_ASCII) == "WEBP" -> ChatImage.WEBP
+        else -> null
     }
+}
+
+private fun readChatImage(context: Context, uri: Uri, allowed: Set<String>): Outcome<ChatImage> =
+    readChatDocument(context, uri, ChatImage.MAX_BYTES.toLong()).then { decodeChatImage(it, allowed) }
+
+private fun decodeChatImage(file: ChatDocument, allowed: Set<String>): Outcome<ChatImage> {
+    val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(file.bytes, 0, file.bytes.size, dimensions)
+    val actual = dimensions.outMimeType
+    if (actual != null && actual !in allowed) {
+        return Outcome.failure(DiagCode.VALUE_INVALID, "формат изображения не поддерживается выбранной моделью")
+    }
+    return ChatImage.fromBytes(file.name, actual, dimensions.outWidth, dimensions.outHeight, file.bytes)
+}
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
