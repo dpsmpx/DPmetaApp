@@ -236,6 +236,26 @@ class SessionCommandsTest {
     }
 
     @Test
+    fun unreadableQueueIsNotOverwrittenByANewMessageAfterRestart() {
+        scenario = MockScenario.SLOW_OUTPUT
+        val (first, _) = boot()
+        val task = first.addTask("долгая", "цель").valueOrNull()!!
+        first.tick()
+        val session = sessionsOf(first, task).single().id
+        assertEquals(OperationStatus.SUCCEEDED, first.run(Command.SendToSession(session, "сохранённый вопрос", afterCurrent = true)).status)
+        val store = DocumentStore(NioVfs(dir), "docs")
+        val key = store.keys().single { it.startsWith("queued") }
+        val original = store.read(key).valueOrNull()!!.content
+        val future = JsonObject(original.fields + ("version" to JsonNumber.of(QueuedMessages.VERSION + 1)))
+        assertTrue(store.write(key, future).isSuccess)
+        val (restored, _) = boot()
+        assertTrue(restored.queued(task).isEmpty())
+        val result = restored.run(Command.SendToSession(session, "не заменять очередь", afterCurrent = true))
+        assertEquals(DiagCode.FORMAT_VERSION_NEWER, result.diagnostics.single().code)
+        assertEquals(future, store.read(key).valueOrNull()!!.content)
+    }
+
+    @Test
     fun withdrawnMessageSurvivesRestartOnlyAsAnEventAndNeverReachesTheNextTurn() {
         scenario = MockScenario.SLOW_OUTPUT
         val (first, _) = boot()

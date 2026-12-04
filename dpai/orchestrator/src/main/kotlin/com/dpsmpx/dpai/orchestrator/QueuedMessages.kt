@@ -54,8 +54,15 @@ object QueuedMessages {
         val d = DiagnosticCollector()
         val f = JsonFields(json, "$", d)
         val version = FormatHeader.read(f, FORMAT, 1..VERSION, d) ?: return Outcome.Failure(d.all)
-        val out = f.array("messages")?.items.orEmpty().mapIndexedNotNull { i, v ->
-            (v as? JsonObject)?.let { o ->
+        val items = f.array("messages")?.items.orEmpty()
+        if (items.size > MAX) d.error(DiagCode.VALUE_INVALID, "очередь больше $MAX сообщений", "$.messages")
+        val seen = mutableSetOf<OperationId>()
+        val out = items.mapIndexedNotNull { i, v ->
+            if (v !is JsonObject) {
+                d.error(DiagCode.FIELD_TYPE, "ожидался объект сообщения", "$.messages[$i]")
+                return@mapIndexedNotNull null
+            }
+            v.let { o ->
                 val r = JsonFields(o, "$.messages[$i]", d)
                 val text = r.string("text")
                 val at = r.long("at")?.let(::Timestamp)
@@ -64,6 +71,8 @@ object QueuedMessages {
                 val id = if (version == 1) null else r.optString("id")?.let { value ->
                     IdKinds.OPERATION.parse(value).valueOrNull() ?: null.also { d.error(DiagCode.ID_INVALID, "ожидался OperationId", "$.messages[$i].id") }
                 }
+                if (id != null && !seen.add(id)) d.error(DiagCode.VALUE_INVALID, "повтор id сообщения", "$.messages[$i].id")
+                if (text != null && text.isBlank()) d.error(DiagCode.VALUE_INVALID, "пустое сообщение очереди", "$.messages[$i].text")
                 r.finish()
                 if (text != null && at != null) QueuedMessage(text, at, model, effort, id) else null
             }

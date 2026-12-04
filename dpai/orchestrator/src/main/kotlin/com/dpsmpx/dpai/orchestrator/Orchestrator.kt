@@ -455,7 +455,14 @@ class Orchestrator(
     private fun loadTaskDocuments(store: DocumentStore) {
         // Очереди сообщений (D-60) — и у завершённых задач: сообщение их продолжит.
         for (t in tasks.tasks.values.filter { !it.archived }) {
-            storedDocument(store, docKey("queued", t.id))?.let { d -> QueuedMessages.fromJson(d.content).valueOrNull()?.takeIf { it.isNotEmpty() }?.let { queuedOf[t.id] = it } }
+            when (val queue = readQueued(store, t.id)) {
+                is Outcome.Success -> {
+                    problems += queue.warnings
+                    if (queue.value.isNotEmpty()) queuedOf[t.id] = queue.value
+                }
+                is Outcome.Failure -> problems += Diagnostic.of(DiagCode.STORAGE_CORRUPTED,
+                    "очередь задачи ${t.id} не читается; исходный документ сохранён", causes = queue.errors)
+            }
         }
         for (t in tasks.tasks.values.filter { !it.terminal }) {
             storedDocument(store, docKey("context", t.id))?.let { d ->
@@ -4497,7 +4504,19 @@ class Orchestrator(
 
     /** Очередь сообщений задачи (D-60) — для экрана и доставки. */
     fun queued(task: TaskId): List<QueuedMessage> = queuedOf[task]
-        ?: documents?.read(docKey("queued", task))?.valueOrNull()?.let { QueuedMessages.fromJson(it.content).valueOrNull() }.orEmpty()
+        ?: documents?.let { readQueued(it, task).valueOrNull() }.orEmpty()
+
+    private fun readQueued(store: DocumentStore, task: TaskId): Outcome<List<QueuedMessage>> =
+        when (val read = store.read(docKey("queued", task))) {
+            is Outcome.Failure -> read
+            is Outcome.Success -> {
+                val parsed = read.value?.let { QueuedMessages.fromJson(it.content) } ?: Outcome.success(emptyList())
+                when (parsed) {
+                    is Outcome.Failure -> parsed
+                    is Outcome.Success -> Outcome.success(parsed.value, read.warnings + parsed.warnings)
+                }
+            }
+        }
 
     fun queuedFor(session: SessionId): List<QueuedMessage> {
         val record = sessions.sessions[session] ?: return emptyList()
@@ -4505,6 +4524,16 @@ class Orchestrator(
     }
 
     private fun setQueued(task: TaskId, list: List<QueuedMessage>): Outcome<Unit> {
+        // Не перезаписываем неизвестный формат или нечитаемую очередь пустым снимком.
+        documents?.let { store ->
+            when (val existing = readQueued(store, task)) {
+                is Outcome.Failure -> {
+                    problems += existing.errors
+                    return existing
+                }
+                is Outcome.Success -> Unit
+            }
+        }
         val saved = saveTaskDocument("queued", task, QueuedMessages.toJson(list))
         if (saved is Outcome.Failure) return saved
         queuedOf[task] = list

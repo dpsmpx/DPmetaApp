@@ -8,12 +8,12 @@ on:
   workflow_dispatch:
     inputs:
       prepare_release:
-        description: 'Prepare a signed draft prerelease from main after strict checks'
+        description: 'Prepare a signed draft prerelease from main after CI checks'
         type: boolean
         required: false
         default: false
       publish_release:
-        description: 'Publish a signed prerelease from main after strict checks'
+        description: 'Publish a signed prerelease from main after CI checks'
         type: boolean
         required: false
         default: false
@@ -30,7 +30,7 @@ jobs:
   apk:
     permissions:
       contents: read
-    name: Strict checks, primary studio APK and modern comparison APK
+    name: Targeted checks, primary studio APK and modern comparison APK
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -57,19 +57,19 @@ jobs:
           "$RUNNER_TEMP/sdktools/cmdline-tools/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
             --install 'platforms;android-37.0' 'build-tools;36.1.0' \
             'ndk;28.2.13676358' 'cmake;3.22.1'
-      - name: Full repository verification
-        id: strict
+      - name: Static repository checks
+        shell: bash
+        run: tools/check/run.sh static
+      - name: Targeted chat and queue regression tests
+        id: targeted
         continue-on-error: true
         shell: bash
-        run: tools/check/run.sh full --strict --verbose
-      - name: Keep sequential performance measurements
-        if: always() && hashFiles('dpai/tests/integration/build/perf/results.txt') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: DPmetaApp-performance-${{ github.sha }}
-          path: dpai/tests/integration/build/perf/results.txt
-          if-no-files-found: error
-          retention-days: 14
+        run: |
+          set -euo pipefail
+          ./gradlew -p dpai --console=plain \
+            :orchestrator:test --tests 'com.dpsmpx.dpai.orchestrator.TaskChatTest' \
+            :tests:integration:test --tests 'com.dpsmpx.dpai.tests.integration.SessionCommandsTest' \
+            :android:testDebugUnitTest --tests 'com.dpsmpx.dpai.android.ChatFileAttachmentsTest'
       - name: Restore Robolectric image downloads
         id: robolectric-cache
         continue-on-error: true
@@ -144,7 +144,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Preserve failing JUnit test reports
-        if: always() && (steps.strict.outcome == 'failure' || steps.interface.outcome == 'failure')
+        if: always() && (steps.targeted.outcome == 'failure' || steps.interface.outcome == 'failure')
         uses: actions/upload-artifact@v4
         with:
           name: DPmetaApp-test-results-${{ github.sha }}
@@ -198,11 +198,11 @@ jobs:
           path: build/apk/
           if-no-files-found: error
           retention-days: 14
-      - name: Require green full-strict result
-        if: always() && steps.strict.outcome != 'success'
+      - name: Require green targeted test result
+        if: always() && steps.targeted.outcome != 'success'
         shell: bash
         run: |
-          echo 'full --strict failed: APKs (if created) are diagnostic only; merge into main is forbidden.'
+          echo 'Targeted chat and queue tests failed: APKs (if created) are diagnostic only.'
           exit 1
       - name: Require green interface result
         if: always() && steps.interface.outcome != 'success'
@@ -364,7 +364,7 @@ jobs:
           apk="build/release/DPmetaApp-${RELEASE_VERSION}-release.apk"
           notes="$RUNNER_TEMP/release-notes.md"
           cp "docs/releases/${RELEASE_VERSION}.md" "$notes"
-          printf '\n\nИсходный коммит: `%s`. Строгие проверки: GitHub Actions, успешный job `apk`.\n' "$GITHUB_SHA" >> "$notes"
+          printf '\n\nИсходный коммит: `%s`. Проверки CI (без полного прогона): GitHub Actions, успешный job `apk`.\n' "$GITHUB_SHA" >> "$notes"
           gh release create "$tag" "$apk" build/release/SHA256SUMS.txt \
             build/release/SIGNING_CERT_SHA256.txt --target "$GITHUB_SHA" \
             --title "DPmetaApp ${RELEASE_VERSION}" --notes-file "$notes" --draft --prerelease

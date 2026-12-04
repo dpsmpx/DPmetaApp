@@ -79,6 +79,21 @@ class TaskChatTest {
     }
 
     @Test
+    fun queueRejectsPartialDecodingAndPreservesLegacyRecords() {
+        fun read(raw: String) = QueuedMessages.fromJson(JsonParser().parse(raw).valueOrNull() as JsonObject)
+        val legacy = read("""{"format":"dpai.task-queued","version":1,"messages":[{"text":"старое","at":1}]}""")
+        assertEquals(listOf(QueuedMessage("старое", Timestamp(1))), legacy.valueOrNull())
+        val valid = QueuedMessage("новое", Timestamp(2), id = ids.next(IdKinds.OPERATION))
+        assertEquals(listOf(valid), QueuedMessages.fromJson(QueuedMessages.toJson(listOf(valid))).valueOrNull())
+        assertIs<Outcome.Failure>(read("""{"format":"dpai.task-queued","version":2,"messages":[{"text":"старое","at":1},42]}"""))
+        assertIs<Outcome.Failure>(read("""{"format":"dpai.task-queued","version":2,"messages":[{"text":" ","at":1}]}"""))
+        assertIs<Outcome.Failure>(read("""{"format":"dpai.task-queued","version":3,"messages":[]}"""))
+        assertIs<Outcome.Failure>(QueuedMessages.fromJson(QueuedMessages.toJson(listOf(valid, valid))))
+        val tooMany = List(QueuedMessages.MAX + 1) { QueuedMessage("сообщение", Timestamp(it.toLong())) }
+        assertIs<Outcome.Failure>(QueuedMessages.fromJson(QueuedMessages.toJson(tooMany)))
+    }
+
+    @Test
     fun backgroundJobsAndPinRoundTrip() {
         // D-66: фоновые команды и слот следующего хода переживают перезапуск.
         val s = ids.next(IdKinds.SESSION)
