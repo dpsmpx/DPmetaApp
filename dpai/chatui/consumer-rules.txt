@@ -1,0 +1,5 @@
+# Vosk регистрирует нативные вызовы по именам через JNA, которая создаёт типы указателей отражением.
+-keep class org.vosk.** { *; }
+-keep class com.sun.jna.** { *; }
+# В JNA есть настольный помощник Native$AWT. Android-движок его не вызывает.
+-dontwarn java.awt.**

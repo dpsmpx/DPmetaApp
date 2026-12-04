@@ -1,0 +1,12 @@
+Резервное распознавание речи
+
+Vosk Android 0.3.75 — Alpha Cephei Inc., Apache-2.0.
+https://github.com/alphacep/vosk-api
+
+Java Native Access (JNA) 5.18.1 — проект Java Native Access.
+Используется под Apache-2.0 из двух лицензий, предлагаемых JNA.
+https://github.com/java-native-access/jna
+
+По запросу устанавливаются модели vosk-model-small-ru-0.22 и
+vosk-model-small-en-us-0.15 из каталога Vosk, Apache-2.0.
+https://alphacephei.com/vosk/models

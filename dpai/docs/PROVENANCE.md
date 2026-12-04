@@ -41,6 +41,7 @@ module metadata `org.junit:junit-bom:5.10.1`, POM
 | `compose-bom` (Compose BOM: Material 3, UI, Foundation, Runtime) | 2026.09.00 | Apache-2.0 | приложение Android во время выполнения | Google Maven, `androidx.compose` | 7 октября 2026 |
 | `activity-compose` (AndroidX Activity Compose) | 1.13.0 | Apache-2.0 | приложение Android во время выполнения | Google Maven, `androidx.activity` | 7 октября 2026 |
 | `androidx-core` (AndroidX Core: `FileProvider`, `toUri`) | 1.18.0 | Apache-2.0 | пульт (`:app`) для экспорта (`DPmetaApp:D-67`), `chatui` для открытия ссылок (D-226). Версия общая с `activity-compose` | Google Maven, `androidx.core` | 28 ноября 2026 |
+| `vosk-android` (Vosk Android; с ним JNA 5.18.1) | 0.3.75 | Apache-2.0; JNA доступна под Apache-2.0 или LGPL-2.1-or-later | `chatui`: резервное распознавание речи в приложении Android. Модели загружаются отдельно | Maven Central, `com.alphacephei:vosk-android`, `net.java.dev.jna:jna` | 4 декабря 2026 |
 | `jgit` (Eclipse JGit; с ним JavaEWAH 1.1.13 — Apache-2.0, SLF4J API 1.7.30 — MIT) | 5.13.5.202508271544-r | EDL-1.0 (BSD-3-Clause) | пульт DPmetaApp (`:core:git` → приложение) во время выполнения — клоны репозиториев (`DPmetaApp:D-65`); ветка 5.13 — последняя для Java 8, на Android без недостающих API JDK 11+ | Maven Central, `org.eclipse.jgit` | 4 ноября 2026 |
 | `jsch` (JSch, форк mwiede) | 2.28.7 | BSD-3-Clause, ISC | модуль `jsch` → приложение Android во время выполнения | Maven Central, `com.github.mwiede` | 7 октября 2026 |
 | `sora` (Sora Editor и language-textmate) | 0.24.7 | LGPL-2.1-or-later; tm4e — EPL-2.0, Joni/JCodings — MIT, Gson — Apache-2.0, SnakeYAML Engine — Apache-2.0 | только Android: нативное поле и локальная подсветка (D-136); исходные грамматики проекта, без внешнего кода | Maven Central, `io.github.rosemoe`; исходники Rosemoe/sora-editor | 12 ноября 2026 |
@@ -50,6 +51,15 @@ module metadata `org.junit:junit-bom:5.10.1`, POM
 | `robolectric-android-all` (образ «Android целиком», SDK 36) | 16-robolectric-13921718-i7 | Apache-2.0 | там же: образ, который ждёт Robolectric 4.17; берётся Gradle со сверкой суммы в `verification-metadata.xml` | Maven Central, `org.robolectric` | 13 ноября 2026 |
 | `robolectric-android30` (образ SDK 30) | 11-robolectric-6757853-i7 | Apache-2.0 | только тесты виджета `:shell` DPmetaApp при `dpmeta.test.sdk=30`, в APK не попадает; SHA-256 закреплены в проверке Gradle корня | Maven Central, `org.robolectric`; версия из DefaultSdkProvider 4.17 | 14 ноября 2026 |
 <!-- provenance: end -->
+
+Модели резервной диктовки скачиваются по запросу. Студия включает движок
+и его лицензию, а перед распаковкой модели проверяет размер архива и
+SHA-256. У моделей лицензия Apache-2.0. [Каталог Vosk](https://alphacephei.com/vosk/models)
+
+| Модель | Размер архива, байт | SHA-256 |
+|---|---:|---|
+| `vosk-model-small-ru-0.22` | 46236750 | `961d5ff98a17f4aa6de69864d0aa71fa5bac682301d2b5d17a3f24c5c99a46d4` |
+| `vosk-model-small-en-us-0.15` | 41205931 | `30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498` |
 
 Предпросмотр на ПК (D-169) кладёт в домашний каталог ПК init-скрипт, который
 на один запуск добавляет тестам модуля проекта Robolectric 4.17 и JUnit 4.13.2

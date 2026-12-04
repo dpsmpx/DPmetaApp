@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -43,7 +44,16 @@ import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun ChatVoiceInput(enabled: Boolean, onText: (String) -> Unit) {
@@ -52,6 +62,7 @@ internal fun ChatVoiceInput(enabled: Boolean, onText: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     var permissionRequest by remember { mutableStateOf<VoiceOptions?>(null) }
     val session = remember(context) { DictationSession(context) }
+    val scope = rememberCoroutineScope()
 
     fun close() {
         open = false
@@ -59,7 +70,7 @@ internal fun ChatVoiceInput(enabled: Boolean, onText: (String) -> Unit) {
         session.reset()
     }
 
-    fun listen(options: VoiceOptions) = session.listen(options) { phrase ->
+    fun listen(options: VoiceOptions) = session.listen(scope, options) { phrase ->
         close()
         transcript(phrase)
     }
@@ -79,13 +90,15 @@ internal fun ChatVoiceInput(enabled: Boolean, onText: (String) -> Unit) {
     }
 
     if (open) {
-        var offline by remember { mutableStateOf(true) }
-        var russian by remember { mutableStateOf(Locale.getDefault().language == "ru") }
-        val options = VoiceOptions(offline, if (russian) "ru-RU" else "en-US")
-        val available = remember(context, offline) { session.isAvailable(offline) }
+        var mode by remember { mutableStateOf(session.defaultMode()) }
+        var language by remember { mutableStateOf(if (Locale.getDefault().language == "ru") VoiceLanguage.RUSSIAN else VoiceLanguage.ENGLISH) }
+        val options = VoiceOptions(mode, language)
+        val available = remember(context, mode) { session.isAvailable(mode) }
+        val localReady = language in session.installedLanguages
         val idle = session.phase == VoicePhase.IDLE && permissionRequest == null
         LaunchedEffect(options) {
-            if (offline && available && Build.VERSION.SDK_INT >= 33) session.checkPack(options) else session.reset()
+            if (mode == VoiceMode.LOCAL) session.refreshLocalModels()
+            if (mode == VoiceMode.ANDROID_OFFLINE && available && Build.VERSION.SDK_INT >= 33) session.checkPack(options) else session.reset()
         }
         LaunchedEffect(session.phase) {
             when (session.phase) {
@@ -101,21 +114,40 @@ internal fun ChatVoiceInput(enabled: Boolean, onText: (String) -> Unit) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(offline, { offline = true }, { Text(stringResource(R.string.chat_voice_offline)) }, enabled = idle)
-                        FilterChip(!offline, { offline = false }, { Text(stringResource(R.string.chat_voice_system)) }, enabled = idle)
+                        for (choice in VoiceMode.entries) {
+                            FilterChip(
+                                selected = mode == choice,
+                                onClick = {
+                                    mode = choice
+                                    session.prefer(choice)
+                                },
+                                label = { Text(stringResource(choice.label)) },
+                                enabled = idle,
+                            )
+                        }
                     }
-                    Text(stringResource(if (offline) R.string.chat_voice_offline_hint else R.string.chat_voice_system_hint))
+                    Text(stringResource(mode.hint))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(russian, { russian = true }, { Text("Русский") }, enabled = idle)
-                        FilterChip(!russian, { russian = false }, { Text("English") }, enabled = idle)
+                        FilterChip(language == VoiceLanguage.RUSSIAN, { language = VoiceLanguage.RUSSIAN }, { Text("Русский") }, enabled = idle)
+                        FilterChip(language == VoiceLanguage.ENGLISH, { language = VoiceLanguage.ENGLISH }, { Text("English") }, enabled = idle)
                     }
-                    if (offline && available && Build.VERSION.SDK_INT >= 33 && session.pack == VoicePack.MISSING) {
+                    if (mode == VoiceMode.ANDROID_OFFLINE && available && Build.VERSION.SDK_INT >= 33 && session.pack == VoicePack.MISSING) {
                         TextButton(enabled = idle, onClick = { session.download(options) }) {
                             Text(stringResource(R.string.chat_voice_download))
                         }
                     }
+                    if (mode == VoiceMode.LOCAL && available && idle) {
+                        if (localReady) {
+                            TextButton(onClick = { session.removeLocalModel(scope, language) }) { Text(stringResource(R.string.chat_voice_local_remove)) }
+                        } else {
+                            val sizeMiB = ((language.model.size + 1_048_575) / 1_048_576).toInt()
+                            TextButton(onClick = { session.downloadLocalModel(scope, language) }) {
+                                Text(stringResource(R.string.chat_voice_local_download, sizeMiB))
+                            }
+                        }
+                    }
                     when {
-                        !available -> Text(stringResource(if (offline) R.string.chat_voice_no_offline else R.string.chat_voice_unavailable))
+                        !available -> Text(stringResource(mode.unavailable))
                         session.progress >= 0 -> Text(stringResource(R.string.chat_voice_progress, session.progress))
                         session.status != 0 -> Text(stringResource(session.status))
                     }
@@ -125,7 +157,7 @@ internal fun ChatVoiceInput(enabled: Boolean, onText: (String) -> Unit) {
                 if (session.phase == VoicePhase.LISTENING) {
                     TextButton(onClick = session::finish) { Text(stringResource(R.string.chat_voice_finish)) }
                 } else {
-                    TextButton(enabled = idle && available, onClick = {
+                    TextButton(enabled = idle && available && (mode != VoiceMode.LOCAL || localReady), onClick = {
                         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                             listen(options)
                         } else {
@@ -140,10 +172,18 @@ internal fun ChatVoiceInput(enabled: Boolean, onText: (String) -> Unit) {
     }
 }
 
-private data class VoiceOptions(val offline: Boolean, val language: String) {
+private enum class VoiceMode(@param:StringRes val label: Int, @param:StringRes val hint: Int, @param:StringRes val unavailable: Int) {
+    ANDROID_OFFLINE(R.string.chat_voice_offline, R.string.chat_voice_offline_hint, R.string.chat_voice_no_offline),
+    LOCAL(R.string.chat_voice_local, R.string.chat_voice_local_hint, R.string.chat_voice_local_unavailable),
+    SYSTEM(R.string.chat_voice_system, R.string.chat_voice_system_hint, R.string.chat_voice_unavailable),
+}
+
+private data class VoiceOptions(val mode: VoiceMode, val language: VoiceLanguage) {
+    val offline: Boolean get() = mode == VoiceMode.ANDROID_OFFLINE
+
     fun intent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.tag)
         .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, offline)
         .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
 }
@@ -167,10 +207,28 @@ private class DictationSession(private val context: Context) {
         private set
     private var recognizer: SpeechRecognizer? = null
     private val knownPacks = context.getSharedPreferences("chat.voice.packs", Context.MODE_PRIVATE)
+    private val models by lazy { VoiceModelStore(context.noBackupFilesDir.resolve("voice-models")) }
+    var installedLanguages by mutableStateOf(emptySet<VoiceLanguage>())
+        private set
+    private var localJob: Job? = null
+    private var localFinish: AtomicBoolean? = null
+
+    fun refreshLocalModels() {
+        installedLanguages = VoiceLanguage.entries.filter { models.installed(it.model) }.toSet()
+    }
+
+    fun defaultMode(): VoiceMode = if (isAvailable(VoiceMode.LOCAL) &&
+        (knownPacks.getBoolean("preferLocal", false) || !isAvailable(VoiceMode.ANDROID_OFFLINE))
+    ) VoiceMode.LOCAL else VoiceMode.ANDROID_OFFLINE
+
+    fun prefer(mode: VoiceMode) {
+        if (mode != VoiceMode.SYSTEM) knownPacks.edit { putBoolean("preferLocal", mode == VoiceMode.LOCAL) }
+    }
 
     @RequiresApi(33)
     fun checkPack(options: VoiceOptions) {
-        val knownReady = knownPacks.getBoolean(options.language, false)
+        val language = options.language.tag
+        val knownReady = knownPacks.getBoolean(language, false)
         pack = if (knownReady) VoicePack.READY else VoicePack.UNKNOWN
         launch(offline = true) { client ->
             phase = VoicePhase.CHECKING
@@ -178,11 +236,11 @@ private class DictationSession(private val context: Context) {
                 override fun onSupportResult(support: RecognitionSupport) {
                     if (recognizer !== client || phase != VoicePhase.CHECKING) return
                     pack = when {
-                        support.installedOnDeviceLanguages.any { matchesVoiceLanguage(options.language, it) } -> VoicePack.READY
-                        support.pendingOnDeviceLanguages.any { matchesVoiceLanguage(options.language, it) } -> VoicePack.PENDING
+                        support.installedOnDeviceLanguages.any { matchesVoiceLanguage(language, it) } -> VoicePack.READY
+                        support.pendingOnDeviceLanguages.any { matchesVoiceLanguage(language, it) } -> VoicePack.PENDING
                         // Некоторые службы отдают один список поддерживаемых языков до и после установки.
                         knownReady -> VoicePack.READY
-                        support.supportedOnDeviceLanguages.any { matchesVoiceLanguage(options.language, it) } -> VoicePack.MISSING
+                        support.supportedOnDeviceLanguages.any { matchesVoiceLanguage(language, it) } -> VoicePack.MISSING
                         else -> VoicePack.UNKNOWN
                     }
                     end(if (pack == VoicePack.PENDING) R.string.chat_voice_download_scheduled else 0)
@@ -194,9 +252,12 @@ private class DictationSession(private val context: Context) {
         }
     }
 
-    fun isAvailable(offline: Boolean): Boolean = try {
-        if (offline) Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-        else SpeechRecognizer.isRecognitionAvailable(context)
+    fun isAvailable(mode: VoiceMode): Boolean = try {
+        when (mode) {
+            VoiceMode.ANDROID_OFFLINE -> Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            VoiceMode.LOCAL -> Build.SUPPORTED_ABIS.any { it in setOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86") }
+            VoiceMode.SYSTEM -> SpeechRecognizer.isRecognitionAvailable(context)
+        }
     } catch (_: RuntimeException) {
         false
     }
@@ -224,7 +285,12 @@ private class DictationSession(private val context: Context) {
         }
     }
 
-    fun listen(options: VoiceOptions, onText: (String) -> Unit) = launch(options.offline) { client ->
+    fun listen(scope: CoroutineScope, options: VoiceOptions, onText: (String) -> Unit) {
+        if (options.mode == VoiceMode.LOCAL) listenLocal(scope, options.language, onText)
+        else listenAndroid(options, onText)
+    }
+
+    private fun listenAndroid(options: VoiceOptions, onText: (String) -> Unit) = launch(options.offline) { client ->
         phase = VoicePhase.LISTENING
         status = R.string.chat_voice_starting
         client.setRecognitionListener(object : RecognitionListener {
@@ -243,7 +309,7 @@ private class DictationSession(private val context: Context) {
                 if (recognizer === client) {
                     if (options.offline && error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) {
                         pack = VoicePack.MISSING
-                        knownPacks.edit { remove(options.language) }
+                        knownPacks.edit { remove(options.language.tag) }
                     }
                     end(errorMessage(error))
                 }
@@ -251,12 +317,82 @@ private class DictationSession(private val context: Context) {
             override fun onResults(results: Bundle?) {
                 if (recognizer !== client) return
                 val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (options.offline && !phrase.isNullOrBlank()) installed(options.language)
+                if (options.offline && !phrase.isNullOrBlank()) installed(options.language.tag)
                 end(if (phrase.isNullOrBlank()) R.string.chat_voice_no_match else 0)
                 if (!phrase.isNullOrBlank()) onText(phrase)
             }
         })
         client.startListening(options.intent())
+    }
+
+    private fun listenLocal(scope: CoroutineScope, language: VoiceLanguage, onText: (String) -> Unit) {
+        reset()
+        phase = VoicePhase.LISTENING
+        status = R.string.chat_voice_local_starting
+        val finish = AtomicBoolean()
+        localFinish = finish
+        localOperation(scope, R.string.chat_voice_local_failed) {
+            val phrase = models.use(language.model) { directory ->
+                recognizeVoice(context, directory, finish) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (localFinish === finish && phase == VoicePhase.LISTENING) status = R.string.chat_voice_listening
+                    }
+                }
+            }
+            status = if (phrase.isBlank()) R.string.chat_voice_no_match else 0
+            if (phrase.isNotBlank()) onText(phrase)
+        }
+    }
+
+    fun downloadLocalModel(scope: CoroutineScope, language: VoiceLanguage) {
+        reset()
+        phase = VoicePhase.DOWNLOADING
+        status = R.string.chat_voice_local_loading
+        localOperation(scope, R.string.chat_voice_local_download_failed) {
+            models.install(language.model) { percent ->
+                withContext(Dispatchers.Main.immediate) {
+                    progress = if (percent < 100) percent else -1
+                    if (percent == 100) status = R.string.chat_voice_local_installing
+                }
+            }
+            refreshLocalModels()
+            status = R.string.chat_voice_local_ready
+        }
+    }
+
+    fun removeLocalModel(scope: CoroutineScope, language: VoiceLanguage) {
+        reset()
+        phase = VoicePhase.DOWNLOADING
+        localOperation(scope, R.string.chat_voice_local_remove_failed) {
+            models.remove(language.model)
+            refreshLocalModels()
+        }
+    }
+
+    private fun localOperation(scope: CoroutineScope, @StringRes failure: Int, operation: suspend () -> Unit) {
+        val work = scope.launch(start = CoroutineStart.LAZY) {
+            var error = 0
+            try {
+                operation()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: InvalidVoiceModel) {
+                error = R.string.chat_voice_local_invalid
+            } catch (_: SecurityException) {
+                error = if (failure == R.string.chat_voice_local_failed) R.string.chat_voice_permission else failure
+            } catch (_: Exception) {
+                error = failure
+            } catch (_: LinkageError) {
+                error = R.string.chat_voice_local_unavailable
+            } finally {
+                if (localJob === coroutineContext.job) {
+                    localJob = null
+                    end(if (error != 0) error else status)
+                }
+            }
+        }
+        localJob = work
+        work.start()
     }
 
     private fun awaitingResult() {
@@ -267,6 +403,7 @@ private class DictationSession(private val context: Context) {
     fun finish() {
         if (phase != VoicePhase.LISTENING) return
         awaitingResult()
+        localFinish?.let { it.set(true); return }
         try {
             recognizer?.stopListening()
         } catch (_: RuntimeException) {
@@ -294,7 +431,7 @@ private class DictationSession(private val context: Context) {
             }
             override fun onSuccess() {
                 if (recognizer === client) {
-                    installed(options.language)
+                    installed(options.language.tag)
                     end(R.string.chat_voice_downloaded)
                 }
             }
@@ -315,6 +452,10 @@ private class DictationSession(private val context: Context) {
     fun end(@StringRes message: Int) {
         val previous = recognizer
         recognizer = null
+        val work = localJob
+        localJob = null
+        localFinish = null
+        work?.cancel()
         // destroy() detaches callbacks and cancels work retained by the recognition client.
         if (previous != null) runCatching { previous.destroy() }
         phase = VoicePhase.IDLE

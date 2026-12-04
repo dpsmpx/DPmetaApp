@@ -1,6 +1,7 @@
 package com.dpsmpx.dpai.storage.vfs
 
 import java.io.IOException
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.AtomicMoveNotSupportedException
@@ -83,6 +84,9 @@ class NioVfs(private val root: Path) : Vfs {
             writeFully(it, bytes)
         }
     }
+
+    /** Поток в отдельный новый файл для данных, которые не держатся целиком в памяти. */
+    fun openNew(path: String): OutputStream = Files.newOutputStream(p(path), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
 
     override fun writeFresh(path: String, bytes: ByteArray) {
         val target = p(path)

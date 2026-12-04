@@ -21,6 +21,8 @@ activity-compose = "1.13.0"
 # FileProvider — «Поделиться» экспортом пульта DPmetaApp (DPmetaApp:D-67); прежде приходила
 # транзитивно от activity-compose той же версии.
 androidx-core = "1.18.0"
+# Локальная диктовка Android. Языковые модели скачиваются отдельно.
+vosk-android = "0.3.75"
 # Git на JVM — клоны репозиториев пульта DPmetaApp (DPmetaApp:D-65). Ветка 5.13 — последняя
 # для Java 8: на Android (minSdk 30) нет недостающих API JDK 11+; CVE-2023-4759 в 5.13.3 закрыта.
 jgit = "5.13.5.202508271544-r"
@@ -55,6 +57,7 @@ compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-
 compose-material3 = { module = "androidx.compose.material3:material3" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity-compose" }
 androidx-core = { module = "androidx.core:core", version.ref = "androidx-core" }
+vosk-android = { module = "com.alphacephei:vosk-android", version.ref = "vosk-android" }
 jgit = { module = "org.eclipse.jgit:org.eclipse.jgit", version.ref = "jgit" }
 jsch = { module = "com.github.mwiede:jsch", version.ref = "jsch" }
 re2j = { module = "com.google.re2j:re2j", version.ref = "re2j" }
