@@ -1,5 +1,10 @@
 package com.dpsmpx.dpai.execution
 
+import com.dpsmpx.dpai.core.serialization.JsonArray
+import com.dpsmpx.dpai.core.serialization.JsonNumber
+import com.dpsmpx.dpai.core.serialization.JsonObject
+import com.dpsmpx.dpai.core.serialization.JsonParser
+import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.execution.project.DependencyTools
 import com.dpsmpx.dpai.execution.project.DependencyTools.Manager
 import com.dpsmpx.dpai.execution.project.DependencyTools.Mode
@@ -12,6 +17,7 @@ import java.util.zip.ZipOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import org.junit.jupiter.api.Assumptions.assumeTrue
@@ -43,7 +49,14 @@ class DependencyToolsTest {
         val lock = File(dir, "requirements.dp-ide.lock")
         val original = lock.readText()
         assertTrue(original.contains("pip=="))
-        assertTrue(File(dir, ".dp-ide/dependencies/python-report.json").isFile)
+        val report = File(dir, ".dp-ide/dependencies/python-report.json")
+        fun check(): JsonObject {
+            val parsed = assertIs<JsonObject>(JsonParser().parse(report.readText()).valueOrNull())
+            return assertIs<JsonObject>(parsed["check"])
+        }
+        val clean = check()
+        assertEquals(JsonNumber.of(0), clean["exit_code"])
+        assertTrue(assertIs<JsonArray>(clean["findings"]).items.isEmpty())
         ok(tool(dir, Manager.PYTHON, Mode.RESTORE, py))
         val site = run(dir, listOf(py, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"))
         ok(site)
@@ -57,14 +70,27 @@ class DependencyToolsTest {
         val wheel = File(dir, "broken_sample-1.0-py3-none-any.whl")
         ZipOutputStream(wheel.outputStream()).use { zip ->
             for ((name, text) in mapOf(
-                "broken_sample-1.0.dist-info/METADATA" to "Metadata-Version: 2.1\nName: broken-sample\nVersion: 1.0\nRequires-Dist: absent-sample>=9\n",
+                "broken_sample-1.0.dist-info/METADATA" to
+                    "Metadata-Version: 2.1\nName: broken-sample\nVersion: 1.0\nRequires-Dist: absent-sample>=9\nRequires-Dist: pip>=999999\n",
                 "broken_sample-1.0.dist-info/WHEEL" to "Wheel-Version: 1.0\nGenerator: IDE-test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
                 "broken_sample-1.0.dist-info/RECORD" to "",
             )) { zip.putNextEntry(ZipEntry(name)); zip.write(text.toByteArray()); zip.closeEntry() }
         }
         ok(run(dir, listOf(py, "-m", "pip", "install", "--no-index", "--no-deps", wheel.path)))
-        assertTrue(tool(dir, Manager.PYTHON, Mode.PIN, py).first != 0)
+        val failed = tool(dir, Manager.PYTHON, Mode.PIN, py)
+        assertTrue(failed.first != 0 && "python-report.json" in failed.second, failed.second)
+        val broken = check()
+        assertEquals(JsonNumber.of(1), broken["exit_code"])
+        val findings = assertIs<JsonArray>(broken["findings"]).items.map { assertIs<JsonObject>(it) }
+        assertEquals(setOf(JsonString("missing"), JsonString("conflict")), findings.map { it["kind"] }.toSet())
+        assertEquals(setOf(JsonString("absent-sample"), JsonString("pip")), findings.map { it["dependency"] }.toSet())
+        assertTrue(findings.all { it["package"] == JsonString("broken-sample") })
         assertEquals(original, lock.readText())
+        assertTrue(tool(dir, Manager.PYTHON, Mode.REPORT, py).first != 0)
+        assertEquals(broken, check())
+        ok(run(dir, listOf(py, "-m", "pip", "uninstall", "-y", "broken-sample")))
+        ok(tool(dir, Manager.PYTHON, Mode.REPORT, py))
+        assertEquals(clean, check())
     }
 
     @Test fun reportCannotWriteThroughProjectSymlink(@TempDir dir: File, @TempDir outside: File) {

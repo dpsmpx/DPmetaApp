@@ -8,6 +8,8 @@ import sys
 
 ROOT = Path.cwd().resolve()
 MAX = 8 * 1024 * 1024
+PACKAGE_NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
+PACKAGE_VERSION = r"[A-Za-z0-9][A-Za-z0-9_.!+-]*"
 
 
 def target(relative):
@@ -35,11 +37,13 @@ def write(relative, content):
 
 
 def run(argv, capture=False):
-    if not capture:
-        result = subprocess.run(argv, check=False)
-        if result.returncode:
-            raise ValueError("менеджер зависимостей завершился с кодом " + str(result.returncode))
-        return
+    code, output = capture_stdout(argv) if capture else (subprocess.run(argv, check=False).returncode, None)
+    if code:
+        raise ValueError("менеджер зависимостей завершился с кодом " + str(code))
+    return output
+
+
+def capture_stdout(argv):
     with subprocess.Popen(argv, stdout=subprocess.PIPE) as child:
         chunks = []
         size = 0
@@ -53,9 +57,7 @@ def run(argv, capture=False):
                 child.wait()
                 raise ValueError("ответ менеджера больше 8 МиБ")
             chunks.append(block)
-        if child.wait():
-            raise ValueError("менеджер зависимостей завершился с кодом " + str(child.returncode))
-    return b"".join(chunks).decode("utf-8")
+        return child.wait(), b"".join(chunks).decode("utf-8")
 
 
 LOCKING = """// Создано DP_IDE: закрепление выполняет Gradle, без отдельного resolver.
@@ -142,25 +144,58 @@ def gradle(mode):
     print("Отчёт: .dp-ide/dependencies/gradle-report.json")
 
 
+def pip_check():
+    code, output = capture_stdout([sys.executable, "-m", "pip", "check"])
+    findings = []
+    for line in output.splitlines():
+        package = re.fullmatch(rf"({PACKAGE_NAME}) ({PACKAGE_VERSION}) (.+)", line)
+        if not package:
+            continue
+        name, version, message = package.groups()
+        # A requirement can contain a private URL. Keep only the package identifiers and versions.
+        missing = re.fullmatch(rf"requires ({PACKAGE_NAME}), which is not installed\.", message)
+        conflict = re.fullmatch(rf"has requirement .+, but you have ({PACKAGE_NAME}) ({PACKAGE_VERSION})\.", message)
+        finding = {"package": name, "version": version}
+        if missing:
+            findings.append({**finding, "kind": "missing", "dependency": missing[1]})
+        elif conflict:
+            findings.append({**finding, "kind": "conflict", "dependency": conflict[1], "installed_version": conflict[2]})
+        elif message == "is not supported on this platform":
+            findings.append({**finding, "kind": "unsupported_platform"})
+    return {"exit_code": code, "findings": findings}
+
+
 def python(mode):
     if mode == "restore":
         if not target("requirements.dp-ide.lock").is_file():
             raise ValueError("нет requirements.dp-ide.lock")
         run([sys.executable, "-m", "pip", "install", "--require-virtualenv", "--requirement", "requirements.dp-ide.lock"])
     packages = json.loads(run([sys.executable, "-m", "pip", "inspect", "--local"], True))
-    run([sys.executable, "-m", "pip", "check"])
     selected = []
     direct = []
     for item in packages["installed"]:
         metadata = item["metadata"]
         name, version = metadata["name"], metadata["version"]
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.!+-]*", version):
+        if not re.fullmatch(PACKAGE_NAME, name) or not re.fullmatch(PACKAGE_VERSION, version):
             raise ValueError("pip вернул неподдерживаемые имя или версию пакета")
         selected.append({"name": name, "version": version, "requested": bool(item.get("requested")), "requires": metadata.get("requires_dist", [])})
         if item.get("direct_url"):
             direct.append(name)
     selected.sort(key=lambda x: x["name"].lower())
-    write(".dp-ide/dependencies/python-report.json", json.dumps({"format":"dp-ide.python-dependencies", "version":1, "environment":packages["environment"], "packages":selected, "direct_packages":direct}, ensure_ascii=False, indent=2) + "\n")
+    check = pip_check()
+    report = {
+        "format": "dp-ide.python-dependencies",
+        "version": 1,
+        "environment": packages["environment"],
+        "packages": selected,
+        "direct_packages": direct,
+        "check": check,
+    }
+    path = ".dp-ide/dependencies/python-report.json"
+    write(path, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    print("Отчёт: " + path)
+    if check["exit_code"]:
+        raise ValueError(f"pip check завершился с кодом {check['exit_code']}. Подробности в {path}")
     for item in selected:
         print(item["name"] + "==" + item["version"])
     if mode == "pin":
@@ -170,7 +205,6 @@ def python(mode):
             raise ValueError("есть локальные/VCS/editable пакеты; закрепите их отдельно: " + ", ".join(direct))
         write("requirements.dp-ide.lock", "# DP_IDE: снимок всего выбранного venv; Python/платформа — в python-report.json.\n" + "\n".join(x["name"] + "==" + x["version"] for x in selected) + "\n")
         print("Снимок версий: requirements.dp-ide.lock. Исходные requirements/pyproject не изменены; хеши архивов не добавляются.")
-    print("Отчёт: .dp-ide/dependencies/python-report.json")
 
 
 def conan(mode):
