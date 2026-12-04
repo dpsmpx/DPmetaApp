@@ -47,6 +47,25 @@ object ChatAttachments {
     const val MAX_BYTES: Long = 256L * 1024
     const val MAX_FILES = 16
 
+    /** Только импорт в чат: UTF-16 с явным BOM, без угадывания кодировки и изменения исходного файла. */
+    fun decode(bytes: ByteArray): Outcome<String> {
+        if (bytes.size > MAX_BYTES) return Outcome.failure(DiagCode.VALUE_INVALID, "вложение больше 256 КиБ")
+        val charset = when {
+            bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() -> Charsets.UTF_16LE
+            bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() -> Charsets.UTF_16BE
+            else -> return TextFile.decode(bytes, MAX_BYTES)
+        }
+        return try {
+            val text = charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes, 2, bytes.size - 2)).toString()
+            if ('\u0000' in text) Outcome.failure(DiagCode.VALUE_INVALID, "двоичный файл — не текст")
+            else Outcome.success(text)
+        } catch (_: CharacterCodingException) {
+            Outcome.failure(DiagCode.VALUE_INVALID, "неверный UTF-16 во вложении")
+        }
+    }
+
     fun render(name: String, text: String): String {
         val longest = Regex("`+").findAll(text).maxOfOrNull { it.value.length } ?: 0
         val fence = "`".repeat(maxOf(3, longest + 1))

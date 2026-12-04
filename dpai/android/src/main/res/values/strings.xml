@@ -392,6 +392,7 @@
     <string name="chat_image_one">Можно приложить одно изображение к сообщению.</string>
     <string name="chat_image_model_required">Выберите модель с поддержкой изображений или уберите вложение.</string>
     <string name="chat_image_sent">Изображение · %1$s</string>
+    <string name="chat_pdf_one">Можно приложить один PDF к сообщению.</string>
     <string name="chat_pdf_model_required">Выберите модель с поддержкой PDF или уберите документ.</string>
     <string name="chat_pdf_sent">PDF · %1$s</string>
     <string name="chat_save_use_profile">Сохранить и выбрать</string>

@@ -401,6 +401,7 @@
     <string name="chat_image_one">You can attach one image per message.</string>
     <string name="chat_image_model_required">Choose a model that accepts images or remove the attachment.</string>
     <string name="chat_image_sent">Image · %1$s</string>
+    <string name="chat_pdf_one">You can attach one PDF per message.</string>
     <string name="chat_pdf_model_required">Choose a model that accepts PDF files or remove the document.</string>
     <string name="chat_pdf_sent">PDF · %1$s</string>
     <string name="chat_save_use_profile">Save and select</string>

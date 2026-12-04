@@ -72,6 +72,24 @@ class FileLinkBookTest {
     }
 
     @Test
+    fun attachmentEncodingIsExplicitAndDoesNotChangeEditorPolicy() {
+        val text = "Привет\n\uD83D\uDE80"
+        val le = byteArrayOf(0xFF.toByte(), 0xFE.toByte())
+        val be = byteArrayOf(0xFE.toByte(), 0xFF.toByte())
+        assertEquals(text, ChatAttachments.decode(text.toByteArray()).valueOrNull())
+        assertEquals(text, ChatAttachments.decode(le + text.toByteArray(Charsets.UTF_16LE)).valueOrNull())
+        assertEquals(text, ChatAttachments.decode(be + text.toByteArray(Charsets.UTF_16BE)).valueOrNull())
+        assertIs<Outcome.Failure>(TextFile.decode(le + text.toByteArray(Charsets.UTF_16LE)))
+        for (bad in listOf(
+            text.toByteArray(Charsets.UTF_16LE),
+            le + byteArrayOf(0x41),
+            be + byteArrayOf(0xD8.toByte(), 0),
+            le + byteArrayOf(0, 0),
+            ByteArray(ChatAttachments.MAX_BYTES.toInt() + 1) { 0x41 },
+        )) assertIs<Outcome.Failure>(ChatAttachments.decode(bad))
+    }
+
+    @Test
     fun messageLimitIncludesFileLabelsAndFencesWithoutTruncation() {
         val files = listOf("src/a.kt" to "val x = 1", "notes/b.txt" to "```\nописание\n```")
         val complete = ChatAttachments.message("Проверь", files)

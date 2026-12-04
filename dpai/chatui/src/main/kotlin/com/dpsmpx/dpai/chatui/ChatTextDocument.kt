@@ -10,7 +10,6 @@ import com.dpsmpx.dpai.core.result.map
 import com.dpsmpx.dpai.core.result.then
 import com.dpsmpx.dpai.files.ChatAttachments
 import com.dpsmpx.dpai.files.FileTrees
-import com.dpsmpx.dpai.files.TextFile
 import java.io.IOException
 
 data class ChatTextDocument(val name: String, val text: String)
@@ -20,7 +19,7 @@ data class ChatDocument(val name: String, val bytes: ByteArray)
 @WorkerThread
 fun readChatTextDocument(context: Context, uri: Uri): Outcome<ChatTextDocument> =
     readChatDocument(context, uri, ChatAttachments.MAX_BYTES).then { file ->
-        TextFile.decode(file.bytes, ChatAttachments.MAX_BYTES).map { ChatTextDocument(file.name, it) }
+        ChatAttachments.decode(file.bytes).map { ChatTextDocument(file.name, it) }
     }
 
 @WorkerThread

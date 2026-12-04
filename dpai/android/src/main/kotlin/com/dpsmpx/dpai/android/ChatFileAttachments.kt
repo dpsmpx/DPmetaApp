@@ -43,7 +43,6 @@ import com.dpsmpx.dpai.core.result.then
 import com.dpsmpx.dpai.files.ChatAttachments
 import com.dpsmpx.dpai.files.FileEntry
 import com.dpsmpx.dpai.files.FileNames
-import com.dpsmpx.dpai.files.TextFile
 import com.dpsmpx.dpai.providers.ChatImage
 import com.dpsmpx.dpai.providers.ChatPdf
 import kotlinx.coroutines.Dispatchers
@@ -137,6 +136,8 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
     val maxFiles = pluralStringResource(R.plurals.chat_attachment_max_files, ChatAttachments.MAX_FILES, ChatAttachments.MAX_FILES)
     val oneImage = stringResource(R.string.chat_image_one)
     val imageNotSupported = stringResource(R.string.chat_image_model_required)
+    val onePdf = stringResource(R.string.chat_pdf_one)
+    val pdfNotSupported = stringResource(R.string.chat_pdf_model_required)
     var chooseSource by remember(key) { mutableStateOf(false) }
     var chooseProject by remember(key) { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -146,7 +147,8 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                 val errors = mutableListOf<String>()
                 state.error = null
                 var pickedImage = false
-                val limit = ChatAttachments.MAX_FILES + 1
+                var pickedPdf = false
+                val limit = ChatAttachments.MAX_FILES + 2
                 for (uri in uris.take(limit)) {
                     val type = withContext(Dispatchers.IO) { runCatching { context.contentResolver.getType(uri) }.getOrNull() }
                     if (type == "image/png" || type == "image/jpeg") {
@@ -156,6 +158,16 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                             else -> {
                                 pickedImage = true
                                 state.addImage(withContext(Dispatchers.IO) { readChatImage(context, uri) })
+                                state.error?.let(errors::add)
+                            }
+                        }
+                    } else if (type == ChatPdf.MEDIA_TYPE) {
+                        when {
+                            !allowPdf -> errors += pdfNotSupported
+                            pickedPdf -> errors += onePdf
+                            else -> {
+                                pickedPdf = true
+                                state.addPdf(withContext(Dispatchers.IO) { readChatPdf(context, uri) })
                                 state.error?.let(errors::add)
                             }
                         }
@@ -186,9 +198,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
         if (uri != null && !state.reading) scope.launch {
             state.reading = true
             try {
-                state.addPdf(withContext(Dispatchers.IO) {
-                    readChatDocument(context, uri, ChatPdf.MAX_BYTES.toLong()).then { inspectChatPdf(context, it) }
-                })
+                state.addPdf(withContext(Dispatchers.IO) { readChatPdf(context, uri) })
             } finally { state.reading = false }
         }
     } else null
@@ -203,6 +213,9 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
     if (chooseProject) ChatProjectPicker(state, onClose = { chooseProject = false })
     return state
 }
+
+private fun readChatPdf(context: Context, uri: Uri): Outcome<ChatPdf> =
+    readChatDocument(context, uri, ChatPdf.MAX_BYTES.toLong()).then { inspectChatPdf(context, it) }
 
 private fun readChatImage(context: Context, uri: Uri): Outcome<ChatImage> =
     readChatDocument(context, uri, ChatImage.MAX_BYTES.toLong()).then { file ->
@@ -308,7 +321,7 @@ private fun ChatProjectPicker(state: ChatFileAttachments, onClose: () -> Unit) {
                             resolve(expected).then { target -> target.read(context) { tree ->
                                 val revision = target.revision
                                 Outcome.success(paths.map { path ->
-                                    tree.read(path, ChatAttachments.MAX_BYTES).then { TextFile.decode(it, ChatAttachments.MAX_BYTES) }
+                                    tree.read(path, ChatAttachments.MAX_BYTES).then { ChatAttachments.decode(it) }
                                         .map { ChatFileAttachments.Entry(path, it, revision) }
                                 })
                             } }
