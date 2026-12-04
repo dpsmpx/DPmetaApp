@@ -139,7 +139,7 @@ class AcceptedCommandsTest {
     fun planOnlyParallelizesKnownDisjointWork() {
         val steps = listOf(
             TaskPlan.Step("ui", "Изменить экран", setOf("app/ui/Home.kt"), emptySet()),
-            TaskPlan.Step("docs", "Написать справку", setOf("docs/usage.md"), emptySet()),
+            TaskPlan.Step("docs", "Написать справку", setOf("docs/SCHEDULER.md"), emptySet()),
             TaskPlan.Step("tests", "Дополнить проверку", setOf("app/ui"), emptySet()),
             TaskPlan.Step("build", "Обновить сборку", setOf("build.gradle.kts"), emptySet()),
         )
@@ -155,7 +155,7 @@ class AcceptedCommandsTest {
 
     @Test
     fun modelSuggestionMustBeAValidDraft() {
-        val draft = "fix | Обновить справку | README.md |\nverify | Проверить ссылки | docs/usage.md | fix"
+        val draft = "fix | Обновить справку | README.md |\nverify | Проверить ссылки | docs/SCHEDULER.md | fix"
         assertEquals(draft, TaskPlan.suggestion("```text\n$draft\n```").valueOrNull())
         assertEquals("достаточно изменить строку", TaskPlan.suggestion("ONE | достаточно изменить строку").diagnostics.first().message)
         assertIs<Outcome.Failure>(TaskPlan.suggestion(draft.replace("| fix", "| missing")))
