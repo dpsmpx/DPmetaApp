@@ -1,0 +1,43 @@
+package com.dpsmpx.dpai.android
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
+
+class ApiChatAccessTest {
+    @Test fun fileAndProcessCapabilitiesApplyToDirectAndCatalogRoutes() {
+        assertFalse(ApiChatAccess.TEXT.tool("read_file"))
+        assertFalse(ApiChatAccess.TEXT.automation("context.task"))
+        for (access in listOf(ApiChatAccess.READ, ApiChatAccess.EDIT)) {
+            assertTrue(access.tool("read_file"))
+            assertTrue(access.automation("development.android_manifest"))
+            assertTrue(access.tool("run_automation"))
+            assertFalse(access.tool("run_profile"))
+            assertFalse(access.tool("run_workflow"))
+            assertFalse(access.tool("get_change_history"))
+            assertFalse(access.automation("development.diff"))
+            assertFalse(access.automation("manual.build"))
+            assertFalse(access.automation("environment.command"))
+            assertFalse(access.automation("environment.probe"))
+        }
+        for (tool in ApiChatAccess.edits) {
+            assertFalse(ApiChatAccess.READ.tool(tool))
+            assertTrue(ApiChatAccess.EDIT.tool(tool))
+        }
+        assertTrue(ApiChatAccess.CONFIRM.tool("run_workflow"))
+        assertTrue(ApiChatAccess.AUTOMATIC.automation("environment.probe"))
+        assertFalse(ApiChatAccess.AUTOMATIC.automation("development.new_command"))
+        assertFalse(ApiChatAccess.CONFIRM.tool("get_symbol_context"))
+        assertTrue(ApiChatAccess.FULL.tool("get_symbol_context"))
+    }
+
+    @Test fun storedModeIsBoundToProjectAndCannotIssueFullAccess() {
+        assertEquals(ApiChatAccess.READ, ApiChatAccess.stored("read:project-a", "project-a"))
+        assertEquals(ApiChatAccess.CONFIRM, ApiChatAccess.stored(null, "project-a"))
+        assertEquals(ApiChatAccess.TEXT, ApiChatAccess.stored("automatic:project-a", "project-b"))
+        assertEquals(ApiChatAccess.TEXT, ApiChatAccess.stored("full:project-a", "project-a"))
+        assertNotEquals(ApiChatAccess.READ.scope("evidence"), ApiChatAccess.FULL.scope("evidence"))
+    }
+}

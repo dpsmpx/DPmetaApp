@@ -18,11 +18,35 @@ import org.junit.jupiter.api.io.TempDir
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 
 class ToolchainDoctorTest {
     @TempDir lateinit var dir: Path
+
+    @Test fun automaticVersionProbeUsesAnAbsoluteCommandOutsideTheProject() {
+        val specs = arrayListOf<ProcessSpec>()
+        val host = object : ProcessHost {
+            override fun start(spec: ProcessSpec, onOutput: (OutputLine) -> Unit): Outcome<RunningProcess> {
+                specs += spec
+                return Outcome.success(object : RunningProcess {
+                    override val pid: Long? = null
+                    override val isAlive = false
+                    override fun awaitExit(timeout: Duration) = 0
+                    override fun stop(grace: Duration) = StopReport(0, false, emptyList())
+                })
+            }
+        }
+        val probe = checkNotNull(ToolchainDoctor.automaticVersion("python3"))
+        assertIs<Outcome.Success<JsonObject>>(ToolchainDoctor.run(host, listOf(probe), "/root/projects/demo") { false })
+        assertEquals(listOf("/usr/bin/python3", "-I", "-B", "--version"), specs.single().command)
+        assertEquals("/", specs.single().workDir)
+        assertEquals(setOf("HOME", "PATH", "LC_ALL"), specs.single().environment?.keys)
+        assertNull(ToolchainDoctor.automaticVersion("project"))
+        assertIs<Outcome.Failure>(ToolchainDoctor.run(host, listOf(probe.copy(command = listOf("python3", "-c", "print(1)"))), "/") { false })
+        assertEquals(1, specs.size)
+    }
 
     @Test fun onlyExplicitGradleOrJvmCommandsRequireJavaBeforeLaunch() {
         fun profile(kind: ManualProfileKind, vararg argv: String) = ManualProfile(kind, listOf(ManualStep("шаг", argv.toList(), 60)))

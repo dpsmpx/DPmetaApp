@@ -19,7 +19,7 @@ class ScheduledApiChatTest {
             "https://example.org/v1", "model", null, customHostAllowed = true)
         val turn = Cancel()
         val message = ModelsStore.Submission("Проверь", "Проверь", emptyList(), profile, null, null, null, null)
-        val queued = ModelsStore.Scheduled(message, turn, null, "unconfigured", false)
+        val queued = ModelsStore.Scheduled(message, turn, null, "unconfigured", ApiChatAccess.TEXT)
 
         assertFalse(queued.copy(after = null).follows(turn, EntryStatus.OK), "восстановленный вопрос не запускается сам")
         assertTrue(queued.follows(turn, EntryStatus.OK))

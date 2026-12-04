@@ -66,8 +66,9 @@ data class Conversation(val id: CorrelationId, val profile: AccountId, val title
      * уходят — модель продолжала бы оборванный или отвергнутый текст;
      * пустые реплики Anthropic отвергает.
      */
-    fun context(): List<ChatMessage> = entries
-        .filter { it.contextText.isNotBlank() && (it.role == ChatRole.USER || it.status == EntryStatus.OK || it.status == EntryStatus.LENGTH) }
+    fun context(scope: String? = null): List<ChatMessage> = entries
+        .filter { (scope == null || it.contextScope == scope) && it.contextText.isNotBlank() &&
+            (it.role == ChatRole.USER || it.status == EntryStatus.OK || it.status == EntryStatus.LENGTH) }
         .map { ChatMessage(it.role, it.contextText) }
 
     /** Смена области/байтов отзывает прошлые ответы; история в UI сохраняется полностью. */

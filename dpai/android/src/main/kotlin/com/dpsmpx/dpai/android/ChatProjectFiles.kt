@@ -87,3 +87,6 @@ internal data class ChatProjectFiles(val project: ProjectEntry, val target: Targ
 
 internal fun ContextBinding.evidenceRevision(incomplete: Boolean): String =
     if (incomplete) Hashing.sha256("$revision:untracked-evidence").hex else revision
+
+internal fun ContextBinding.chatEvidenceRevision(access: ApiChatAccess?, incomplete: Boolean): String =
+    evidenceRevision(incomplete).let { base -> access?.scope(base) ?: base }

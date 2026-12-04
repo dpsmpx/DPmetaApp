@@ -183,9 +183,14 @@ object ToolchainDoctor {
     ) + listOf("cc", "gcc", "g++", "clang", "clang++", "cmake", "make", "ninja", "node", "npm", "rustc", "cargo", "go", "mvn")
         .map { Probe(it, listOf(it, if (it == "go") "version" else "--version")) }
     val choices: List<String> = listOf("project", "all") + definitions.map { it.name }
+    private val versionProbes = listOf(
+        Probe("git", listOf("/usr/bin/git", "--version")),
+        Probe("python3", listOf("/usr/bin/python3", "-I", "-B", "--version")),
+    )
+    fun automaticVersion(name: String): Probe? = versionProbes.firstOrNull { it.name == name }
     /** Безопасные фиксированные пробы POSIX SSH-target: входят только через известный ключ хоста. */
     fun sshBuildProbes(): List<Probe> = definitions.filter { it.name in setOf("java", "javac", "git", "aapt2", "android_project") }
-    val sourceHash: String get() = Hashing.sha256(JsonArray(definitions.map { p -> JsonObject.of("name" to JsonString(p.name),
+    val sourceHash: String get() = Hashing.sha256(JsonArray((definitions + versionProbes).map { p -> JsonObject.of("name" to JsonString(p.name),
         "argv" to JsonArray(p.command.map(::JsonString)), "seconds" to JsonNumber.of(p.seconds)) })).hex
 
     /** Установка инструмента проверяет запуск сразу тем же штатным профилем. */
@@ -215,12 +220,14 @@ object ToolchainDoctor {
 
     /** Команды фиксированы приложением; произвольный shell через эту пробу не принимается. */
     fun run(host: ProcessHost, probes: List<Probe>, root: String?, cancelled: () -> Boolean): Outcome<JsonObject> {
-        val known = definitions.associateBy { it.name }
-        if (probes.any { known[it.name] != it } || probes.size > definitions.size) return Outcome.failure(DiagCode.VALUE_INVALID, "проба не из каталога приложения")
+        if (probes.size > definitions.size || probes.any { it !in definitions && it !in versionProbes })
+            return Outcome.failure(DiagCode.VALUE_INVALID, "проба не из каталога приложения")
         val results = arrayListOf<JsonObject>()
         for (probe in probes.distinct()) {
             if (cancelled()) return Outcome.failure(DiagCode.CANCELLED_BY_USER, "диагностика отменена")
-            when (val result = host.run(ProcessSpec(probe.command, root), probe.seconds.seconds,
+            val spec = if (probe in versionProbes) ProcessSpec(probe.command, "/", sortedMapOf("PATH" to "/usr/bin:/bin", "HOME" to "/", "LC_ALL" to "C"))
+                else ProcessSpec(probe.command, root)
+            when (val result = host.run(spec, probe.seconds.seconds,
                 maxStdoutChars = 6000, maxStderrChars = 6000, cancelled = cancelled)) {
                 is Outcome.Failure -> {
                     if (result.errors.any { it.code == DiagCode.CANCELLED_BY_USER }) return result

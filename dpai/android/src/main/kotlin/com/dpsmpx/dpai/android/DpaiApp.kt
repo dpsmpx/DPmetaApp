@@ -811,6 +811,8 @@ private fun SessionPane(screen: SessionScreen?, model: DemoModel, events: Boolea
                     TextButton(onClick = { close(); onEvents() }) { Text(if (events) "Чат" else "События") }
                 }
                 SessionExtras(screen, model)
+                Text(androidx.compose.ui.res.stringResource(com.dpsmpx.dpai.chatui.R.string.chat_access_cli),
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
             },
         )
 

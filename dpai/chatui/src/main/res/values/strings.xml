@@ -90,4 +90,6 @@
     <string name="chat_voice_busy">Служба распознавания занята. Попробуйте чуть позже.</string>
     <string name="chat_voice_failed">Служба Android не завершила операцию. Попробуйте ещё раз.</string>
     <string name="chat_add_api_profile">Подключить новую модель по API</string>
+    <string name="chat_access_cli">Проект привязан к задаче. Доступ к файлам и командам определяют исполнитель и настройки задачи.</string>
+    <string name="chat_access_pult">Доступно чтение срезов проектов и приложенных снимков файлов.</string>
 </resources>

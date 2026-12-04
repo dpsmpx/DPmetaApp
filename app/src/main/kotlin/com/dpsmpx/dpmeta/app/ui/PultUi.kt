@@ -2528,6 +2528,8 @@ private fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, projects: List<String>
             subtitle = profile?.let { "${it.name} · $model" },
             onBack = onBack,
             controls = { close ->
+                Text(androidx.compose.ui.res.stringResource(com.dpsmpx.dpai.chatui.R.string.chat_access_pult),
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
                 if (saved != null && ready.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (ready.size > 1) {

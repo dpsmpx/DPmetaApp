@@ -72,6 +72,20 @@ class ChatLogTest {
         )
     }
 
+    @Test fun textOnlyContextRetainsItsOwnMessagesAfterRestart() {
+        val safe = "a".repeat(64)
+        val project = "b".repeat(64)
+        val chat = conversation.copy(entries = listOf(
+            ChatEntry(ChatRole.USER, "Вопрос о файле", contextScope = project),
+            ChatEntry(ChatRole.ASSISTANT, "Содержимое проекта", contextScope = project),
+            ChatEntry(ChatRole.USER, "Обычный вопрос", contextScope = safe),
+            ChatEntry(ChatRole.ASSISTANT, "Обычный ответ", contextScope = safe),
+            ChatEntry(ChatRole.USER, "Ещё вопрос", contextScope = safe),
+        ))
+        val restored = ChatBook.fromJson(ChatBook.toJson(listOf(chat))).valueOrNull()!!.single()
+        assertEquals(listOf("Обычный вопрос", "Обычный ответ", "Ещё вопрос"), restored.context(safe).map(ChatMessage::text))
+    }
+
     @Test
     fun strictReading() {
         val good = ChatBook.toJson(listOf(conversation)).toString()

@@ -26,7 +26,10 @@ internal sealed class ChatArtifactFiles {
     data class Api(val project: ProjectId, val conversation: CorrelationId, val scope: String) : ChatArtifactFiles() {
         fun matches(place: ChatProjectFiles): Boolean {
             val binding = place.binding(EnvironmentApprovalBroker.chat(conversation.value))
-            return scope == binding.evidenceRevision(false) || scope == binding.evidenceRevision(true)
+            return listOf(false, true).any { incomplete ->
+                scope == binding.evidenceRevision(incomplete) ||
+                    ApiChatAccess.entries.any { access -> access.files && scope == binding.chatEvidenceRevision(access, incomplete) }
+            }
         }
 
         override fun resolve(context: Context): Outcome<ChatProjectFiles> =

@@ -101,7 +101,7 @@ object ModelsStore {
         val after: Cancel?,
         val workspace: ChatProjectFiles?,
         val policyRevision: String?,
-        val fullAccess: Boolean,
+        val access: ApiChatAccess,
         val problem: String? = null,
     ) {
         fun follows(turn: Cancel, status: EntryStatus?): Boolean =
@@ -152,7 +152,7 @@ object ModelsStore {
                 sealedScheduled = saved.value.queued
                 scheduledFlow.value = saved.value.queued.mapNotNull { (id, encrypted) ->
                     records.open(id, encrypted).valueOrNull()?.let {
-                        id to Scheduled(it, null, null, null, false, app.getString(R.string.chat_scheduled_recovered))
+                        id to Scheduled(it, null, null, null, ApiChatAccess.TEXT, app.getString(R.string.chat_scheduled_recovered))
                     }
                 }.toMap()
             }
@@ -377,6 +377,7 @@ object ModelsStore {
         if (previous.project == project) return null
         revokeChatFullAccess(chat)
         if (chatFullAccess(chat)) return "сначала отключите полный доступ"
+        fullAccessPreferences().edit().remove("${chat.value}:mode").apply()
         return if (writeChats(chatFlow.value.filter { it.id != chat } + previous.copy(project = project))) null else "привязка проекта не сохранена"
     }
 
@@ -421,15 +422,46 @@ object ModelsStore {
         return project to target
     }
 
+    internal fun chatAccess(chat: CorrelationId): ApiChatAccess {
+        if (chatFlow.value.firstOrNull { it.id == chat }?.project == null) return ApiChatAccess.TEXT
+        val (project, target) = accessContext(chat) ?: return ApiChatAccess.CONFIRM
+        return accessAt(chat, accessScope(project, target))
+    }
+
+    private fun accessAt(chat: CorrelationId, scope: String): ApiChatAccess {
+        val preferences = fullAccessPreferences()
+        return if (preferences.getString(chat.value, null) == scope) ApiChatAccess.FULL
+        else ApiChatAccess.stored(preferences.getString("${chat.value}:mode", null), scope)
+    }
+
+    internal fun accessFor(owner: String, project: ProjectEntry, target: TargetEntry): ApiChatAccess? {
+        if (!owner.startsWith("chat:")) return null
+        val chat = IdKinds.CORRELATION.parse(owner.removePrefix("chat:")).valueOrNull() ?: return null
+        val (currentProject, currentTarget) = accessContext(chat) ?: return null
+        if (currentProject != project || currentTarget != target) return null
+        return accessAt(chat, accessScope(currentProject, currentTarget))
+    }
+
+    /** Запись нового режима и отзыв полного доступа происходят одной заменой настроек. */
+    @SuppressLint("ApplySharedPref", "UseKtx")
     @Synchronized
+    internal fun setChatAccess(chat: CorrelationId, mode: ApiChatAccess, expectedScope: String?): Boolean {
+        if (mode == ApiChatAccess.FULL || chat in runningFlow.value) return false
+        val (project, target) = accessContext(chat) ?: return false
+        val scope = accessScope(project, target)
+        if (scope != expectedScope) return false
+        val saved = fullAccessPreferences().edit().remove(chat.value)
+            .putString("${chat.value}:mode", "${mode.key}:$scope").commit()
+        if (saved) scheduledFlow.update { items -> items.mapValues { (id, item) ->
+            if (id == chat && item.access != mode) item.copy(problem = "полномочия чата изменились") else item
+        } }
+        return saved
+    }
+
     fun chatFullAccessScope(chat: CorrelationId): String? =
         accessContext(chat)?.let { (project, target) -> accessScope(project, target) }
 
-    @Synchronized
-    fun chatFullAccess(chat: CorrelationId): Boolean {
-        val (project, target) = accessContext(chat) ?: return false
-        return fullAccessPreferences().getString(chat.value, null) == accessScope(project, target)
-    }
+    fun chatFullAccess(chat: CorrelationId): Boolean = chatAccess(chat) == ApiChatAccess.FULL
 
     /** Только оболочка UI вызывает после PIN/биометрии и точного имени; API-инструмента нет. */
     // В отличие от KTX edit здесь нужен результат commit(): отказ записи запрещает выдавать грант.
@@ -450,18 +482,8 @@ object ModelsStore {
     }
 
     /** Проверяется брокером и повторно при consume; сам агент изменить грант не может. */
-    @Synchronized
-    fun fullAccessFor(owner: String, project: ProjectEntry, target: TargetEntry): Boolean {
-        if (!owner.startsWith("chat:")) return false
-        val chat = IdKinds.CORRELATION.parse(owner.removePrefix("chat:")).valueOrNull() ?: return false
-        if (chatFlow.value.none { it.id == chat && it.project == project.project }) return false
-        // Сравниваем также с текущей конфигурацией контроллера: runtime мог
-        // удерживать старый снимок проекта/target после их изменения в UI.
-        val (currentProject, currentTarget) = accessContext(chat) ?: return false
-        val requestedScope = accessScope(project, target)
-        if (requestedScope != accessScope(currentProject, currentTarget)) return false
-        return fullAccessPreferences().getString(chat.value, null) == requestedScope
-    }
+    fun fullAccessFor(owner: String, project: ProjectEntry, target: TargetEntry): Boolean =
+        accessFor(owner, project, target) == ApiChatAccess.FULL
 
     // Результат commit() нужен для запрета повторной выдачи гранта после отказа сохранения.
     @SuppressLint("ApplySharedPref", "UseKtx")
@@ -479,6 +501,7 @@ object ModelsStore {
     @Synchronized
     fun deleteChat(id: CorrelationId) {
         revokeChatFullAccess(id)
+        fullAccessPreferences().edit().remove("${id.value}:mode").apply()
         val images = chatFlow.value.firstOrNull { it.id == id }?.entries.orEmpty().mapNotNull(ChatEntry::image)
         if (writeChats(chatFlow.value.filter { it.id != id }, sealedScheduled - id)) {
             scheduledFlow.update { it - id }
@@ -529,10 +552,13 @@ object ModelsStore {
      * уходит (`Conversation.context`). Итог — текст отказа до отправки или `null`.
      */
     @Synchronized
-    internal fun send(conversationId: CorrelationId, message: Submission, after: Cancel? = null, workspace: ChatProjectFiles? = null): String? {
+    internal fun send(conversationId: CorrelationId, message: Submission, after: Cancel? = null, workspace: ChatProjectFiles? = null,
+                      expectedAccess: ApiChatAccess? = null): String? {
         if (conversationId in sealedScheduled) return "в разговоре уже есть отложенное сообщение"
         val conv = chatFlow.value.firstOrNull { it.id == conversationId } ?: return "разговор не найден"
         if (conv.project != message.project) return "проект изменился: проверьте вложения и отправьте снова"
+        val access = chatAccess(conversationId)
+        if (expectedAccess != null && access != expectedAccess) return "режим доступа изменился: отправьте сообщение снова"
         val profile = profileFlow.value.firstOrNull { it.id == conv.profile } ?: return "профиль разговора удалён"
         if (profile != message.profile) return "профиль изменился: проверьте модель и отправьте снова"
         val options = when (val result = ApiChatOptions.select(profile, message.model, message.effort)) {
@@ -546,13 +572,14 @@ object ModelsStore {
         }
         ApiChatOptions.attachmentFailure(profile, options.model, message.image, message.pdf)?.let { return it.errors.first().message }
         if (active?.cancel !== after || after.cancelled) return "текущий ход завершился или остановлен: отправьте сообщение снова"
-        if (workspace?.project?.project != conv.project) return "рабочее дерево проекта недоступно"
+        val project = conv.project.takeIf { access.files }
+        if (workspace?.project?.project != project) return "рабочее дерево проекта недоступно"
         val gate = AiAdmission.global
         gate.failure()?.let { return "режим ИИ недоступен: $it" }
         val policy = gate.snapshot()
         if (policy.policy?.allowed?.contains(AiModelRef.api(profile, options.model)) == false) return "выбранная модель не разрешена текущим режимом ИИ"
-        selectChatProject(conv.project)?.let { return it }
-        val pending = Scheduled(message, after, workspace, policy.revision, chatFullAccess(conversationId))
+        selectChatProject(project)?.let { return it }
+        val pending = Scheduled(message, after, workspace, policy.revision, access)
         val records = chatRecords ?: return "хранилище переписки и очереди недоступно"
         val encrypted = when (val saved = records.seal(conversationId, message)) {
             is Outcome.Failure -> return saved.errors.first().message
@@ -566,10 +593,12 @@ object ModelsStore {
     @Synchronized
     internal fun sendSyncRepair(conv: Conversation, text: String): Outcome<Unit> {
         val project = conv.project ?: return Outcome.failure(DiagCode.VALUE_INVALID, "чат не привязан к проекту")
+        if (!chatAccess(conv.id).commands)
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "для исправления синхронизации выберите режим чата с запуском команд")
         val profile = profileFlow.value.firstOrNull { it.id == conv.profile }
             ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "профиль последнего чата удалён")
         val after = runningFlow.value[conv.id]?.cancel
-        val workspace = if (after == null) null else when (val found = ChatProjectFiles.api(app, project)) {
+        val workspace = if (after == null || !chatAccess(conv.id).files) null else when (val found = ChatProjectFiles.api(app, project)) {
             is Outcome.Failure -> return found
             is Outcome.Success -> found.value
         }
@@ -577,10 +606,11 @@ object ModelsStore {
         return if (error == null) Outcome.success(Unit) else Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, error)
     }
 
-    private fun pollBinding(conv: Conversation, profile: ApiProfile): String = Hashing.sha256(
-        listOf(conv.id.value, conv.profile.value, conv.project?.value.orEmpty(),
-            CanonicalJson.write(ApiProfileBook.toJson(listOf(profile)))).joinToString("\u0000")
-    ).hex
+    private fun pollBinding(conv: Conversation, profile: ApiProfile): String = Hashing.sha256(buildList {
+        addAll(listOf(conv.id.value, conv.profile.value, conv.project?.value.orEmpty(),
+            CanonicalJson.write(ApiProfileBook.toJson(listOf(profile)))))
+        if (conv.project != null) addAll(listOf(chatAccess(conv.id).key, chatFullAccessScope(conv.id).orEmpty()))
+    }.joinToString("\u0000")).hex
 
     internal fun matchesPoll(conv: Conversation, poll: ChatPoll, profile: ApiProfile): Boolean =
         poll.profile == profile.id && poll.binding == pollBinding(conv, profile)
@@ -626,11 +656,11 @@ object ModelsStore {
             waitingForPoll -> "модель задала вопрос. Отложенное сообщение сохранено"
             AiAdmission.global.snapshot().revision != pending.policyRevision -> "режим ИИ изменился"
             conv.project != message.project -> "привязка проекта изменилась"
-            conv.project != null && Controller.get(app.filesDir).project()?.project != conv.project -> "откройте проект этого разговора"
+            pending.access.files && Controller.get(app.filesDir).project()?.project != conv.project -> "откройте проект этого разговора"
             message.profile.id != conv.profile || message.profile !in profileFlow.value -> "API-профиль изменился"
-            chatFullAccess(conversationId) != pending.fullAccess -> "полномочия чата изменились"
+            chatAccess(conversationId) != pending.access -> "полномочия чата изменились"
             else -> {
-                val current = conv.project?.let { ChatProjectFiles.api(app, it) }
+                val current = conv.project?.takeIf { pending.access.files }?.let { ChatProjectFiles.api(app, it) }
                 when {
                     current is Outcome.Failure -> current.errors.first().message
                     current?.valueOrNull() != pending.workspace -> "рабочее дерево или профиль контекста изменились"
@@ -672,12 +702,14 @@ object ModelsStore {
         if (admission is Outcome.Failure) return admission.errors.first().message
         // Сервер телефона не запущен — на его порту может слушать кто угодно (T18): не спрашивать.
         if (LocalModel.isOwn(app, profile) && !LocalModel.usable(profile)) return "сервер llama.cpp на телефоне не запущен: вкладка Linux → «Запустить»"
-        selectChatProject(conv.project)?.let { return it }
+        selectChatProject(conv.project.takeIf { chatAccess(conversationId).files })?.let { return it }
         // Временная модель не получает грант, выданный для прежнего исполнителя.
         if ((profile.id != conv.profile || options.model != profile.model) && chatFullAccess(conversationId)) {
             revokeChatFullAccess(conversationId)
             if (chatFullAccess(conversationId)) return "сначала отключите полный доступ"
         }
+        val access = chatAccess(conversationId)
+        val textScope = if (!access.files) conv.project?.let { access.scope(it.value) } else null
         val initial = ChatAttempt(profile, options, provider(profile))
         val attachmentNote = listOfNotNull(
             image?.let { app.getString(R.string.chat_image_sent, it.name) },
@@ -690,7 +722,7 @@ object ModelsStore {
                 is Outcome.Success -> ref
             }
         }
-        val withUser = conv.plus(ChatEntry(ChatRole.USER, text, note = attachmentNote, image = receipt))
+        val withUser = conv.plus(ChatEntry(ChatRole.USER, text, note = attachmentNote, image = receipt, contextScope = textScope))
             .let { if (it.title.isBlank()) it.copy(title = Conversation.title(text)) else it }
         val queued = if (pending == null) sealedScheduled else sealedScheduled - conversationId
         if (!upsert(withUser, queued)) {
@@ -711,7 +743,7 @@ object ModelsStore {
                 sb.append(piece)
                 runningFlow.update { m -> m[conversationId]?.let { m + (conversationId to it.copy(text = sb.toString())) } ?: m }
             }
-            var contextScope: String? = null
+            var contextScope: String? = textScope
             var contextSources = emptyMap<String, String?>()
             var contextCommit: String? = null
             var toolsStarted = false
@@ -729,9 +761,9 @@ object ModelsStore {
                 }
                 val ready = authorize()
                 if (ready is Outcome.Failure) return@runCatching ready
-                val project = withUser.project
+                val project = withUser.project.takeIf { access.files }
                 if (project == null) {
-                    val history = withUser.context()
+                    val history = withUser.context(textScope)
                     val request = ChatRequest(choice.model, history, PollQuestion.prompt, attempt.profile.maxOutputTokens,
                         effort = choice.effort, beforeSend = ::authorize, image = image, pdf = pdf)
                     // Некоторые шаблоны llama.cpp и OpenAI-совместимые модели принимают только user/assistant.
@@ -746,7 +778,7 @@ object ModelsStore {
                         val tools = selectedProvider as? com.dpsmpx.dpai.providers.ToolChat
                         if (tools == null) Outcome.failure(DiagCode.UNSUPPORTED, "провайдер не поддерживает проектные инструменты")
                         else opened.value.use { session ->
-                            if (pending?.workspace?.let(session::matches) == false) {
+                            if (session.chatAccess != access || pending?.workspace?.let(session::matches) == false) {
                                 return@use Outcome.failure(DiagCode.STATE_CONFLICT, "проект или профиль контекста изменились")
                             }
                             val visualTokens = ApiChatOptions.estimatedAttachmentTokens(attempt.profile, choice.model, image, pdf)

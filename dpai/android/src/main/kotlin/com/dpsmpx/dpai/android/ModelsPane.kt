@@ -13,6 +13,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -40,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
@@ -593,12 +596,14 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
     var choosingExecutor by remember(c.id.value) { mutableStateOf(false) }
     var addingProfile by remember(c.id.value) { mutableStateOf(false) }
     var choosingModel by remember(c.id.value) { mutableStateOf(false) }
+    var choosingAccess by remember(c.id.value) { mutableStateOf(false) }
     var selectedModel by remember(c.id.value, p) { mutableStateOf<String?>(null) }
     var effort by remember(c.id.value, p) { mutableStateOf<String?>(null) }
     var handoverRevision by remember(c.id.value, p) { mutableStateOf<String?>(null) }
     val currentModel = live?.model ?: selectedModel ?: p?.model
     var transferring by remember(c.id.value) { mutableStateOf(false) }
-    var fullAccess by remember(c.id.value) { mutableStateOf(ModelsStore.chatFullAccess(c.id)) }
+    var access by remember(c.id.value) { mutableStateOf(ModelsStore.chatAccess(c.id)) }
+    val fullAccess = access == ApiChatAccess.FULL
     var showFullAccess by remember(c.id.value) { mutableStateOf(false) }
     var typedFullAccess by remember(c.id.value) { mutableStateOf("") }
     var authenticating by remember(c.id.value) { mutableStateOf(false) }
@@ -608,15 +613,19 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
     val fullAccessTitle = androidx.compose.ui.res.stringResource(R.string.chat_full_access_title)
     val fullAccessFailed = androidx.compose.ui.res.stringResource(R.string.chat_full_access_failed)
     val fullAccessScope = ModelsStore.chatFullAccessScope(c.id)
-    LaunchedEffect(c.project, fullAccessScope) { fullAccess = ModelsStore.chatFullAccess(c.id) }
+    LaunchedEffect(c.project, fullAccessScope) { access = ModelsStore.chatAccess(c.id) }
     if (pickingTarget) ChatTargetPicker(controller, projectForAccess, onPick = { project ->
         note = ModelsStore.connectProject(c.id, project.project)
-        if (note == null) pickingTarget = false
+        if (note == null) {
+            access = ModelsStore.chatAccess(c.id)
+            pickingTarget = false
+            choosingAccess = true
+        }
     }, onDismiss = { pickingTarget = false })
     if (addingProfile) ProfileDialog(null, onCreatedForChat = { created ->
         note = ModelsStore.switchProfile(c.id, created.id)
         choosingExecutor = note != null
-        fullAccess = ModelsStore.chatFullAccess(c.id)
+        access = ModelsStore.chatAccess(c.id)
     }) { addingProfile = false }
     if (choosingModel && p != null) ApiChatModelDialog(p, selectedModel, effort, fullAccess, handoverRevision,
         onApply = { choice, depth, revision ->
@@ -638,7 +647,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                 for (profile in profiles) {
                     TextButton(enabled = live == null && !transferring, onClick = {
                         note = ModelsStore.switchProfile(c.id, profile.id)
-                        fullAccess = ModelsStore.chatFullAccess(c.id)
+                        access = ModelsStore.chatAccess(c.id)
                         if (note == null) choosingExecutor = false
                     }) { Text("API · ${profile.name}" + if (p?.id == profile.id) " ✓" else "") }
                 }
@@ -686,6 +695,27 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
     var sending by remember(c.id.value) { mutableStateOf(false) }
     val list = rememberLazyListState()
     val count = c.entries.size + if (live != null) 1 else 0
+    val accessFailed = stringResource(R.string.chat_access_failed)
+    if (choosingAccess) ApiChatAccessDialog(access, fullAccessName, fullAccessTarget,
+        canChange = live == null && !sending,
+        canChoosePolicy = fullAccessScope != null,
+        canGrant = p != null && selectedModel == null,
+        onChooseProject = { choosingAccess = false; pickingTarget = true },
+        onChoose = { chosen ->
+            if (chosen == ApiChatAccess.FULL) {
+                typedFullAccess = ""
+                choosingAccess = false
+                showFullAccess = true
+            } else if (ModelsStore.setChatAccess(c.id, chosen, fullAccessScope)) {
+                access = ModelsStore.chatAccess(c.id)
+                choosingAccess = false
+            } else {
+                note = accessFailed
+                choosingAccess = false
+            }
+        },
+        onDismiss = { choosingAccess = false },
+    )
 
     if (showFullAccess && fullAccessName != null) AlertDialog(
         onDismissRequest = { if (!authenticating) showFullAccess = false },
@@ -711,7 +741,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                 authenticating = true
                 DeviceConfirm.ask(context, fullAccessTitle, onOk = {
                     val ok = ModelsStore.enableChatFullAccess(c.id, typedFullAccess, scopeBeforeAuth)
-                    fullAccess = ModelsStore.chatFullAccess(c.id)
+                    access = ModelsStore.chatAccess(c.id)
                     authenticating = false
                     if (ok && fullAccess) showFullAccess = false
                     else note = fullAccessFailed
@@ -731,8 +761,8 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
             conversation = c.id.value,
             controls = { close ->
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(enabled = live == null, onClick = { close(); pickingTarget = true }) {
-                        Text(if (c.project == null) "Подключить проект / target" else "Сменить проект / target")
+                    TextButton(onClick = { close(); choosingAccess = true }) {
+                        Text(stringResource(R.string.chat_project_access_summary, stringResource(access.label())))
                     }
                     TextButton(enabled = live == null, onClick = { close(); choosingExecutor = true }) { Text("Исполнитель / контекст") }
                     TextButton(enabled = p != null && live == null, onClick = { close(); choosingModel = true }) {
@@ -741,18 +771,11 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                 }
                 if (c.project == null) TextButton(onClick = { close(); ApiQuickStartRequests.request(profile = c.profile.value) }) { Text("Быстрая настройка API-проекта") }
                 if (c.project != null) FlowRow(Modifier.fillMaxWidth()) {
-                    FilterChip(selected = fullAccess, enabled = fullAccess || (fullAccessName != null && live == null && selectedModel == null), onClick = {
-                        if (fullAccess) {
-                            ModelsStore.revokeChatFullAccess(c.id)
-                            fullAccess = ModelsStore.chatFullAccess(c.id)
-                            if (fullAccess) note = fullAccessFailed
-                        } else {
-                            close()
-                            typedFullAccess = ""
-                            showFullAccess = true
-                        }
-                    }, label = { Text(androidx.compose.ui.res.stringResource(
-                        if (fullAccess) R.string.chat_full_access_on else R.string.chat_full_access_off)) })
+                    if (fullAccess) FilterChip(selected = true, onClick = {
+                        ModelsStore.revokeChatFullAccess(c.id)
+                        access = ModelsStore.chatAccess(c.id)
+                        if (access == ApiChatAccess.FULL) note = accessFailed
+                    }, label = { Text(stringResource(R.string.chat_full_access_on)) })
                     TextButton(enabled = live == null, onClick = { close(); scope.launch {
                         val result = withContext(Dispatchers.IO) {
                             val choice = ApiProjectRuntime.choices(context).valueOrNull()?.firstOrNull { it.project == c.project }
@@ -785,7 +808,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                         scope.launch {
                             try {
                                 note = withContext(Dispatchers.IO) { ModelsStore.answerPoll(c.id, poll.id, option, text) }
-                                fullAccess = ModelsStore.chatFullAccess(c.id)
+                                access = ModelsStore.chatAccess(c.id)
                             } finally { sending = false }
                         }
                     }
@@ -853,12 +876,14 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                 val image = attachments.image
                 val pdf = attachments.pdf
                 val after = live?.cancel
+                val selectedAccess = access
                 sending = true
                 attachments.error = null
                 scope.launch {
                     try {
                         val prepared = withContext(Dispatchers.IO) {
-                            val place = if (after != null && project != null) ChatProjectFiles.api(context.applicationContext, project) else Outcome.success(null)
+                            val place = if (after != null && project != null && selectedAccess.files)
+                                ChatProjectFiles.api(context.applicationContext, project) else Outcome.success(null)
                             when (place) {
                                 is Outcome.Failure -> place
                                 is Outcome.Success -> {
@@ -874,10 +899,10 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                             is Outcome.Success -> {
                                 val (text, place) = prepared.value
                                 val message = ModelsStore.Submission(draft, text, files, profile, project, chosen.first, chosen.second, chosen.third, image, pdf)
-                                withContext(Dispatchers.IO) { ModelsStore.send(c.id, message, after, place) }
+                                withContext(Dispatchers.IO) { ModelsStore.send(c.id, message, after, place, expectedAccess = selectedAccess) }
                             }
                         }
-                        fullAccess = ModelsStore.chatFullAccess(c.id)
+                        access = ModelsStore.chatAccess(c.id)
                         if (note == null) {
                             input = ""
                             Drafts.set(draftKey, "")
@@ -889,6 +914,58 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
         )
     }
 
+}
+
+private fun ApiChatAccess.label(): Int = when (this) {
+    ApiChatAccess.TEXT -> R.string.chat_access_text
+    ApiChatAccess.READ -> R.string.chat_access_read
+    ApiChatAccess.EDIT -> R.string.chat_access_edit
+    ApiChatAccess.CONFIRM -> R.string.chat_access_confirm
+    ApiChatAccess.AUTOMATIC -> R.string.chat_access_automatic
+    ApiChatAccess.FULL -> R.string.chat_access_full
+}
+
+private fun ApiChatAccess.description(): Int = when (this) {
+    ApiChatAccess.TEXT -> R.string.chat_access_text_hint
+    ApiChatAccess.READ -> R.string.chat_access_read_hint
+    ApiChatAccess.EDIT -> R.string.chat_access_edit_hint
+    ApiChatAccess.CONFIRM -> R.string.chat_access_confirm_hint
+    ApiChatAccess.AUTOMATIC -> R.string.chat_access_automatic_hint
+    ApiChatAccess.FULL -> R.string.chat_access_full_hint
+}
+
+@Composable
+private fun ApiChatAccessDialog(access: ApiChatAccess, project: String?, target: String?, canChange: Boolean,
+                               canChoosePolicy: Boolean, canGrant: Boolean, onChooseProject: () -> Unit,
+                               onChoose: (ApiChatAccess) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.chat_project_access)) },
+        text = {
+            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                Text(listOfNotNull(project, target).joinToString(" · ").ifBlank { stringResource(R.string.chat_access_no_project) },
+                    style = MaterialTheme.typography.titleSmall)
+                TextButton(enabled = canChange, onClick = onChooseProject) { Text(stringResource(R.string.chat_access_choose_project)) }
+                if (!canChoosePolicy) {
+                    Text(stringResource(R.string.chat_access_text_hint), style = MaterialTheme.typography.bodySmall)
+                } else Column(Modifier.selectableGroup()) {
+                    for (mode in ApiChatAccess.entries) {
+                        val enabled = canChange && (mode != ApiChatAccess.FULL || canGrant)
+                        Row(Modifier.fillMaxWidth().selectable(selected = mode == access, enabled = enabled, role = Role.RadioButton,
+                            onClick = { if (mode == access) onDismiss() else onChoose(mode) }).padding(vertical = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            RadioButton(selected = mode == access, onClick = null, enabled = enabled)
+                            Column {
+                                Text(stringResource(mode.label()), style = MaterialTheme.typography.titleSmall)
+                                Text(stringResource(mode.description()), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.chat_access_close)) } },
+    )
 }
 
 @Composable
