@@ -2,6 +2,7 @@ package com.dpsmpx.dpai.android
 
 import android.annotation.SuppressLint
 import android.content.Context
+import androidx.core.content.edit
 import com.dpsmpx.dpai.accounts.ApiProfile
 import com.dpsmpx.dpai.accounts.ApiProfileBook
 import com.dpsmpx.dpai.accounts.ProviderKind
@@ -377,7 +378,7 @@ object ModelsStore {
         if (previous.project == project) return null
         revokeChatFullAccess(chat)
         if (chatFullAccess(chat)) return "сначала отключите полный доступ"
-        fullAccessPreferences().edit().remove("${chat.value}:mode").apply()
+        fullAccessPreferences().edit { remove("${chat.value}:mode") }
         return if (writeChats(chatFlow.value.filter { it.id != chat } + previous.copy(project = project))) null else "привязка проекта не сохранена"
     }
 
@@ -501,7 +502,7 @@ object ModelsStore {
     @Synchronized
     fun deleteChat(id: CorrelationId) {
         revokeChatFullAccess(id)
-        fullAccessPreferences().edit().remove("${id.value}:mode").apply()
+        fullAccessPreferences().edit { remove("${id.value}:mode") }
         val images = chatFlow.value.firstOrNull { it.id == id }?.entries.orEmpty().mapNotNull(ChatEntry::image)
         if (writeChats(chatFlow.value.filter { it.id != id }, sealedScheduled - id)) {
             scheduledFlow.update { it - id }
