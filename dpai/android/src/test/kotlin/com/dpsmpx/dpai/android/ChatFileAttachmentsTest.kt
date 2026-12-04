@@ -62,5 +62,27 @@ class ChatFileAttachmentsTest {
         val remaining = staged.message("Проверь").valueOrNull().orEmpty()
         assertFalse("val a = 1" in remaining)
         assertTrue("заметка автора" in remaining)
+
+        val reference = ChatFileAttachments.Entry("large.log", "живой путь к большому файлу", place.revision, reference = true)
+        staged.add(Outcome.success(reference))
+        staged.resolve = { Outcome.success(place) }
+        val verify: (ChatProjectFiles, List<ChatFileAttachments.Entry>) -> Outcome<Unit> = { selected, files ->
+            assertEquals(place, selected)
+            assertEquals(listOf(reference), files)
+            Outcome.success(Unit)
+        }
+        assertIs<Outcome.Failure>(staged.message("Проверь"))
+        assertIs<Outcome.Failure>(staged.cliMessage("Проверь", queued = true, fresh = false, verify = verify))
+        assertIs<Outcome.Failure>(staged.cliMessage("Проверь", queued = false, fresh = true, verify = verify))
+        val message = staged.cliMessage("Проверь", queued = false, fresh = false, verify = verify).valueOrNull().orEmpty()
+        assertTrue("Ссылка на large.log" in message)
+        assertTrue("живой путь к большому файлу" in message)
+        assertTrue(message.length <= 2000)
+        val missing = Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "файл удалён")
+        assertEquals(missing, staged.cliMessage("Проверь", queued = false, fresh = false) { _, _ -> missing })
+        staged.resolve = { Outcome.success(ssh) }
+        assertEquals(DiagCode.STATE_CONFLICT, assertIs<Outcome.Failure>(
+            staged.cliMessage("Проверь", queued = false, fresh = false, verify = verify)).errors.single().code)
+        assertTrue(reference in staged.files)
     }
 }

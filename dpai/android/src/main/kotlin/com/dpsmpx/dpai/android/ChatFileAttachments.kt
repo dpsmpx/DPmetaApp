@@ -50,8 +50,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal class ChatFileAttachments(private val limit: Int) {
-    data class Entry(val name: String, val text: String, val projectRevision: String? = null) {
-        val part: Pair<String, String> get() = name to text
+    data class Entry(val name: String, val text: String, val projectRevision: String? = null, val reference: Boolean = false) {
+        val part: Pair<String, String> get() = (if (reference) "Ссылка на $name" else name) to text
     }
 
     var files by mutableStateOf<List<Entry>>(emptyList())
@@ -65,17 +65,36 @@ internal class ChatFileAttachments(private val limit: Int) {
     var pick: () -> Unit = {}
     var resolve: (() -> Outcome<ChatProjectFiles>)? = null
 
-    fun message(text: String, resolveProject: (() -> Outcome<ChatProjectFiles>)? = resolve): Outcome<String> {
+    fun message(text: String, resolveProject: (() -> Outcome<ChatProjectFiles>)? = resolve): Outcome<String> =
+        buildMessage(text, resolveProject, null)
+
+    /** Ссылки не являются снимками; очередь и явная свежая сессия пока не принимают их. */
+    fun cliMessage(text: String, queued: Boolean, fresh: Boolean,
+                   verify: (ChatProjectFiles, List<Entry>) -> Outcome<Unit>): Outcome<String> =
+        buildMessage(text, resolve, if (queued || fresh) null else verify)
+
+    private fun buildMessage(text: String, resolveProject: (() -> Outcome<ChatProjectFiles>)?,
+                             verify: ((ChatProjectFiles, List<Entry>) -> Outcome<Unit>)?): Outcome<String> {
         val parts = files
+        val references = parts.filter(Entry::reference)
+        if (references.isNotEmpty() && (verify == null || references.any { it.projectRevision == null }))
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "ссылки на файлы доступны только при обычной отправке в CLI; уберите ссылки или дождитесь конца хода")
         val project = parts.firstNotNullOfOrNull(Entry::projectRevision)
         if (project != null) {
-            val current = when (val result = resolveProject?.invoke()) {
+            val place = when (val result = resolveProject?.invoke()) {
                 is Outcome.Failure -> return result
-                is Outcome.Success -> result.value.revision
+                is Outcome.Success -> result.value
                 null -> null
             }
+            val current = place?.revision
             if (current != project || parts.any { it.projectRevision != null && it.projectRevision != current }) {
                 return Outcome.failure(DiagCode.STATE_CONFLICT, "проект, дерево или профиль контекста изменились. Уберите вложения проекта и выберите их заново")
+            }
+            if (references.isNotEmpty()) {
+                when (val checked = requireNotNull(verify)(requireNotNull(place), references)) {
+                    is Outcome.Failure -> return checked
+                    is Outcome.Success -> Unit
+                }
             }
         }
         return ChatAttachments.checkedMessage(chatQuestion(text, image, pdf), parts.map(Entry::part), limit)
@@ -128,7 +147,8 @@ internal fun chatQuestion(text: String, image: ChatImage?, pdf: ChatPdf? = null)
 
 @Composable
 internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: (() -> Outcome<ChatProjectFiles>)? = null,
-                                    allowImage: Boolean = false, allowPdf: Boolean = false): ChatFileAttachments {
+                                    allowImage: Boolean = false, allowPdf: Boolean = false,
+                                    allowProjectReferences: Boolean = false): ChatFileAttachments {
     val state = remember(key, limit) { ChatFileAttachments(limit) }
     state.resolve = resolveProject
     val context = LocalContext.current.applicationContext
@@ -210,9 +230,34 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
         onImage = imagePicker?.let { { chooseSource = false; it.launch(arrayOf("image/png", "image/jpeg")) } },
         onPdf = pdfPicker?.let { { chooseSource = false; it.launch(arrayOf(ChatPdf.MEDIA_TYPE)) } },
     )
-    if (chooseProject) ChatProjectPicker(state, onClose = { chooseProject = false })
+    if (chooseProject) ChatProjectPicker(state, allowProjectReferences, onClose = { chooseProject = false })
     return state
 }
+
+/** Проверка через то же фильтрованное дерево, без загрузки байтов файла. */
+private fun projectFileReference(place: ChatProjectFiles, tree: com.dpsmpx.dpai.files.FileTree, path: String): Outcome<ChatFileAttachments.Entry> {
+    if (!FileNames.pathValid(path)) return Outcome.failure(DiagCode.VALUE_INVALID, "неверный путь файла")
+    return tree.list(FileNames.parent(path)).then { entries ->
+        val entry = entries.firstOrNull { !it.dir && it.name == FileNames.name(path) }
+            ?: return@then Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "файл недоступен в рабочем дереве", path)
+        val root = com.dpsmpx.dpai.core.serialization.CanonicalJson.write(com.dpsmpx.dpai.core.serialization.JsonString(place.root))
+        val name = com.dpsmpx.dpai.core.serialization.CanonicalJson.write(com.dpsmpx.dpai.core.serialization.JsonString(path))
+        Outcome.success(ChatFileAttachments.Entry(path,
+            "Ссылка на существующий файл, не снимок содержимого. Корень рабочего дерева: $root. Относительный путь: $name. Размер при выборе: ${entry.size} байт. Прочитай нужные части штатными инструментами CLI только в этом дереве; если дерево или файл недоступны, сообщи об этом, не подменяй другим файлом.",
+            place.revision, reference = true))
+    }
+}
+
+internal fun verifyChatReferences(context: Context, place: ChatProjectFiles, entries: List<ChatFileAttachments.Entry>): Outcome<Unit> =
+    place.read(context) { tree ->
+        for (entry in entries) {
+            when (val current = projectFileReference(place, tree, entry.name)) {
+                is Outcome.Failure -> return@read current
+                is Outcome.Success -> Unit
+            }
+        }
+        Outcome.success(Unit)
+    }
 
 private fun readChatPdf(context: Context, uri: Uri): Outcome<ChatPdf> =
     readChatDocument(context, uri, ChatPdf.MAX_BYTES.toLong()).then { inspectChatPdf(context, it) }
@@ -244,18 +289,19 @@ internal fun ChatAttachmentChips(state: ChatFileAttachments, enabled: Boolean = 
         }
         files.forEach { file ->
             FilterChip(selected = true, enabled = enabled, onClick = { state.remove(file) },
-                label = { Text(file.name + if (enabled) " ✕" else "", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                label = { Text((if (file.reference) "↗ " else "") + file.name + if (enabled) " ✕" else "", maxLines = 1, overflow = TextOverflow.Ellipsis) })
         }
     }
 }
 
 @Composable
-private fun ChatProjectPicker(state: ChatFileAttachments, onClose: () -> Unit) {
+private fun ChatProjectPicker(state: ChatFileAttachments, allowReferences: Boolean, onClose: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var place by remember { mutableStateOf<ChatProjectFiles?>(null) }
     var dir by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var references by remember { mutableStateOf(false) }
     var listed by remember(dir) { mutableStateOf<Outcome<List<FileEntry>>?>(null) }
     val room = (ChatAttachments.MAX_FILES - state.files.size).coerceAtLeast(0)
 
@@ -283,6 +329,11 @@ private fun ChatProjectPicker(state: ChatFileAttachments, onClose: () -> Unit) {
         title = { Text(stringResource(com.dpsmpx.dpai.chatui.R.string.chat_attachment_project)) },
         text = {
             Column {
+                if (allowReferences) {
+                    FilterChip(selected = references, enabled = !state.reading, onClick = { references = !references },
+                        label = { Text(stringResource(R.string.chat_attachment_live_reference)) })
+                    if (references) Text(stringResource(R.string.chat_attachment_live_reference_hint), style = MaterialTheme.typography.bodySmall)
+                }
                 val folder = place?.let { FileNames.name(it.root.replace('\\', '/').trimEnd('/')) }.orEmpty()
                 Row(Modifier.fillMaxWidth()) {
                     if (dir.isNotEmpty()) TextButton(enabled = !state.reading, onClick = { dir = FileNames.parent(dir) }) {
@@ -313,6 +364,7 @@ private fun ChatProjectPicker(state: ChatFileAttachments, onClose: () -> Unit) {
         confirmButton = {
             TextButton(enabled = !state.reading && place != null && selected.isNotEmpty() && selected.size <= room, onClick = {
                 val paths = selected.toList()
+                val asReferences = allowReferences && references
                 val expected = place
                 state.reading = true
                 scope.launch {
@@ -321,7 +373,8 @@ private fun ChatProjectPicker(state: ChatFileAttachments, onClose: () -> Unit) {
                             resolve(expected).then { target -> target.read(context) { tree ->
                                 val revision = target.revision
                                 Outcome.success(paths.map { path ->
-                                    tree.read(path, ChatAttachments.MAX_BYTES).then { ChatAttachments.decode(it) }
+                                    if (asReferences) projectFileReference(target, tree, path)
+                                    else tree.read(path, ChatAttachments.MAX_BYTES).then { ChatAttachments.decode(it) }
                                         .map { ChatFileAttachments.Entry(path, it, revision) }
                                 })
                             } }

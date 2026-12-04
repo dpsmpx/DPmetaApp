@@ -1020,7 +1020,7 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
     var text by remember(draftKey, restored) { mutableStateOf(Drafts.get(draftKey).orEmpty()) }
     val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val attachments = rememberChatAttachments(screen.session.value, com.dpsmpx.dpai.notifications.UserRequest.MAX_TEXT,
-        screen.task?.let { task -> { ChatProjectFiles.session(app, model, screen.session, task) } })
+        screen.task?.let { task -> { ChatProjectFiles.session(app, model, screen.session, task) } }, allowProjectReferences = true)
     var modelName by remember(screen.session) { mutableStateOf("") }
     var effort by remember(screen.session) { mutableStateOf("") }
     var params by remember(screen.session) { mutableStateOf(false) }
@@ -1062,7 +1062,9 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
         val draft = text
         val name = modelName.ifEmpty { null }
         val depth = effort.ifEmpty { null }
-        send({ key -> when (val message = attachments.message(draft)) {
+        send({ key -> when (val message = attachments.cliMessage(draft, afterCurrent, fresh) { place, entries ->
+            verifyChatReferences(app, place, entries)
+        }) {
             is Outcome.Failure -> message
             is Outcome.Success -> Outcome.success(Command.SendToSession(
                 screen.session, message.value.takeIf { it.isNotBlank() }, name, depth, fresh = fresh, key = key,
