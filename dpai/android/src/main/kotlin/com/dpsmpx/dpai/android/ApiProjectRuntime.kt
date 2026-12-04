@@ -251,7 +251,7 @@ internal object ApiProjectRuntime {
                 else packet
         }
         val contextRevision: String get() = com.dpsmpx.dpai.ui.AutomationContext.revision(project, targetSnapshot)
-        private val deniedEnvironment = HashSet<String>()
+        private val deniedPlans = HashSet<String>()
         private val inApp: Boolean get() = targetSnapshot.inApp
         private fun sameTarget(): Boolean {
             val controller = Controller.get(context.filesDir)
@@ -439,8 +439,10 @@ internal object ApiProjectRuntime {
                 val plan = AutomationPlan(entry.id, entry.title, entry.level, ManualProfile(ManualProfileKind.CHECK,
                     entry.steps.map { com.dpsmpx.dpai.ui.ManualStep(it.name.take(60), it.command, it.timeout.inWholeSeconds) }),
                     snapshot = false, scope = AutomationPlan.Scope.PROJECT)
-                val grant = when (val r = EnvironmentApprovalBroker.shared.await(approvalOwner, project, plan, entry.revision,
-                    targetSnapshot.label, targetSnapshot) { cancel.cancelled }) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
+                val grant = when (val r = approval(plan, entry.revision, cancel)) {
+                    is Outcome.Failure -> return r
+                    is Outcome.Success -> r.value
+                }
                 when (val r = grant?.consume(plan.proposal(project, entry.revision)) ?: Outcome.success(Unit)) {
                     is Outcome.Failure -> return r
                     is Outcome.Success -> Unit
@@ -478,12 +480,18 @@ internal object ApiProjectRuntime {
             return confirmed(plan, entry.revision, cancel, evidence = evidence)
         }
 
+        private fun approval(plan: AutomationPlan, revision: String, cancel: Cancel): Outcome<EnvironmentApprovalBroker.Grant?> {
+            val hash = plan.proposal(project, revision).hash.hex
+            if (hash in deniedPlans) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "человек уже отклонил этот план; дождитесь нового поручения")
+            val result = EnvironmentApprovalBroker.shared.await(approvalOwner, project, plan, revision, targetSnapshot.label, targetSnapshot) { cancel.cancelled }
+            if (result.errors.any { it.code == DiagCode.OPERATION_NOT_ALLOWED }) deniedPlans += hash
+            return result
+        }
+
         private fun confirmed(plan: AutomationPlan, revision: String, cancel: Cancel, automationHooks: Boolean = true,
             evidence: (JsonObject) -> Unit): Outcome<JsonObject> {
-            val hash = plan.proposal(project, revision).hash.hex
-            if (hash in deniedEnvironment) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "человек уже отклонил этот план; дождитесь нового поручения")
-            val grant = when (val result = EnvironmentApprovalBroker.shared.await(approvalOwner, project, plan, revision, targetSnapshot.label, targetSnapshot) { cancel.cancelled }) {
-                is Outcome.Failure -> { if (result.errors.any { it.code == DiagCode.OPERATION_NOT_ALLOWED }) deniedEnvironment += hash; return result }
+            val grant = when (val result = approval(plan, revision, cancel)) {
+                is Outcome.Failure -> return result
                 is Outcome.Success -> result.value
             }
             return profile(plan.profile, emptyMap(), cancel, evidence, environment = plan.scope == AutomationPlan.Scope.GUEST,
@@ -513,8 +521,7 @@ internal object ApiProjectRuntime {
             val plan = if (chatAccess != null && automatic == null) AutomationPlan(entry.id, entry.title, ActionLevel.REVERSIBLE,
                 ManualProfile(ManualProfileKind.CHECK, probes.map { com.dpsmpx.dpai.ui.ManualStep(it.name, it.command, it.seconds.toLong()) }),
                 snapshot = false) else null
-            val grant = if (plan == null) null else when (val r = EnvironmentApprovalBroker.shared.await(
-                approvalOwner, project, plan, entry.revision, targetSnapshot.label, targetSnapshot) { cancel.cancelled }) {
+            val grant = if (plan == null) null else when (val r = approval(plan, entry.revision, cancel)) {
                 is Outcome.Failure -> return r
                 is Outcome.Success -> r.value
             }
