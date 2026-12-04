@@ -34,18 +34,21 @@ class InterfaceWorkflowTest(unittest.TestCase):
 import os
 from pathlib import Path
 import sys
-case = sys.argv[sys.argv.index("--tests") + 1].rsplit(".", 1)[-1]
-with Path("calls").open("a") as trace:
-    trace.write(case + "\\n")
+cases = [sys.argv[index + 1].rsplit(".", 1)[-1] for index, value in enumerate(sys.argv) if value == "--tests"]
 out = Path(os.environ["GITHUB_WORKSPACE"]) / "build/interface-screenshots"
-count = 8 if case == "AppearanceTest" else int(os.environ.get("SCREEN_COUNT", "11"))
-for n in range(count):
-    (out / f"{case}-{n}.png").write_bytes(b"synthetic image")
 reports = Path("shell/build/test-results/testDebugUnitTest")
 reports.mkdir(parents=True, exist_ok=True)
-if case != os.environ.get("MISSING_REPORT"):
-    (reports / f"TEST-com.dpsmpx.dpmeta.shell.{case}.xml").write_text("<testsuite/>")
-sys.exit(int(os.environ.get(case + "_EXIT", "0")))
+exit_code = 0
+with Path("calls").open("a") as trace:
+    for case in cases:
+        trace.write(case + "\\n")
+        count = {"AppearanceTest": 8, "ScreenshotsTest": int(os.environ.get("SCREEN_COUNT", "11"))}.get(case, 0)
+        for n in range(count):
+            (out / f"{case}-{n}.png").write_bytes(b"synthetic image")
+        if case != os.environ.get("MISSING_REPORT"):
+            (reports / f"TEST-com.dpsmpx.dpmeta.shell.{case}.xml").write_text("<testsuite/>")
+        exit_code = exit_code or int(os.environ.get(case + "_EXIT", "0"))
+sys.exit(exit_code)
 ''', encoding="utf-8")
         gradlew.chmod(0o700)
         output = root / "outputs"
@@ -60,7 +63,7 @@ sys.exit(int(os.environ.get(case + "_EXIT", "0")))
         result, outputs, calls = self.run_step()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("image_ready=true\n", outputs)
-        self.assertEqual(calls.splitlines(), ["AppearanceTest", "ScreenshotsTest"])
+        self.assertEqual(calls.splitlines(), ["AppearanceTest", "NotificationPolicyTest", "ScreenshotsTest"])
 
     def test_preparation_failure_prevents_cache_signal_and_tests(self):
         result, outputs, calls = self.run_step(PREPARE_EXIT=2)
@@ -69,12 +72,12 @@ sys.exit(int(os.environ.get(case + "_EXIT", "0")))
         self.assertEqual(calls, "")
 
     def test_test_failure_does_not_revoke_verified_image_or_allow_ui_pass(self):
-        for case in ("AppearanceTest", "ScreenshotsTest"):
+        for case in ("AppearanceTest", "NotificationPolicyTest", "ScreenshotsTest"):
             with self.subTest(case=case):
                 result, outputs, calls = self.run_step(**{case + "_EXIT": 1})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("image_ready=true\n", outputs)
-                self.assertEqual(len(calls.splitlines()), 2)
+                self.assertEqual(len(calls.splitlines()), 3)
 
     def test_missing_frame_fails_with_successful_test_processes(self):
         result, outputs, _ = self.run_step(SCREEN_COUNT=10)
@@ -82,9 +85,11 @@ sys.exit(int(os.environ.get(case + "_EXIT", "0")))
         self.assertIn("image_ready=true\n", outputs)
 
     def test_missing_report_fails_with_nineteen_frames(self):
-        result, outputs, _ = self.run_step(MISSING_REPORT="ScreenshotsTest")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("image_ready=true\n", outputs)
+        for case in ("AppearanceTest", "NotificationPolicyTest", "ScreenshotsTest"):
+            with self.subTest(case=case):
+                result, outputs, _ = self.run_step(MISSING_REPORT=case)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("image_ready=true\n", outputs)
 
 
 if __name__ == "__main__":

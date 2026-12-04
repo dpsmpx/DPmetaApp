@@ -118,7 +118,7 @@ jobs:
           test -s "$interface_out/reports/TEST-com.dpsmpx.dpmeta.shell.NotificationPolicyTest.xml"
           test -s "$interface_out/reports/TEST-com.dpsmpx.dpmeta.shell.ScreenshotsTest.xml"
           test "$(find "$interface_out" -type f -name '*.png' | wc -l)" -eq 19
-          echo 'Interface verification: both test classes passed, 19 rendered PNG files.'
+          echo 'Appearance, notification policy and screenshot tests passed. Rendered 19 PNG files.'
       - name: Save verified Robolectric image downloads
         if: always() && steps.interface.outputs.image_ready == 'true' && steps.robolectric-cache.outputs.cache-hit != 'true'
         continue-on-error: true
