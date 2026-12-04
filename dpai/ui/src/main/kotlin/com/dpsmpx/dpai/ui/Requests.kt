@@ -1,6 +1,7 @@
 package com.dpsmpx.dpai.ui
 
 import com.dpsmpx.dpai.core.clock.Timestamp
+import com.dpsmpx.dpai.core.ids.ProjectId
 import com.dpsmpx.dpai.core.ids.RequestId
 import com.dpsmpx.dpai.core.ids.SessionId
 import com.dpsmpx.dpai.core.ids.TaskId
@@ -28,6 +29,7 @@ data class RequestCard(
     val session: SessionId?,
     val left: String,
     val buttons: List<AnswerButton>,
+    val project: ProjectId? = null,
 )
 
 /**
@@ -35,7 +37,7 @@ data class RequestCard(
  * карточка — одна форма для всех оболочек. Чистая функция (D-22).
  */
 object RequestScreens {
-    fun card(r: UserRequest, tasks: TasksState, now: Timestamp): RequestCard = RequestCard(
+    fun card(r: UserRequest, tasks: TasksState, now: Timestamp, project: ProjectId? = null): RequestCard = RequestCard(
         id = r.id,
         kind = kindLabel(r.kind),
         title = r.title,
@@ -44,6 +46,7 @@ object RequestScreens {
         origin = r.task?.let { t -> "задача «${tasks.tasks[t]?.title ?: t.value}»" } ?: r.session?.let { "сессия контура" } ?: "контур",
         task = r.task,
         session = r.session,
+        project = project,
         left = r.expiresAt?.let { left(it.epochMillis - now.epochMillis) } ?: "без срока",
         buttons = RequestAction.buttons(r).zip(r.options) { b, o ->
             AnswerButton(
@@ -57,8 +60,8 @@ object RequestScreens {
         },
     )
 
-    fun cards(requests: List<UserRequest>, tasks: TasksState, now: Timestamp): List<RequestCard> =
-        requests.filter { !it.terminal }.sortedBy { it.createdAt.epochMillis }.map { card(it, tasks, now) }
+    fun cards(requests: List<UserRequest>, tasks: TasksState, now: Timestamp, project: ProjectId? = null): List<RequestCard> =
+        requests.filter { !it.terminal }.sortedBy { it.createdAt.epochMillis }.map { card(it, tasks, now, project) }
 
     fun kindLabel(k: RequestKind): String = k.label
 

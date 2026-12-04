@@ -173,7 +173,7 @@ object RequestOverlay {
         }
         fun openRequest() {
             val link = com.dpsmpx.dpai.notifications.DeepLink.of(com.dpsmpx.dpai.notifications.DeepLink.Kind.REQUEST, card.id).toUri()
-            val opened = runCatching { context.startActivity(MainActivity.internal(context).setAction(MainActivity.OPEN).putExtra(MainActivity.EXTRA_LINK, link).addFlags(MainActivity.FRONT)) }
+            val opened = runCatching { context.startActivity(MainActivity.link(context, link, card.project).addFlags(MainActivity.FRONT)) }
             if (opened.isSuccess) {
                 later += card.id.value
                 hide()

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="ui_link_project_invalid">The link contains an invalid project.</string>
     <string name="ui_overlay_hide">Hide window</string>
     <string name="ui_overlay_open">Open request</string>
     <string name="ui_editor_tools">Tools</string>

@@ -31,7 +31,9 @@ class RequestScreensTest {
             listOf(RequestOption("retry", "Повторить", OptionRole.ACCEPT), RequestOption("reply", "Ответить", needsText = true), RequestOption("cancel", "Отменить", OptionRole.DESTRUCTIVE)),
             task, null, clock.now(), clock.now() + 90.minutes,
         ).valueOrNull()!!
-        val card = RequestScreens.card(r, tasks, clock.now())
+        val project = ids.next(IdKinds.PROJECT)
+        val card = RequestScreens.cards(listOf(r), tasks, clock.now(), project).single()
+        assertEquals(project, card.project)
         assertEquals("нужно решение", card.kind)
         assertEquals("задача «починить сборку»", card.origin)
         assertEquals("1 ч 30 мин", card.left)

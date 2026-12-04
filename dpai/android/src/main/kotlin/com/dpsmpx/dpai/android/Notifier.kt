@@ -86,10 +86,9 @@ class Notifier(private val context: Context) {
          * компонент, неизменяемый `PendingIntent`; ссылку разбирает строгий
          * `DeepLink.parse` на экране.
          */
-        fun openLink(context: Context, link: String): PendingIntent = PendingIntent.getActivity(
+        fun openLink(context: Context, link: String, project: com.dpsmpx.dpai.core.ids.ProjectId? = null): PendingIntent = PendingIntent.getActivity(
             context, link.hashCode(),
-            MainActivity.internal(context).setAction(MainActivity.OPEN).putExtra(MainActivity.EXTRA_LINK, link)
-                .addFlags(MainActivity.FRONT),
+            MainActivity.link(context, link, project).addFlags(MainActivity.FRONT),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 

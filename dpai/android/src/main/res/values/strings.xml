@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="ui_link_project_invalid">Ссылка содержит неверный проект.</string>
     <string name="ui_overlay_hide">Скрыть окно</string>
     <string name="ui_overlay_open">Открыть запрос</string>
     <string name="ui_editor_tools">Инструменты</string>

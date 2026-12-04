@@ -6,14 +6,19 @@ import android.app.NotificationManager
 import android.content.Context
 import com.dpsmpx.dpai.android.DpaiApplication
 import com.dpsmpx.dpai.android.Notifier
+import com.dpsmpx.dpai.android.RequestPresenter
 import com.dpsmpx.dpai.core.clock.Clock
 import com.dpsmpx.dpai.core.clock.DisplayZone
+import com.dpsmpx.dpai.core.clock.RandomSource
+import com.dpsmpx.dpai.core.ids.IdGenerator
+import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.notifications.Notification
 import com.dpsmpx.dpai.notifications.NotificationCategory
 import com.dpsmpx.dpai.notifications.NoticePresentation
 import com.dpsmpx.dpmeta.app.data.PultAlerts
 import com.dpsmpx.dpai.notifications.QuietHours
+import com.dpsmpx.dpai.ui.RequestCard
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -81,6 +86,18 @@ class NotificationPolicyTest {
     }
 
     @Test
+    fun requestNotificationCarriesTheProducingProject() {
+        val ids = IdGenerator(Clock.SYSTEM, RandomSource.seeded(205))
+        val id = ids.next(IdKinds.REQUEST)
+        val project = ids.next(IdKinds.PROJECT)
+        RequestPresenter.show(app, RequestCard(id, "Запрос", "Проверка", "Нужен ответ", "контур",
+            null, null, "без срока", emptyList(), project))
+        val intent = shadowOf(manager.activeNotifications.single().notification.contentIntent).savedIntent
+        assertEquals("dpai://request/${id.value}", intent.getStringExtra(com.dpsmpx.dpai.android.MainActivity.EXTRA_LINK))
+        assertEquals(project.value, intent.getStringExtra("project"))
+    }
+
+    @Test
     fun silentRuleHidesInformationButCannotHideMandatoryMessages() {
         rules("silent")
         val notifier = Notifier(app)
@@ -91,7 +108,7 @@ class NotificationPolicyTest {
         notifier.show(notice(NotificationCategory.APPROVAL))
         assertEquals(1, app.calls, "обязательные категории обходят пользовательский callback")
         assertEquals(2, manager.activeNotifications.size)
-        assertTrue(manager.activeNotifications.all { it.notification.visibility == AndroidNotification.VISIBILITY_PRIVATE })
+        assertTrue(manager.activeNotifications.all { it.notification.visibility == AndroidNotification.VISIBILITY_SECRET })
     }
 
     @Test
@@ -110,7 +127,9 @@ class NotificationPolicyTest {
         PultAlerts.setPrivacy(app, true)
         assertTrue(manager.activeNotifications.isEmpty())
         notifier.show(notice())
-        assertEquals(AndroidNotification.VISIBILITY_PRIVATE, manager.activeNotifications.single().notification.visibility)
+        val hidden = manager.activeNotifications.single().notification
+        assertEquals(AndroidNotification.VISIBILITY_SECRET, hidden.visibility)
+        assertNull(hidden.publicVersion.extras.getCharSequence(AndroidNotification.EXTRA_TEXT))
     }
 
     @Test

@@ -100,8 +100,9 @@ jobs:
           appearance_status=0
           ./gradlew --console=plain :shell:testDebugUnitTest \
             -Pdpmeta.screenshots "-Pdpmeta.screenshots.dir=$interface_out" \
-            --tests 'com.dpsmpx.dpmeta.shell.AppearanceTest' || appearance_status=$?
-          for result in shell/build/test-results/testDebugUnitTest/TEST-*AppearanceTest.xml; do
+            --tests 'com.dpsmpx.dpmeta.shell.AppearanceTest' \
+            --tests 'com.dpsmpx.dpmeta.shell.NotificationPolicyTest' || appearance_status=$?
+          for result in shell/build/test-results/testDebugUnitTest/TEST-*AppearanceTest.xml shell/build/test-results/testDebugUnitTest/TEST-*NotificationPolicyTest.xml; do
             if test -f "$result"; then cp "$result" "$interface_out/reports/"; fi
           done
           screenshots_status=0
@@ -114,6 +115,7 @@ jobs:
           test "$appearance_status" -eq 0
           test "$screenshots_status" -eq 0
           test -s "$interface_out/reports/TEST-com.dpsmpx.dpmeta.shell.AppearanceTest.xml"
+          test -s "$interface_out/reports/TEST-com.dpsmpx.dpmeta.shell.NotificationPolicyTest.xml"
           test -s "$interface_out/reports/TEST-com.dpsmpx.dpmeta.shell.ScreenshotsTest.xml"
           test "$(find "$interface_out" -type f -name '*.png' | wc -l)" -eq 19
           echo 'Interface verification: both test classes passed, 19 rendered PNG files.'

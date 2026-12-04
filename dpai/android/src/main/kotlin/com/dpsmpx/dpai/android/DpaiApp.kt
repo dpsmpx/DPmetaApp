@@ -268,19 +268,26 @@ fun DpaiApp(model: DemoModel, controller: Controller, incoming: Incoming = Incom
     // Ссылка из уведомления (ТЗ, §76): сессия — её экран; задача — экран её последней сессии, иначе доска;
     // запрос — вкладка «Запросы». Разбор строгий (DeepLink.parse): чужое ничего не открывает.
     val snack = remember { androidx.compose.material3.SnackbarHostState() }
+    val invalidLinkProject = stringResource(R.string.ui_link_project_invalid)
     var confirmUri by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(incoming) {
         incoming.link?.let { link ->
             val parsed = com.dpsmpx.dpai.notifications.DeepLink.parse(link).valueOrNull()
+            val project = incoming.linkProject
+            if (parsed != null && project != null) {
+                val opened = withContext(Dispatchers.IO) {
+                    val id = com.dpsmpx.dpai.core.ids.IdKinds.PROJECT.parse(project).valueOrNull()
+                    if (id == null) Outcome.failure(DiagCode.VALUE_INVALID, invalidLinkProject) else model.selectProject(id)
+                }
+                if (opened is Outcome.Failure) {
+                    scope.launch { snack.showSnackbar(opened.diagnostics.first().message) }
+                    return@let
+                }
+            }
             when (parsed?.kind) {
                 com.dpsmpx.dpai.notifications.DeepLink.Kind.SESSION -> {
-                    val project = incoming.cliProject
-                    val opened = if (project == null) Outcome.success(Unit) else withContext(Dispatchers.IO) {
-                        val id = com.dpsmpx.dpai.core.ids.IdKinds.PROJECT.parse(project).valueOrNull()
-                        if (id == null) Outcome.failure(DiagCode.VALUE_INVALID, "неверный проект рабочего чата") else model.selectProject(id)
-                    }
-                    if (opened.isSuccess) { settings = false; selectedId = parsed.id }
-                    else scope.launch { snack.showSnackbar(opened.diagnostics.first().message) }
+                    settings = false
+                    selectedId = parsed.id
                 }
                 com.dpsmpx.dpai.notifications.DeepLink.Kind.TASK -> {
                     val task = com.dpsmpx.dpai.core.ids.IdKinds.TASK.parse(parsed.id).valueOrNull()

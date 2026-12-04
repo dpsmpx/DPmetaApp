@@ -228,7 +228,7 @@ class DemoModel(
         val o = v.orchestrator
         return Snapshot(
             v.mode, v is LiveSystem, v.dashboard(), com.dpsmpx.dpai.ui.Screens.board(o.tasks, showArchived), session?.let(v::session), notifications,
-            RequestScreens.cards(shown(v), o.tasks, Clock.SYSTEM.now()), o.tasks.tasks.values.count { it.archived },
+            requestCards(v), o.tasks.tasks.values.count { it.archived },
             com.dpsmpx.dpai.ui.QuickActions.of(o.tasks),
         ).also {
             published = it
@@ -886,13 +886,16 @@ class DemoModel(
     fun pending(): Map<RequestId, RequestCard> {
         if (!lock.tryLock()) return published?.requests?.associateBy { it.id }.orEmpty()
         return try {
-            runCatching {
-                val v = current()
-                RequestScreens.cards(shown(v), v.orchestrator.tasks, Clock.SYSTEM.now()).associateBy { it.id }
-            }.getOrDefault(emptyMap())
+            runCatching { requestCards(current()).associateBy { it.id } }.getOrDefault(emptyMap())
         } finally {
             lock.unlock()
         }
+    }
+
+    private fun requestCards(view: ControlView): List<RequestCard> {
+        val orchestrator = view.orchestrator
+        val project = (view as? LiveSystem)?.orchestrator?.projectConfig?.project
+        return RequestScreens.cards(shown(view), orchestrator.tasks, Clock.SYSTEM.now(), project)
     }
 
     /** Запросы, которые оболочка показывает: у контроллера — все, у демо — только проверочные (демо не шумит). */
