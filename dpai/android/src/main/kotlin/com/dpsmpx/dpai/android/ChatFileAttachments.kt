@@ -259,8 +259,11 @@ internal fun verifyChatReferences(context: Context, place: ChatProjectFiles, ent
         Outcome.success(Unit)
     }
 
-private fun readChatPdf(context: Context, uri: Uri): Outcome<ChatPdf> =
-    readChatDocument(context, uri, ChatPdf.MAX_BYTES.toLong()).then { inspectChatPdf(context, it) }
+private suspend fun readChatPdf(context: Context, uri: Uri): Outcome<ChatPdf> =
+    when (val file = readChatDocument(context, uri, ChatPdf.MAX_BYTES.toLong())) {
+        is Outcome.Failure -> file
+        is Outcome.Success -> inspectChatPdf(context, file.value)
+    }
 
 private fun readChatImage(context: Context, uri: Uri): Outcome<ChatImage> =
     readChatDocument(context, uri, ChatImage.MAX_BYTES.toLong()).then { file ->
