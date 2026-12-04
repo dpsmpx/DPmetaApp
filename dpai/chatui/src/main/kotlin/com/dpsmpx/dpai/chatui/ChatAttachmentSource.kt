@@ -9,7 +9,8 @@ import androidx.compose.ui.res.stringResource
 
 @Composable
 fun ChatAttachmentSource(onProject: (() -> Unit)?, onDevice: () -> Unit, onDismiss: () -> Unit,
-                         onImage: (() -> Unit)? = null, onPdf: (() -> Unit)? = null) {
+                         onImage: (() -> Unit)? = null, onPdf: (() -> Unit)? = null,
+                         onCopyDevice: (() -> Unit)? = null) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.chat_attachment_source)) },
@@ -18,6 +19,10 @@ fun ChatAttachmentSource(onProject: (() -> Unit)?, onDevice: () -> Unit, onDismi
                 Text(stringResource(R.string.chat_attachment_text_only))
                 onImage?.let { TextButton(onClick = it) { Text(stringResource(R.string.chat_attachment_image)) } }
                 onPdf?.let { TextButton(onClick = it) { Text(stringResource(R.string.chat_attachment_pdf)) } }
+                onCopyDevice?.let {
+                    TextButton(onClick = it) { Text(stringResource(R.string.chat_attachment_copy_device)) }
+                    Text(stringResource(R.string.chat_attachment_copy_device_hint))
+                }
             }
         },
         confirmButton = { onProject?.let { TextButton(onClick = it) { Text(stringResource(R.string.chat_attachment_project)) } } },
