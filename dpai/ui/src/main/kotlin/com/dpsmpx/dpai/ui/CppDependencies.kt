@@ -34,6 +34,7 @@ object CppDependencies {
         Library("SQLite", listOf("sqlite-dev"), listOf("-lsqlite3"), listOf("sqlite3.h", "sqlite3ext.h"), listOf("sqlite3")),
         Library("readline", listOf("readline-dev"), listOf("-lreadline"), listOf("readline/"), listOf("readline")),
         Library("libpng", listOf("libpng-dev"), listOf("-lpng"), listOf("png.h", "pngconf.h"), listOf("png", "png16")),
+        Library("Vulkan", listOf("vulkan-loader-dev"), listOf("-lvulkan"), listOf("vulkan/"), listOf("vulkan")),
         Library("JPEG", listOf("libjpeg-turbo-dev"), listOf("-ljpeg"), listOf("jpeglib.h"), listOf("jpeg")),
         Library("fmt", listOf("fmt-dev"), listOf("-lfmt"), listOf("fmt/"), listOf("fmt")),
         Library("Boost", listOf("boost-dev"), emptyList(), listOf("boost/")),

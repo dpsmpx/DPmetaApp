@@ -6,6 +6,15 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class CppDependenciesTest {
+    @Test fun missingVulkanHeaderAndLoaderUseTheSamePackage() {
+        val report = CppDependencies.analyze(
+            "window.h:7:10: fatal error: vulkan/vulkan.h: No such file or directory\nld.lld: error: unable to find library -lvulkan", 1,
+        )
+        assertEquals(listOf("vulkan-loader-dev"), report.packages)
+        assertEquals(listOf("-lvulkan"), report.flags)
+        assertTrue(report.unknownHeaders.isEmpty())
+    }
+
     @Test fun phoneClangErrorAndGccErrorFindDevelopmentPackage() {
         for (output in listOf("file.cpp:14:10: fatal error:\n      'ncurses.h' file not found", "file.cpp:14:10: fatal error: ncurses.h: No such file or directory")) {
             val report = CppDependencies.analyze(output, 1)
