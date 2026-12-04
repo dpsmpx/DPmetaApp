@@ -235,7 +235,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
 }
 
 /** Проверка через то же фильтрованное дерево, без загрузки байтов файла. */
-private fun projectFileReference(place: ChatProjectFiles, tree: com.dpsmpx.dpai.files.FileTree, path: String): Outcome<ChatFileAttachments.Entry> {
+internal fun projectFileReference(place: ChatProjectFiles, tree: com.dpsmpx.dpai.files.FileTree, path: String): Outcome<ChatFileAttachments.Entry> {
     if (!FileNames.pathValid(path)) return Outcome.failure(DiagCode.VALUE_INVALID, "неверный путь файла")
     return tree.list(FileNames.parent(path)).then { entries ->
         val entry = entries.firstOrNull { !it.dir && it.name == FileNames.name(path) }

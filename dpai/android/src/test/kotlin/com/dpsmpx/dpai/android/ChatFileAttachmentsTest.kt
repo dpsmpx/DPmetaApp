@@ -37,6 +37,29 @@ class ChatFileAttachmentsTest {
         assertFalse(sshArtifacts.matches(ssh.copy(target = ssh.target.copy(host = "other.example.org"))))
         assertFalse(artifacts.matches(ssh))
         assertFalse(artifacts.matches(place.copy(profile = ContextProfile(mode = ContextMode.MINIMAL, roots = listOf("src")))))
+        // Ссылка на большой файл использует только список метаданных, не читает содержимое.
+        val source = object : com.dpsmpx.dpai.files.FileTree {
+            override fun list(dir: String): Outcome<List<com.dpsmpx.dpai.files.FileEntry>> =
+                Outcome.success(if (dir == "src") listOf(
+                    com.dpsmpx.dpai.files.FileEntry("large.txt", false, 50_000_000L, 1),
+                    com.dpsmpx.dpai.files.FileEntry("folder", true, 0, 1),
+                    com.dpsmpx.dpai.files.FileEntry(".env", false, 20, 1),
+                ) else emptyList())
+            override fun read(path: String, maxBytes: Long): Outcome<ByteArray> = error("reference must not read bytes")
+            override fun write(path: String, bytes: ByteArray): Outcome<com.dpsmpx.dpai.files.FileMeta> = error("read only")
+            override fun delete(path: String): Outcome<Unit> = error("read only")
+        }
+        val scoped = place.copy(profile = ContextProfile(mode = ContextMode.SCOPED, roots = listOf("src")))
+        val tree = com.dpsmpx.dpai.ui.ContextTree(source, scoped.profile)
+        val large = projectFileReference(scoped, tree, "src/large.txt").valueOrNull()!!
+        assertTrue(large.reference)
+        assertEquals(scoped.revision, large.projectRevision)
+        assertTrue("50000000" in large.text)
+        assertTrue("src/large.txt" in large.text)
+        assertTrue(large.text.length < 2000)
+        for (invalid in listOf("src/folder", "src/missing", "src/.env", "../src/large.txt", "/src/large.txt", "other/large.txt")) {
+            assertIs<Outcome.Failure>(projectFileReference(scoped, tree, invalid))
+        }
         val staged = ChatFileAttachments(2000)
         val fromProject = ChatFileAttachments.Entry("a.kt", "val a = 1", place.revision)
         staged.add(Outcome.success(fromProject))
