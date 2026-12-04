@@ -147,7 +147,7 @@ internal fun chatQuestion(text: String, image: ChatImage?, pdf: ChatPdf? = null)
 
 @Composable
 internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: (() -> Outcome<ChatProjectFiles>)? = null,
-                                    allowImage: Boolean = false, allowPdf: Boolean = false,
+                                    imageTypes: Set<String> = emptySet(), allowPdf: Boolean = false,
                                     allowProjectReferences: Boolean = false): ChatFileAttachments {
     val state = remember(key, limit) { ChatFileAttachments(limit) }
     state.resolve = resolveProject
@@ -171,9 +171,9 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                 val limit = ChatAttachments.MAX_FILES + 2
                 for (uri in uris.take(limit)) {
                     val type = withContext(Dispatchers.IO) { runCatching { context.contentResolver.getType(uri) }.getOrNull() }
-                    if (type == "image/png" || type == "image/jpeg") {
+                    if (type in ChatImage.mediaTypes) {
                         when {
-                            !allowImage -> errors += imageNotSupported
+                            type !in imageTypes -> errors += imageNotSupported
                             pickedImage -> errors += oneImage
                             else -> {
                                 pickedImage = true
@@ -206,7 +206,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
         }
     }
     val device = { launcher.launch(arrayOf("*/*")) }
-    val imagePicker = if (allowImage) rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val imagePicker = if (imageTypes.isNotEmpty()) rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !state.reading) scope.launch {
             state.reading = true
             try {
@@ -227,7 +227,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
         onProject = resolveProject?.let { { chooseSource = false; chooseProject = true } },
         onDevice = { chooseSource = false; device() },
         onDismiss = { chooseSource = false },
-        onImage = imagePicker?.let { { chooseSource = false; it.launch(arrayOf("image/png", "image/jpeg")) } },
+        onImage = imagePicker?.let { { chooseSource = false; it.launch(imageTypes.toTypedArray()) } },
         onPdf = pdfPicker?.let { { chooseSource = false; it.launch(arrayOf(ChatPdf.MEDIA_TYPE)) } },
     )
     if (chooseProject) ChatProjectPicker(state, allowProjectReferences, onClose = { chooseProject = false })

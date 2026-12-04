@@ -86,6 +86,28 @@ class AnthropicProviderTest {
     }
 
     @Test
+    fun staticWebpIsSentUnchangedAndUnsupportedFormatsAreRefused() {
+        val still = "UklGRjgAAABXRUJQVlA4ICwAAADQAQCdASoQABAAAUAmJaACdLoB+AADsAD+645f/NgVzXPv9/+B+XThn0AAAA=="
+        val animated = "UklGRr4AAABXRUJQVlA4WAoAAAACAAAADwAADwAAQU5JTQYAAAAAAAAAAABBTk1GRAAAAAAAAAAAAA8AAA8AAGQAAAJWUDggLAAAADABAJ0BKhAAEAABQCYloAADcAD+645f//mwP/bz/wR6Af//ggv4gv4gr+AAQU5NRkYAAAAAAAAAAAAPAAAPAABkAAAAVlA4IC4AAAA0AQCdASoQABAAAAAmJaAAA3AA/vvBK///Ehf/8Ka//wpr/iQv/xF094BggAAA"
+        val bytes = java.util.Base64.getDecoder().decode(still)
+        val image = ChatImage.fromBase64("sample.webp", ChatImage.WEBP, 16, 16, still).valueOrNull()!!
+        assertIs<Outcome.Failure>(ChatImage.fromBase64("animated.webp", ChatImage.WEBP, 16, 16, animated))
+        assertIs<Outcome.Failure>(ChatImage.fromBytes("broken.webp", ChatImage.WEBP, 16, 16, bytes.dropLast(1).toByteArray()))
+        assertIs<Outcome.Failure>(ChatImage.fromBytes("wrong.webp", ChatImage.WEBP, 16, 16, byteArrayOf(1, 2, 3)))
+        val t = FakeTransport { FakeReply(200, okStream) }
+        assertIs<Outcome.Success<ChatReply>>(provider(t).chat(request.copy(image = image), Cancel()) {})
+        assertTrue("image/webp" in t.bodyOf())
+        assertTrue(still in t.bodyOf())
+        val xai = profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.x.ai/v1", "grok-4.7")
+        assertFalse(ChatImage.WEBP in ApiChatOptions.imageTypes(xai, xai.model))
+        assertIs<Outcome.Failure>(ApiChatOptions.imageFailure(xai, xai.model, image))
+        val gemini = profile(ProviderKind.GEMINI, model = "gemini-3.8-flash")
+        assertTrue(ChatImage.WEBP in ApiChatOptions.imageTypes(gemini, gemini.model))
+        val openai = profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.openai.com/v1", "gpt-5.5")
+        assertTrue(ChatImage.WEBP in ApiChatOptions.imageTypes(openai, openai.model))
+    }
+
+    @Test
     fun pdfAndImageAreSentAsSeparateBlocksInTheLatestUserMessage() {
         val pdf = sampleChatPdf()
         val image = sampleChatImage()

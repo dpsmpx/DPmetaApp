@@ -11,10 +11,10 @@
     <string name="chat_message">Сообщение</string>
     <string name="chat_attach">Приложить файл</string>
     <string name="chat_attachment_source">Откуда приложить файлы?</string>
-    <string name="chat_attachment_text_only">Поддерживаются текстовые файлы UTF-8. Выбранный текст добавится к сообщению.</string>
+    <string name="chat_attachment_text_only">Поддерживаются текстовые файлы UTF-8 и UTF-16 с BOM. Выбранный текст добавится к сообщению.</string>
     <string name="chat_attachment_project">Из проекта</string>
     <string name="chat_attachment_device">С устройства</string>
-    <string name="chat_attachment_image">Изображение PNG или JPEG</string>
+    <string name="chat_attachment_image">Изображение</string>
     <string name="chat_attachment_pdf">Документ PDF</string>
     <string name="chat_no_browser">Нет приложения для ссылки — адрес скопирован</string>
     <string name="chat_controls">Действия чата</string>

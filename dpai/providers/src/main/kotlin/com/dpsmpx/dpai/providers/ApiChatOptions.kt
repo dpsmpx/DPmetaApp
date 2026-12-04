@@ -47,6 +47,12 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
                 else openAiImagePatchLimit(profile, model) != null
         }
 
+        /** Дополнительные форматы только по документированному контракту официального API. */
+        fun imageTypes(profile: ApiProfile, model: String): Set<String> =
+            if (!supportsImage(profile, model)) emptySet()
+            else if (profile.baseUrl == ApiPresets.XAI_BASE_URL) ChatImage.basicTypes
+            else ChatImage.mediaTypes
+
         fun supportsPdf(profile: ApiProfile, model: String): Boolean =
             estimatedPdfPageTokens(profile, model) != null
 
@@ -114,6 +120,8 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
             image == null -> null
             !supportsImage(profile, model) ->
                 Outcome.failure(DiagCode.UNSUPPORTED, "выбранная модель не поддерживает отправку изображений")
+            image.mediaType !in imageTypes(profile, model) ->
+                Outcome.failure(DiagCode.UNSUPPORTED, "выбранная модель не поддерживает формат изображения")
             profile.baseUrl == ApiPresets.XAI_BASE_URL && (minOf(image.width, image.height) < 8 || image.width * image.height < 512) ->
                 Outcome.failure(DiagCode.VALUE_INVALID, "для Grok изображение должно иметь не менее 8 пикселей по каждой стороне и не менее 512 пикселей всего")
             else -> null

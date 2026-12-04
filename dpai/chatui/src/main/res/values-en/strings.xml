@@ -85,10 +85,10 @@
     <string name="chat_voice_failed">The Android service could not complete the operation. Try again.</string>
     <string name="chat_add_api_profile">Connect a new API model</string>
     <string name="chat_attachment_source">Where are the files?</string>
-    <string name="chat_attachment_text_only">UTF-8 text files are supported. Selected text will be added to the message.</string>
+    <string name="chat_attachment_text_only">UTF-8 and UTF-16 (with BOM) text files are supported. Selected text will be added to the message.</string>
     <string name="chat_attachment_project">From project</string>
     <string name="chat_attachment_device">From device</string>
-    <string name="chat_attachment_image">PNG or JPEG image</string>
+    <string name="chat_attachment_image">Image</string>
     <string name="chat_attachment_pdf">PDF document</string>
     <string name="chat_access_cli">The task sets the project. The executor and task settings govern file and command access.</string>
     <string name="chat_access_pult">The assistant can read project snapshots and attached file snapshots.</string>

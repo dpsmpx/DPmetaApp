@@ -688,10 +688,10 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
         },
         confirmButton = { TextButton(enabled = !transferring, onClick = { choosingExecutor = false }) { Text("Закрыть") } },
     )
-    val allowImage = p?.let { com.dpsmpx.dpai.providers.ApiChatOptions.supportsImage(it, selectedModel ?: it.model) } == true
+    val imageTypes = p?.let { com.dpsmpx.dpai.providers.ApiChatOptions.imageTypes(it, selectedModel ?: it.model) }.orEmpty()
     val allowPdf = p?.let { com.dpsmpx.dpai.providers.ApiChatOptions.supportsPdf(it, selectedModel ?: it.model) } == true
     val attachments = rememberChatAttachments(c.id.value, com.dpsmpx.dpai.providers.ChatBook.MAX_TEXT,
-        c.project?.let { id -> { ChatProjectFiles.api(context.applicationContext, id) } }, allowImage = allowImage, allowPdf = allowPdf)
+        c.project?.let { id -> { ChatProjectFiles.api(context.applicationContext, id) } }, imageTypes = imageTypes, allowPdf = allowPdf)
     var sending by remember(c.id.value) { mutableStateOf(false) }
     val list = rememberLazyListState()
     val count = c.entries.size + if (live != null) 1 else 0
@@ -848,7 +848,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
         if (queueUnreadable) DiagnosticText(stringResource(R.string.chat_scheduled_unreadable),
             Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         val attachmentProblem = when {
-            attachments.image != null && !allowImage -> stringResource(R.string.chat_image_model_required)
+            attachments.image?.let { it.mediaType !in imageTypes } == true -> stringResource(R.string.chat_image_model_required)
             attachments.pdf != null && !allowPdf -> stringResource(R.string.chat_pdf_model_required)
             else -> null
         }

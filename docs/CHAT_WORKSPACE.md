@@ -248,6 +248,12 @@ Luna, GPT-5.5, GPT-5.4, GPT-5.4 mini и nano, GPT-5.2. OpenAI
 резервирует по токену на блок 16×16 пикселей. Если API сообщает
 больший расход в `image_tokens`, он учитывается со следующего запроса
 хода. Общий расход берётся из ответа API.
+Для поддерживаемых моделей Anthropic, Gemini и OpenAI можно выбрать также
+статический WebP. Формат передаётся без перекодирования, анимация и
+повреждённая структура RIFF отклоняются. Для xAI оставлены PNG и JPEG.
+Поддержка сверена с [Anthropic](https://platform.claude.com/docs/en/build-with-claude/vision),
+[Gemini](https://ai.google.dev/gemini-api/docs/image-understanding) и
+[OpenAI](https://developers.openai.com/api/docs/guides/images-vision).
 Можно приложить одно изображение с устройства до 1 МиБ и 2560
 пикселей по каждой стороне, отдельно или с текстовыми файлами.
 Бюджет проектного контекста учитывает текст и визуальные токены
