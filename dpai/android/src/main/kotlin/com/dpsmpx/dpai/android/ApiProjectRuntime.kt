@@ -393,8 +393,8 @@ internal object ApiProjectRuntime {
             incompleteEvidence = true
             val result = model.workspaceAccess(project, location, false) {
                 if (!sameTarget()) return@workspaceAccess targetChanged()
-                com.dpsmpx.dpai.ui.DevelopmentTools.run(id, values, com.dpsmpx.dpai.ui.ContextTree(rawTree, contextProfile, reports = true), project.root, Clock.SYSTEM,
-                    cancelled = { cancel.cancelled }, history = { model.manualHistory(project) }, checks = catalog.entries,
+                com.dpsmpx.dpai.ui.DevelopmentTools.run(id, values, com.dpsmpx.dpai.ui.ContextTree(rawTree, contextProfile, reports = true), location.path, Clock.SYSTEM,
+                    cancelled = { cancel.cancelled }, history = { model.manualHistory(project) }, checks = catalog.entries, platform = targetSnapshot.platform,
                     progress = { phase, count -> parent?.let { permit ->
                         val note = when (phase) {
                             com.dpsmpx.dpai.ui.DevelopmentTools.Phase.SCAN -> context.getString(R.string.development_scan, count)

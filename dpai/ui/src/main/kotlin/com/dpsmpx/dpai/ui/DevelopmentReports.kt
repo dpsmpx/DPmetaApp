@@ -96,18 +96,7 @@ object DevelopmentReports {
                     depth--
                 }
             }
-            val factory = SAXParserFactory.newInstance().apply {
-                isNamespaceAware = false; isValidating = false
-                setFeature("http://xml.org/sax/features/external-general-entities", false)
-                setFeature("http://xml.org/sax/features/external-parameter-entities", false)
-            }
-            val reader = factory.newSAXParser().xmlReader
-            // Стандартный lexical handler отличает DTD от примера XML в CDATA/комментарии.
-            // Если backend его не поддерживает, разбор не начинается.
-            reader.setProperty("http://xml.org/sax/properties/lexical-handler", handler)
-            reader.contentHandler = handler; reader.errorHandler = handler
-            reader.entityResolver = handler; reader.dtdHandler = handler
-            reader.parse(InputSource(StringReader(text)))
+            readXml(text, namespaceAware = false, handler)
             if (cases.isEmpty() && declared != 0L) invalid("нет проверяемых testcases")
             else Outcome.success(Tests(cases, declared, Hashing.sha256(text).hex,
                 (declaredFailed == null || declaredFailed == cases.count { it.status == "FAILED" }.toLong()) &&
@@ -118,6 +107,23 @@ object DevelopmentReports {
                 Outcome.failure(DiagCode.UNSUPPORTED, "XML-парсер не поддерживает безопасный контракт без DTD/внешних сущностей")
             else invalid("XML отчёта повреждён, неоднозначен или превышает предел")
         }
+    }
+
+    internal fun readXml(text: String, namespaceAware: Boolean, handler: DefaultHandler2) {
+        val factory = SAXParserFactory.newInstance().apply {
+            isNamespaceAware = namespaceAware
+            isValidating = false
+            setFeature("http://xml.org/sax/features/external-general-entities", false)
+            setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+        }
+        val reader = factory.newSAXParser().xmlReader
+        // Если backend не даёт отличить DTD от текста, разбор не начинается.
+        reader.setProperty("http://xml.org/sax/properties/lexical-handler", handler)
+        reader.contentHandler = handler
+        reader.errorHandler = handler
+        reader.entityResolver = handler
+        reader.dtdHandler = handler
+        reader.parse(InputSource(StringReader(text)))
     }
 
     fun tests(current: Tests, baseline: Tests? = null): JsonObject {

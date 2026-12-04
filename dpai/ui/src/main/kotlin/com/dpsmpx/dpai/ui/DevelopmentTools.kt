@@ -11,6 +11,7 @@ import com.dpsmpx.dpai.core.hashing.Hashing
 import com.dpsmpx.dpai.core.operations.ActionLevel
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.result.map
+import com.dpsmpx.dpai.core.result.then
 import com.dpsmpx.dpai.core.serialization.CanonicalJson
 import com.dpsmpx.dpai.core.serialization.JsonArray
 import com.dpsmpx.dpai.core.serialization.JsonNull
@@ -43,6 +44,8 @@ object DevelopmentTools {
         Triple("quality", "Отчёт анализатора SARIF", listOf(field("path", "Путь отчёта SARIF", true))),
         Triple("measurements", "Сравнить замеры", listOf(field("path", "Текущий JSON замеров", true), field("baseline", "Базовый JSON замеров", true))),
         Triple("artifact", "Проверить целостность артефакта", listOf(field("path", "Путь артефакта", true), field("sha256", "Ожидаемый SHA-256", size = 64))),
+        Triple("compile_database", "Проверить базу команд C/C++", listOf(field("path", "Путь compile_commands.json", true))),
+        Triple("android_manifest", "Проверить Android-манифест", listOf(field("path", "Путь AndroidManifest.xml", true))),
         Triple("duplicates", "Найти одинаковые файлы", emptyList()),
         Triple("symbol", "Исследовать символ через LSP", listOf(field("path", "Сохранённый файл", true), field("sha256", "SHA-256 прочитанного файла", true, 64),
             AutomationParameter("operation", "Операция LSP", listOf("symbols", "definition", "references", "impact", "incoming", "outgoing"), "symbols"),
@@ -53,7 +56,7 @@ object DevelopmentTools {
     fun describe(root: String, platform: TargetPlatform, inApp: Boolean): List<AutomationDefinition> = defs.map { (id, title, parameters) ->
         val semantic = id == "symbol"
         AutomationDefinition("development.$id", title, purpose(id), AutomationSource.DEVELOPMENT,
-            if (id in setOf("diagnostics", "tests", "quality", "measurements", "artifact")) AutomationCategory.CHECK else AutomationCategory.REPOSITORY,
+            if (id in setOf("diagnostics", "tests", "quality", "measurements", "artifact", "compile_database", "android_manifest")) AutomationCategory.CHECK else AutomationCategory.REPOSITORY,
             Hashing.sha256("DevelopmentTools:1:$id").hex, ActionLevel.READ, listOf(root), AutomationInvocation.DIRECT,
             !semantic || inApp, reason = if (semantic && !inApp) "семантическая служба редактора доступна в Linux приложения; на SSH используйте настроенный профиль анализатора" else null,
             parameters = parameters, platforms = setOf(platform), timeoutSeconds = 60, remote = !semantic,
@@ -71,6 +74,8 @@ object DevelopmentTools {
         "quality" -> "Нормализованный SARIF 2.1.0 от настроенных анализаторов безопасности, качества, лицензий и совместимости; не имитирует их запуск."
         "measurements" -> "Сравнить dpai.measurements v1 только при одинаковых методике, среде и единицах; commit и входные хеши обязательны."
         "artifact" -> "SHA-256 и размер артефакта до 64 МиБ, сравнение с ожидаемой суммой. Не подтверждает подпись и установку."
+        "compile_database" -> "Исходники текущего дерева и варианты CMake из compile_commands.json. Команды и флаги не передаются и не исполняются."
+        "android_manifest" -> "Объявленные SDK, разрешения и компоненты intent-filter без android:exported. Анализ указанного XML без запуска Gradle."
         "duplicates" -> "Точные повторы целых текстовых файлов; не доказывает семантическую эквивалентность и ненужность кода."
         "symbol" -> "find_symbol_impact: symbols/definition/references/call hierarchy действующей LSP для точного сохранённого текста. Нет службы — явный отказ."
         else -> "История существующих CHECK/BUILD с commit, временем, исходом и хешем сохранённого вывода."
@@ -80,7 +85,8 @@ object DevelopmentTools {
         cancelled: () -> Boolean = { false }, history: () -> Outcome<List<ManualHistoryEntry>> = { unsupported() },
         git: (Boolean) -> Outcome<GitEvidence> = { unsupported() },
         semantic: (String, ByteArray, Map<String, String>) -> Outcome<JsonObject> = { _, _, _ -> unsupported() },
-        checks: List<AutomationDefinition> = emptyList(), progress: (Phase, Int) -> Unit = { _, _ -> }): Outcome<JsonObject> {
+        checks: List<AutomationDefinition> = emptyList(), platform: TargetPlatform = TargetPlatform.POSIX,
+        progress: (Phase, Int) -> Unit = { _, _ -> }): Outcome<JsonObject> {
         val definition = defs.firstOrNull { "development." + it.first == id } ?: return unsupported()
         if (values.keys.any { key -> definition.third.none { it.name == key } } || definition.third.any { p ->
                 values[p.name]?.let { !p.accepts(it) } ?: (p.required && p.defaultValue == null) }) return invalid()
@@ -155,6 +161,17 @@ object DevelopmentTools {
                             "note" to json("Хеш фактически прочитанных байтов; подпись, запуск и установка проверяются отдельным инструментом.")))
                     }
                 }
+            }
+            "compile_database", "android_manifest" -> {
+                val path = input.getValue("path")
+                val cpp = definition.first == "compile_database"
+                val limit = if (cpp) PlatformReports.COMPILE_DATABASE_LIMIT.toLong() else 2L * 1024 * 1024
+                read(path, limit).then { TextFile.decode(it, limit) }.then { text ->
+                    progress(Phase.ANALYZE, 0)
+                    if (cpp) PlatformReports.compileDatabase(text, root, platform,
+                        { (tree as? ContextTree)?.profile?.canRead(it) ?: true }, ::stop)
+                    else PlatformReports.androidManifest(text, ::stop)
+                }.map { JsonObject(it.fields + ("path" to json(path))) }
             }
             "symbol" -> {
                 val path = input["path"]!!

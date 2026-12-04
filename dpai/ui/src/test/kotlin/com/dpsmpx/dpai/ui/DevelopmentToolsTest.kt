@@ -2,6 +2,8 @@ package com.dpsmpx.dpai.ui
 
 import com.dpsmpx.dpai.automation.AutomationCatalog
 import com.dpsmpx.dpai.automation.AutomationInvocation
+import com.dpsmpx.dpai.contexts.ContextMode
+import com.dpsmpx.dpai.contexts.ContextProfile
 import com.dpsmpx.dpai.core.clock.ManualClock
 import com.dpsmpx.dpai.core.clock.RandomSource
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
@@ -67,6 +69,59 @@ class DevelopmentToolsTest {
         assertEquals(JsonNull, item["toolVersion"])
         assertEquals(json(false), item["rootCauseProven"])
         assertEquals(json(false), report["complete"])
+    }
+
+    @Test fun compileDatabaseReportsVariantsWithoutCommandsOrForbiddenPaths() {
+        val path = "build/compile_commands.json"
+        file(path, """
+            [
+              {"directory":"/project/build","file":"../src/main.cc","command":"clang++ -DSAMPLE_FLAG=private_value"},
+              {"directory":"/project","file":"src/main.cc","arguments":["g++","src/main.cc"]},
+              {"directory":"/project","file":"other/hidden.cc","command":"g++ other/hidden.cc"},
+              {"directory":"/project-other","file":"src/external.cc","command":"g++ src/external.cc"}
+            ]
+        """.trimIndent())
+        val area = ContextProfile(mode = ContextMode.SCOPED, roots = listOf("src", path))
+        val report = run("compile_database", mapOf("path" to path), ContextTree(tree, area, reports = true)).valueOrNull()!!
+        assertEquals(json(4), report["entries"])
+        assertEquals(json(2), report["excludedEntries"])
+        assertEquals(JsonArray(listOf(json("src/main.cc"))), report["files"])
+        assertEquals(json(1), report["filesWithMultipleCommands"])
+        val encoded = CanonicalJson.write(report)
+        assertFalse("private_value" in encoded)
+        assertFalse("hidden.cc" in encoded)
+        assertFalse("external.cc" in encoded)
+        val windows = PlatformReports.compileDatabase(
+            """[{"directory":"C:/Project/Build","file":"../src/main.cc","arguments":["cl.exe"]}]""",
+            "c:\\project", TargetPlatform.WINDOWS, { true }, { false },
+        ).valueOrNull()!!
+        assertEquals(JsonArray(listOf(json("src/main.cc"))), windows["files"])
+    }
+
+    @Test fun manifestReadsNamespaceAndDisclosesOnlyDeclaredValues() {
+        val path = "app/src/main/AndroidManifest.xml"
+        file(path, """
+            <manifest xmlns:a="http://schemas.android.com/apk/res/android">
+              <uses-sdk a:minSdkVersion="35" a:targetSdkVersion="34"/>
+              <uses-permission a:name="android.permission.INTERNET"/>
+              <application>
+                <activity a:name=".Start"><intent-filter/></activity>
+                <receiver a:name=".Events" a:exported="false"><intent-filter/></receiver>
+              </application>
+            </manifest>
+        """.trimIndent())
+        val report = run("android_manifest", mapOf("path" to path)).valueOrNull()!!
+        assertEquals(json(35), report["minSdk"])
+        assertEquals(json(34), report["targetSdk"])
+        assertEquals(JsonArray(listOf(json("MIN_SDK_ABOVE_TARGET"), json("MISSING_EXPORTED"))), report["issues"])
+        assertEquals(1, (report["intentFilterWithoutExported"] as JsonArray).items.size)
+        file(path, """<manifest xmlns:a="http://schemas.android.com/apk/res/android"><uses-sdk a:minSdkVersion="@integer/min"/></manifest>""")
+        val unresolved = run("android_manifest", mapOf("path" to path)).valueOrNull()!!
+        assertEquals(JsonNull, unresolved["minSdk"])
+        assertEquals(json(true), unresolved["minSdkDeclared"])
+        assertEquals(JsonArray(emptyList()), unresolved["issues"])
+        file(path, "<!DOCTYPE manifest [<!ELEMENT manifest ANY>]><manifest/>")
+        assertIs<Outcome.Failure>(run("android_manifest", mapOf("path" to path)))
     }
 
     @Test fun largeResultRemainsValidBoundedJsonAndDisclosesTruncation() {
@@ -141,7 +196,9 @@ class DevelopmentToolsTest {
 
     @Test fun sharedCatalogKeepsAuthorizationAndRejectsStaleRevisionsBeforeReads() {
         val definitions = DevelopmentTools.describe("/project", TargetPlatform.POSIX, true)
-        assertEquals(12, definitions.size)
+        val expected = setOf("structure", "find_files", "impact", "diff", "history", "diagnostics", "tests", "quality",
+            "measurements", "artifact", "duplicates", "symbol", "compile_database", "android_manifest")
+        assertEquals(expected.map { "development.$it" }.toSet(), definitions.map { it.id }.toSet())
         assertTrue(definitions.all { it.level == ActionLevel.READ && it.invocation == AutomationInvocation.DIRECT })
         assertFalse(DevelopmentTools.describe("/project", TargetPlatform.POSIX, false).single { it.id == "development.symbol" }.available)
         val catalog = AutomationCatalog.of(definitions).valueOrNull()!!
