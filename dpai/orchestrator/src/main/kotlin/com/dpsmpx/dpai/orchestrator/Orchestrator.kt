@@ -388,6 +388,8 @@ class Orchestrator(
 
     /** Сообщения в сессию, ждущие конца хода (D-60); дальше — из документа `queued`. */
     private val queuedOf = java.util.concurrent.ConcurrentHashMap<TaskId, List<QueuedMessage>>()
+    // Недоступная очередь — не пустая: не доставляем и не заменяем её до сверки.
+    private val unavailableQueues = java.util.concurrent.ConcurrentHashMap<TaskId, String>()
 
     /** Фоновые команды прошлых сессий задач (D-66); дальше — из документа `background`. */
     private val backgroundOf = java.util.concurrent.ConcurrentHashMap<TaskId, List<BackgroundJob>>()
@@ -460,8 +462,7 @@ class Orchestrator(
                     problems += queue.warnings
                     if (queue.value.isNotEmpty()) queuedOf[t.id] = queue.value
                 }
-                is Outcome.Failure -> problems += Diagnostic.of(DiagCode.STORAGE_CORRUPTED,
-                    "очередь задачи ${t.id} не читается; исходный документ сохранён", causes = queue.errors)
+                is Outcome.Failure -> markQueueUnavailable(t.id, queue)
             }
         }
         for (t in tasks.tasks.values.filter { !it.terminal }) {
@@ -3986,6 +3987,10 @@ class Orchestrator(
         if (s.review != null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "сессия ревью только читает (D-73): запрос — в рабочую сессию задачи", "session $session")
         val last = lastWork(task)!!
         if (last.id != session) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "запрос — в последнюю сессию задачи ${last.id}", "session $session")
+        val pendingMessages = when (val queue = checkedQueued(task)) {
+            is Outcome.Failure -> return queue
+            is Outcome.Success -> queue.value
+        }
         val running = turnRunning(task)
         if (afterCurrent != null && afterCurrent != running) {
             return Outcome.failure(DiagCode.STATE_CONFLICT, "Состояние хода изменилось. Проверьте кнопку и отправьте черновик снова", "session $session")
@@ -4002,7 +4007,7 @@ class Orchestrator(
         if (running) {
             // Ход не прерывается (D-60): сообщение — в очередь задачи, уйдёт в ту же сессию сразу после хода.
             if (fresh || clean == null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "ход идёт: свежая сессия — после него", "session $session")
-            val list = queued(task)
+            val list = pendingMessages
             if (list.size >= QueuedMessages.MAX) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "очередь сообщений заполнена", "session $session")
             val saved = setQueued(task, list + QueuedMessage(clean, clock.now(), requestedModel, requestedEffort,
                 ids.next(IdKinds.OPERATION)))
@@ -4503,17 +4508,52 @@ class Orchestrator(
 
 
     /** Очередь сообщений задачи (D-60) — для экрана и доставки. */
-    fun queued(task: TaskId): List<QueuedMessage> = queuedOf[task]
-        ?: documents?.let { readQueued(it, task).valueOrNull() }.orEmpty()
+    fun queued(task: TaskId): List<QueuedMessage> =
+        if (task in unavailableQueues.keys) emptyList() else queuedOf[task].orEmpty()
+
+    private fun markQueueUnavailable(task: TaskId, failure: Outcome.Failure) {
+        val message = failure.errors.joinToString("; ") { it.code.name + ": " + it.message }
+        if (unavailableQueues.put(task, message) != message) {
+            problems += Diagnostic.of(DiagCode.STORAGE_CORRUPTED,
+                "очередь задачи $task недоступна; исходный документ сохранён", causes = failure.errors)
+        }
+    }
+
+    /** Проверяем долговечный снимок перед изменением или доставкой, а не только на экране. */
+    private fun checkedQueued(task: TaskId): Outcome<List<QueuedMessage>> {
+        val store = documents ?: return Outcome.success(queuedOf[task].orEmpty())
+        val result = when (val read = readQueued(store, task)) {
+            is Outcome.Failure -> read
+            is Outcome.Success -> {
+                val cached = queuedOf[task]
+                if (cached != null && cached != read.value) {
+                    Outcome.failure(DiagCode.STATE_CONFLICT, "очередь изменилась вне текущего контура; нужна сверка")
+                } else read
+            }
+        }
+        when (result) {
+            is Outcome.Failure -> markQueueUnavailable(task, result)
+            is Outcome.Success -> {
+                unavailableQueues.remove(task)
+                queuedOf[task] = result.value
+            }
+        }
+        return result
+    }
 
     private fun readQueued(store: DocumentStore, task: TaskId): Outcome<List<QueuedMessage>> =
         when (val read = store.read(docKey("queued", task))) {
             is Outcome.Failure -> read
             is Outcome.Success -> {
-                val parsed = read.value?.let { QueuedMessages.fromJson(it.content) } ?: Outcome.success(emptyList())
-                when (parsed) {
-                    is Outcome.Failure -> parsed
-                    is Outcome.Success -> Outcome.success(parsed.value, read.warnings + parsed.warnings)
+                if (read.value?.fromLastKnownGood == true) {
+                    Outcome.failure(DiagCode.STORAGE_CORRUPTED,
+                        "восстановлена прежняя копия очереди; нельзя автоматически повторять отправку")
+                } else {
+                    val parsed = read.value?.let { QueuedMessages.fromJson(it.content) } ?: Outcome.success(emptyList())
+                    when (parsed) {
+                        is Outcome.Failure -> parsed
+                        is Outcome.Success -> Outcome.success(parsed.value, read.warnings + parsed.warnings)
+                    }
                 }
             }
         }
@@ -4523,20 +4563,23 @@ class Orchestrator(
         return if (record.review == null && lastWork(record.task)?.id == session) queued(record.task) else emptyList()
     }
 
+    fun queueUnavailableFor(session: SessionId): Boolean {
+        val record = sessions.sessions[session] ?: return false
+        return record.review == null && lastWork(record.task)?.id == session &&
+            record.task in unavailableQueues.keys
+    }
+
     private fun setQueued(task: TaskId, list: List<QueuedMessage>): Outcome<Unit> {
-        // Не перезаписываем неизвестный формат или нечитаемую очередь пустым снимком.
-        documents?.let { store ->
-            when (val existing = readQueued(store, task)) {
-                is Outcome.Failure -> {
-                    problems += existing.errors
-                    return existing
-                }
-                is Outcome.Success -> Unit
-            }
-        }
+        // Не перезаписываем неизвестный, устаревший или нечитаемый документ.
+        val existing = checkedQueued(task)
+        if (existing is Outcome.Failure) return existing
         val saved = saveTaskDocument("queued", task, QueuedMessages.toJson(list))
-        if (saved is Outcome.Failure) return saved
+        if (saved is Outcome.Failure) {
+            markQueueUnavailable(task, saved)
+            return saved
+        }
         queuedOf[task] = list
+        unavailableQueues.remove(task)
         return saved
     }
 
@@ -4546,7 +4589,10 @@ class Orchestrator(
         if (record.review != null || lastWork(task)?.id != session) {
             return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "отменить отправку можно в последней рабочей сессии")
         }
-        val list = queued(task)
+        val list = when (val queue = checkedQueued(task)) {
+            is Outcome.Failure -> return queue
+            is Outcome.Success -> queue.value
+        }
         if (index !in list.indices || revision != QueuedMessages.revision(list)) {
             return Outcome.failure(DiagCode.STATE_CONFLICT, "Очередь изменилась, сообщение могло уже уйти. Откройте очередь снова")
         }
@@ -4583,7 +4629,12 @@ class Orchestrator(
      * проверки этого хода: работа продолжается.
      */
     private fun deliverQueued(task: TaskId, session: SessionId, state: SessionState) {
-        val list = queued(task)
+        val list = checkedQueued(task).valueOrNull().orEmpty()
+        if (list.isEmpty()) {
+            // Старый ход завершается штатно; повреждённая очередь остаётся для сверки.
+            if (state == SessionState.PAUSED) handOff(task, session) else finish(task, session)
+            return
+        }
         val text = list.joinToString("\n\n") { it.text }
         val next = "запрос пользователя: $text"
         if (state == SessionState.PAUSED) {
@@ -4623,6 +4674,7 @@ class Orchestrator(
             val last = lastWork(task) ?: continue
             if (last.apiModel != null || apiRecoveryReason(task) != null) continue
             if (last.state !in WAIT_STATES && !last.terminal) continue
+            if (checkedQueued(task).valueOrNull() != list) continue
             // Явный запрос уже приготовил следующий ход этой сессии. Очередь дождётся его конца.
             val handoff = handoffs.latest(task)
             if (handoff?.session == last.id && handoff.reason in setOf(HandoffReason.MANUAL, HandoffReason.TURN_FINISHED)) continue

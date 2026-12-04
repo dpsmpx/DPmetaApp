@@ -138,6 +138,7 @@ class DemoSystem(
             chat = Screens.chat(Screens.chatEntries(orchestrator.chat(task), orchestrator.turnMessages(task), orchestrator.tasks.tasks[task]), id, clock.now()),
             status = Screens.sessionStatus(record, orchestrator.tasks.tasks[task]?.state, running),
             queued = orchestrator.queuedFor(id),
+            queueUnavailable = orchestrator.queueUnavailableFor(id),
             chatTokens = orchestrator.chatTokens(task),
             openPoll = orchestrator.openPoll(id),
         )

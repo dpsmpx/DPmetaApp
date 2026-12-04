@@ -250,9 +250,37 @@ class SessionCommandsTest {
         assertTrue(store.write(key, future).isSuccess)
         val (restored, _) = boot()
         assertTrue(restored.queued(task).isEmpty())
+        assertTrue(restored.queueUnavailableFor(session))
         val result = restored.run(Command.SendToSession(session, "не заменять очередь", afterCurrent = true))
         assertEquals(DiagCode.FORMAT_VERSION_NEWER, result.diagnostics.single().code)
         assertEquals(future, store.read(key).valueOrNull()!!.content)
+    }
+
+    @Test
+    fun recoveredOlderQueueDoesNotReplayAWithdrawnMessage() {
+        scenario = MockScenario.SLOW_OUTPUT
+        val (first, _) = boot()
+        val task = first.addTask("долгая", "цель").valueOrNull()!!
+        first.tick()
+        val session = sessionsOf(first, task).single().id
+        assertEquals(OperationStatus.SUCCEEDED, first.run(Command.SendToSession(session, "отозванный вопрос", afterCurrent = true)).status)
+        val revision = QueuedMessages.revision(first.queued(task))
+        assertEquals(OperationStatus.SUCCEEDED, first.run(Command.WithdrawQueuedMessage(session, revision, 0)).status)
+        val store = DocumentStore(NioVfs(dir), "docs")
+        val key = "queued-${task.value.lowercase()}"
+        val primary = dir.resolve("docs").resolve(key)
+        java.nio.file.Files.writeString(primary, "broken")
+        assertTrue(store.read(key).valueOrNull()!!.fromLastKnownGood)
+        val (restored, runner) = boot()
+        assertTrue(restored.queueUnavailableFor(session))
+        assertTrue(restored.queued(task).isEmpty())
+        val result = restored.run(Command.SendToSession(session, "не заменять", afterCurrent = true))
+        assertEquals(DiagCode.STORAGE_CORRUPTED, result.diagnostics.single().code)
+        assertEquals("broken", java.nio.file.Files.readString(primary))
+        scenario = MockScenario.SUCCESS
+        advance(restored, runner, 4)
+        assertFalse(restored.chat(task).any { it.role == ChatRole.USER && "отозванный вопрос" in it.text })
+        assertEquals(1, sessionsOf(restored, task).size)
     }
 
     @Test

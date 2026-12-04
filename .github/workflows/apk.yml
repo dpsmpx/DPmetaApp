@@ -152,6 +152,8 @@ jobs:
             **/build/test-results/**/*.xml
             **/build/reports/tests/**
             build/reports/configuration-cache/**
+            dpai/build/reports/configuration-cache/**
+            dpai/build/reports/dependency-verification/**
             build/interface-screenshots/preparation/**
           if-no-files-found: warn
           retention-days: 7

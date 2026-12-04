@@ -1080,7 +1080,9 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     status?.let { DiagnosticText(it, style = MaterialTheme.typography.labelSmall) }
-                    if (screen.queued.isEmpty()) Text(stringResource(R.string.cli_queue_empty))
+                    if (screen.queueUnavailable) {
+                        Text(stringResource(R.string.cli_queue_unavailable), color = MaterialTheme.colorScheme.error)
+                    } else if (screen.queued.isEmpty()) Text(stringResource(R.string.cli_queue_empty))
                     LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(screen.queued.size) { index ->
                             val message = screen.queued[index]
@@ -1159,8 +1161,9 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
             onSend = { submit(false) },
             actions = {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (screen.queued.isNotEmpty()) TextButton(enabled = !busy, onClick = { showQueue = true }) {
-                        Text(stringResource(R.string.cli_queue_count, screen.queued.size))
+                    if (screen.queueUnavailable || screen.queued.isNotEmpty()) TextButton(enabled = !busy, onClick = { showQueue = true }) {
+                        Text(if (screen.queueUnavailable) stringResource(R.string.cli_queue_problem)
+                            else stringResource(R.string.cli_queue_count, screen.queued.size))
                     }
                     val tunable = com.dpsmpx.dpai.ui.ExecutorOptions.models(screen.executor).isNotEmpty() || com.dpsmpx.dpai.ui.ExecutorOptions.efforts(screen.executor).isNotEmpty()
                     if (tunable) TextButton(onClick = { params = true }) { Text("Модель и усилие") }
