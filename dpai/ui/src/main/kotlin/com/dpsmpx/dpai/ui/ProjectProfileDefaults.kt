@@ -2,8 +2,10 @@ package com.dpsmpx.dpai.ui
 
 import com.dpsmpx.dpai.core.serialization.JsonArray
 import com.dpsmpx.dpai.core.serialization.JsonBool
+import com.dpsmpx.dpai.core.serialization.JsonNumber
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonParser
+import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.files.FileTree
 import com.dpsmpx.dpai.execution.target.TargetPlatform
 
@@ -77,8 +79,9 @@ object ProjectProfileDefaults {
         val raw = tree.read("CMakePresets.json", 256 * 1024).valueOrNull() ?: return null
         val doc = JsonParser(JsonParser.Limits(256 * 1024, 32)).parse(raw.toString(Charsets.UTF_8))
             .valueOrNull() as? JsonObject ?: return null
-        val version = doc.number("version") ?: return null
+        val version = (doc["version"] as? JsonNumber)?.toLongExact() ?: return null
         if (version !in 2L..10L || doc["include"] != null) return null
+        fun JsonObject.text(key: String): String? = (this[key] as? JsonString)?.value
         fun unique(key: String): JsonObject? {
             val items = (doc[key] as? JsonArray)?.items ?: return null
             val objects = items.map { it as? JsonObject ?: return null }
