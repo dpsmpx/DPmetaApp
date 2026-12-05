@@ -29,7 +29,7 @@ import com.dpsmpx.dpai.security.Sensitivity
 enum class HandoffReason { NEAR_LIMIT, MANUAL, TARGET_FAILED, ACCOUNT_EXHAUSTED, APP_STOPPED, PAUSED, TURN_FINISHED, VERIFICATION_FAILED, CONTEXT_OVERFLOW }
 
 /**
- * Handoff (`dpai.handoff` v3; ТЗ, §27; `docs/CONTEXT_MODEL.md`, §5):
+ * Handoff (`dpai.handoff` v3/v4; ТЗ, §27; `docs/CONTEXT_MODEL.md`, §5):
  * неизменяемый, хешируемый; минимум полей ТЗ. Всё, что в нём «сделано»
  * или «проверено», — заявление исполнителя, пока его не подтвердила
  * проверка (D-23).
@@ -138,6 +138,7 @@ data class Handoff(
     companion object {
         const val FORMAT = "dpai.handoff"
         /**
+         * v4: явная привязка живых файловых ссылок (без ссылок сохраняется v3).
          * v3: рабочий набор `relevantFiles` и итог хода `summary` (D-41); v2:
          * причины `VERIFICATION_FAILED`, `CONTEXT_OVERFLOW` (D-40); v1 и v2
          * читаются.

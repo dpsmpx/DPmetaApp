@@ -142,6 +142,73 @@ class LiveProjectTest {
         }
     }
 
+    @Test
+    fun boundFileReferenceSurvivesRestartAndIsRecheckedBeforeLaunch() {
+        val root = dir.resolve("repo").toFile().apply { mkdirs() }.path.replace('\\', '/')
+        git("init", "-q", "-b", "main", root)
+        git("-C", root, "config", "user.email", "dpai-test@example.org")
+        git("-C", root, "config", "user.name", "dpai test")
+        File(root, "README.md").writeText("проект\n")
+        git("-C", root, "add", "README.md")
+        git("-C", root, "commit", "-q", "-m", "начало")
+        var launched = 0
+        var checks = 0
+        var permitted = true
+        agent.onStart = { run, spec, _ ->
+            when {
+                spec.command.take(3) == listOf("claude", "auth", "status") -> {
+                    agent.output(run, """{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}""")
+                    agent.exit(run, 0)
+                }
+                spec.command.first() == "claude" -> {
+                    launched++
+                    File(spec.workDir!!, "feature.txt").writeText("новая возможность\n")
+                    val c = spec.command
+                    MockRunner.script(MockScenario.SUCCESS, c[c.indexOfFirst { it == "--session-id" || it == "--resume" } + 1]).forEach { agent.output(run, it) }
+                    agent.exit(run, 0, ExitReason.EXITED)
+                }
+                else -> { agent.output(run, "ok"); agent.exit(run, 0) }
+            }
+        }
+        val target = TargetForm.validate(ids.next(IdKinds.TARGET), "сервер", "build.lan", "22", "dev", false, "/opt/dpai/bin/dpai", "/home/dev/.claude-dpai").valueOrNull()!!
+        val project = ProjectEntry(ids.next(IdKinds.PROJECT), ids.next(IdKinds.REPOSITORY), target.id, root,
+            dir.resolve("trees").toString().replace('\\', '/'), "main",
+            listOf(com.dpsmpx.dpai.verification.VerifyStep("тесты", listOf("make", "test"))))
+        val ctl = dir.resolve("ctl").also { it.toFile().mkdirs() }
+        fun boot() = LiveSystem(clock, NioVfs(ctl), listOf(target), { _, _ -> targetHost }, "/known_hosts",
+            RandomSource.seeded(clock.now().epochMillis + 92), project = project,
+            chatFileReferences = { _, tree, _, binding ->
+                checks++
+                if (permitted && binding.paths.all { File(tree.path, it).isFile }) com.dpsmpx.dpai.core.result.Outcome.success(Unit)
+                else com.dpsmpx.dpai.core.result.Outcome.failure(DiagCode.STATE_CONFLICT, "ссылка недоступна")
+            })
+        val first = boot()
+        val task = first.addTask("фича", "добавить возможность").valueOrNull()!!
+        repeat(6) { first.step(); clock.advance(10.seconds) }
+        val o = first.orchestrator
+        assertEquals(TaskState.DONE, o.tasks.tasks.getValue(task).state)
+        val session = o.sessions.sessions.values.single().id
+        val revision = o.chatArtifactRevision(task, session).valueOrNull()!!
+        val binding = com.dpsmpx.dpai.contexts.CliFileBinding(revision, listOf("README.md"))
+        fun submit(binding: com.dpsmpx.dpai.contexts.CliFileBinding) = o.submit(
+            com.dpsmpx.dpai.orchestrator.commands.Command.SendToSession(session, "прочитай файл", afterCurrent = false, fileBinding = binding)
+        ).also { o.runCommands() }.get()
+        assertEquals(DiagCode.STATE_CONFLICT, submit(binding.copy(revision = "0".repeat(64))).diagnostics.single().code)
+        assertEquals(TaskState.DONE, o.tasks.tasks.getValue(task).state)
+        assertEquals(OperationStatus.SUCCEEDED, submit(binding).status)
+        assertTrue(checks > 0)
+        val checkedBefore = checks
+        val launchedBefore = launched
+        first.close()
+        permitted = false
+        boot().use { restored ->
+            repeat(4) { restored.step(); clock.advance(10.seconds) }
+            assertTrue(checks > checkedBefore, "привязка прочитана после перезапуска")
+            assertEquals(launchedBefore, launched, "непроверенная ссылка не запускает CLI")
+            assertEquals(TaskState.BLOCKED, restored.orchestrator.tasks.tasks.getValue(task).state)
+        }
+    }
+
     /**
      * A-52: работа проверена, а коммит не удался (индекс дерева занят) —
      * задача не DONE и ветка без работы не предлагается к слиянию: задача

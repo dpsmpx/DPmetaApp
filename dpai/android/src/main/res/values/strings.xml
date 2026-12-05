@@ -393,7 +393,7 @@
     <string name="chat_image_model_required">Выберите модель с поддержкой изображений или уберите вложение.</string>
     <string name="chat_image_sent">Изображение · %1$s</string>
     <string name="chat_attachment_live_reference">Ссылки на файлы без копирования</string>
-    <string name="chat_attachment_live_reference_hint">CLI прочитает текущий файл в этом дереве. Только обычная отправка после завершения хода.</string>
+    <string name="chat_attachment_live_reference_hint">CLI прочитает актуальный файл в том же рабочем дереве. Ссылка сохраняется в очереди; перед запуском привязка будет проверена.</string>
     <string name="chat_pdf_one">Можно приложить один PDF к сообщению.</string>
     <string name="chat_pdf_model_required">Выберите модель с поддержкой PDF или уберите документ.</string>
     <string name="chat_pdf_sent">PDF · %1$s</string>

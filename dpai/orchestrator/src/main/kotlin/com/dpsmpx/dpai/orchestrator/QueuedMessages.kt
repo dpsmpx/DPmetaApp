@@ -21,7 +21,7 @@ data class QueuedMessage(val text: String, val at: Timestamp, val model: String?
                          val id: OperationId? = null, val fileBinding: CliFileBinding? = null)
 
 /**
- * Очередь сообщений задачи — документ `dpai.task-queued` v2 (D-60): ход
+ * Очередь сообщений задачи — документ `dpai.task-queued` v2/v3 (D-60): ход
  * не прерывается, сообщения уходят в ту же сессию после него;
  * последние [MAX].
  */
