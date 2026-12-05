@@ -158,6 +158,24 @@ class GitLogicTest {
     }
 
     @Test
+    fun integrationCommandsCannotUseMutableRevisionOrOverwriteUserRef() {
+        val commands = GitCommands(ApprovalLedger())
+        for (op in listOf(GitOp.INTEGRATION_MERGE, GitOp.INTEGRATION_ADVANCE)) {
+            for (bad in listOf("HEAD", "main", "--abort", "a".repeat(39), "a".repeat(40) + "^"))
+                assertIs<Outcome.Failure>(commands.argv(op, "/repo", listOf(bad), clock.now()))
+        }
+        for (bad in listOf("refs/heads/main", "refs/dpai/integration/../main", "refs/dpai/integration/task/check/extra"))
+            assertIs<Outcome.Failure>(commands.argv(GitOp.INTEGRATION_PIN, "/repo", listOf(bad, "a".repeat(40)), clock.now()))
+        val pin = commands.argv(GitOp.INTEGRATION_PIN, "/repo",
+            listOf("refs/dpai/integration/task/check", "a".repeat(40)), clock.now()).valueOrNull()!!
+        assertEquals("0".repeat(40), pin.last(), "ссылка создаётся только при отсутствии прежней")
+        val advance = commands.argv(GitOp.INTEGRATION_ADVANCE, "/repo", listOf("a".repeat(40)), clock.now()).valueOrNull()!!
+        assertTrue("--ff-only" in advance)
+        assertTrue("--no-autostash" in advance)
+        assertTrue("--no-replace-objects" in advance)
+    }
+
+    @Test
     fun commandsAreSafeByConstruction() {
         val c = GitCommands(ApprovalLedger())
         val add = c.argv(GitOp.ADD, "/w", listOf("a.txt"), clock.now()).valueOrNull()!!
@@ -187,6 +205,9 @@ class GitLogicTest {
                 GitOp.API_TREE_DIFF -> listOf("a".repeat(40), "b".repeat(40))
                 GitOp.API_COMMIT_TREE -> listOf("a".repeat(40), "b".repeat(40), "message")
                 GitOp.API_COMMIT_SHAPE -> listOf("a".repeat(40))
+                GitOp.INTEGRATION_WORKTREE -> listOf("/temporary", "a".repeat(40))
+                GitOp.INTEGRATION_PIN -> listOf("refs/dpai/integration/task/check", "a".repeat(40))
+                GitOp.INTEGRATION_MERGE, GitOp.INTEGRATION_ADVANCE -> listOf("a".repeat(40))
                 GitOp.API_ADVANCE_BRANCH -> listOf("refs/heads/task", "b".repeat(40), "a".repeat(40))
                 else -> emptyList()
             }

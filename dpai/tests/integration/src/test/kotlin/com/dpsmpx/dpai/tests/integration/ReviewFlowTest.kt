@@ -97,7 +97,7 @@ class ReviewFlowTest {
 
     /** [codex] — ещё слот Codex с входом аккаунтом (D-100); переход разрешён, как у подписок приложения (D-56). */
     private fun setUp(codex: Boolean = false, admission: AiAdmission = AiAdmission(), apiProject: Boolean = false,
-        recordPreparation: Boolean = false, economy: com.dpsmpx.dpai.tasks.TaskEconomy = com.dpsmpx.dpai.tasks.TaskEconomy.DEFAULT) {
+        recordPreparation: Boolean = false, integrationDocuments: Boolean = false, verificationCommand: List<String>? = null, economy: com.dpsmpx.dpai.tasks.TaskEconomy = com.dpsmpx.dpai.tasks.TaskEconomy.DEFAULT) {
         val root = dir.resolve("repo").toFile().apply { mkdirs() }.path
         sh("init", "-q", "-b", "main", root)
         sh("-C", root, "config", "user.email", "dpai-test@example.org")
@@ -123,7 +123,7 @@ class ReviewFlowTest {
             accounts = Accounts.applyAll(accounts, logic.observeAuthStatus(accounts, c, AuthStatus(true, AuthStatus.CHATGPT, null, null, null), clock.now()).valueOrNull()!!)
         }
         val java = File(File(System.getProperty("java.home"), "bin"), if (File.separatorChar == '\\') "java.exe" else "java").path
-        val profile = VerificationProfile(ids.next(IdKinds.PROJECT), mapOf(VerifyLevel.NORMAL to listOf(VerifyStep("сборка", listOf(java, "-version")))))
+        val profile = VerificationProfile(ids.next(IdKinds.PROJECT), mapOf(VerifyLevel.NORMAL to listOf(VerifyStep("сборка", verificationCommand ?: listOf(java, "-version")))))
         runner = MockRunner.create(clock, RandomSource.seeded(160)) { session, _ ->
             val role = orchestrator.sessions.sessions[session]?.review
             if (role == null) work.removeFirstOrNull() ?: MockScenario.SUCCESS else reviews[role]?.removeFirstOrNull() ?: MockScenario.REVIEW_PASS
@@ -137,7 +137,7 @@ class ReviewFlowTest {
                     chatArtifactRevision = if (recordPreparation) { _, _, _ -> "revision" } else null, economy = economy),
                 listOf(TargetSlot(target, emptySet(), 2)), GitService(host, GitCommands(ApprovalLedger()), clock), Verifier(ProcessStepRunner(host), clock), accountsAtStart,
                 aiAdmission = admission,
-                documents = if (apiProject) com.dpsmpx.dpai.storage.document.DocumentStore(NioVfs(dir), "documents") else null,
+                documents = if (apiProject || integrationDocuments) com.dpsmpx.dpai.storage.document.DocumentStore(NioVfs(dir), "documents") else null,
             )
         }
         boot()
@@ -171,7 +171,7 @@ class ReviewFlowTest {
 
     @Test
     fun planStepStartsFromIntegratedPredecessor() {
-        setUp()
+        setUp(integrationDocuments = true)
         work += MockScenario.SLOW_OUTPUT
         val plan = Command.AddTaskPlan(
             orchestrator.projectConfig.project,
@@ -196,11 +196,53 @@ class ReviewFlowTest {
         val request = orchestrator.pendingRequests().single { it.purpose == "task.merge" && it.task == first }
         val merged = orchestrator.answer(request.id, "merge", null, request.hash, "автор")
         assertEquals(OperationStatus.SUCCEEDED, merged.status, merged.diagnostics.toString())
+        val integrated = assertNotNull(orchestrator.integrationCheck(first).valueOrNull())
+        assertEquals(JsonString("VERIFIED"), integrated["state"])
+        assertTrue(first in orchestrator.mergesState.merged)
+        boot()
+        orchestrator.recover { null }
+        assertEquals(integrated, orchestrator.integrationCheck(first).valueOrNull())
+        assertTrue(first in orchestrator.mergesState.merged)
         work += MockScenario.SLOW_OUTPUT
         orchestrator.tick()
         val tree = assertNotNull(orchestrator.taskWorktree(second))
         assertEquals("проект\nобновлено\n", File(tree.path, "README.md").readText())
         assertEquals(TaskState.RUNNING, task(second).state)
+    }
+
+    @Test
+    fun failedCombinedPlanKeepsMergeRequestAndDoesNotStartDependentAfterRestart() {
+        setUp(integrationDocuments = true, verificationCommand = listOf("sh", "-c",
+            "if test -f incompatible && grep -q revised README.md; then exit 1; fi"))
+        val plan = Command.AddTaskPlan(orchestrator.projectConfig.project,
+            Command.AddTask("План", "Справка и проверка"),
+            listOf(TaskPlan.Step("guide", "Справка", setOf("README.md"), emptySet()),
+                TaskPlan.Step("check", "Проверка", setOf("test.md"), setOf("guide"))), "combined-failure")
+        assertEquals(OperationStatus.SUCCEEDED, orchestrator.run(plan).status)
+        val first = orchestrator.tasks.tasks.values.single { it.title == "Справка" }.id
+        val second = orchestrator.tasks.tasks.values.single { it.title == "Проверка" }.id
+        work += MockScenario.SLOW_OUTPUT
+        orchestrator.tick()
+        File(assertNotNull(orchestrator.taskWorktree(first)).path, "README.md").appendText("revised\n")
+        runUntilQuiet()
+        assertEquals(TaskState.DONE, task(first).state)
+        // Параллельное изменение основной ветки само по себе проходит проверки.
+        File(repo.root, "incompatible").writeText("1")
+        sh("-C", repo.root, "add", "incompatible")
+        sh("-C", repo.root, "commit", "-q", "-m", "изменение интеграции")
+        val request = orchestrator.pendingRequests().single { it.purpose == "task.merge" && it.task == first }
+        val result = orchestrator.answer(request.id, "merge", null, request.hash, "автор")
+        assertEquals(OperationStatus.FAILED, result.status)
+        assertEquals(JsonString("FAILED"), orchestrator.integrationCheck(first).valueOrNull()?.get("state"))
+        assertTrue(first !in orchestrator.mergesState.merged)
+        assertEquals("проект\n", File(repo.root, "README.md").readText())
+        boot()
+        orchestrator.recover { null }
+        runUntilQuiet()
+        assertTrue(orchestrator.pendingRequests().any { it.purpose == "task.merge" && it.task == first })
+        assertTrue(orchestrator.sessions.sessions.values.none { it.task == second })
+        assertEquals(JsonString("FAILED"), orchestrator.integrationCheck(first).valueOrNull()?.get("state"))
+        assertTrue(orchestrator.invariants().isEmpty())
     }
 
     @Test

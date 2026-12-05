@@ -1,0 +1,22 @@
+{
+  "format": "dpai.integration-check",
+  "version": 1,
+  "state": "PREPARING",
+  "project": "PROJECT",
+  "task": "TASK",
+  "approval": "approval",
+  "root": "/project",
+  "target": "main",
+  "sourceBranch": "task",
+  "source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "candidate": null,
+  "worktree": "/trees/check",
+  "reference": "refs/dpai/integration/task/check",
+  "level": "NORMAL",
+  "planHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "timestamp": 0,
+  "report": null,
+  "reportHash": null,
+  "failure": null
+}

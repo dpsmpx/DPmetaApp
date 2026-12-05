@@ -70,6 +70,7 @@ import com.dpsmpx.dpai.core.ids.WorktreeId
 import com.dpsmpx.dpai.core.measure.Measure
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.result.map
+import com.dpsmpx.dpai.core.result.withDiagnostics
 import com.dpsmpx.dpai.core.state.SessionState
 import com.dpsmpx.dpai.core.state.TaskState
 import com.dpsmpx.dpai.core.text.Words
@@ -502,7 +503,21 @@ class Orchestrator(
         }
     }
 
-    /** Документ задачи — до того, как журнал запишет шаг, который на него опирается. */
+    /** Свидетельство проверки объединения — для просмотра, не замена TASK_MERGED. */
+    fun integrationCheck(task: TaskId): Outcome<com.dpsmpx.dpai.core.serialization.JsonObject?> {
+        if (task !in tasks.tasks) return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "задача не найдена")
+        val store = documents ?: return Outcome.success(null)
+        return when (val r = store.read(docKey("integration", task))) {
+            is Outcome.Failure -> r
+            is Outcome.Success -> {
+                val value = r.value?.content ?: return Outcome.success(null)
+                com.dpsmpx.dpai.orchestrator.git.PlanIntegration.readEvidence(value, config.project, task)
+                    .withDiagnostics(r.diagnostics)
+            }
+        }
+    }
+
+    /** Документ задачи — до события, которое на него опирается. */
     private fun saveTaskDocument(kind: String, task: TaskId, json: com.dpsmpx.dpai.core.serialization.JsonObject): Outcome<Unit> {
         val r = documents?.write(docKey(kind, task), json)
         if (r is Outcome.Failure) {
@@ -3251,7 +3266,8 @@ class Orchestrator(
         val target = m.proposal.subject.substringAfterLast('#')
         val (branch, commit) = mergeParts(m.proposal)
         val what = commit?.let { "Ветка задачи $branch, проверенный коммит ${it.take(12)} → $target." } ?: "Ветка задачи $branch → $target."
-        val body = (failure?.let { "Слияние не удалось: $it. " } ?: "Проверка прошла. ") + what
+        val body = (failure?.let { "Слияние не удалось: $it. " } ?: if (tasks.tasks[m.task]?.policy?.integrateDependencies == true)
+            "Проверка шага прошла. Перед продвижением ветки проверю объединённый результат во временном дереве. " else "Проверка прошла. ") + what
         ask(
             RequestPurpose.TASK_MERGE, RequestKind.CONFIRMATION, "task:${m.task.value}:merge",
             "Слить в $target: ${taskTitle(m.task)}", body,
@@ -3295,8 +3311,10 @@ class Orchestrator(
                 if (now != commit) {
                     return Outcome.failure(DiagCode.STATE_CONFLICT, "ветка $branch изменилась после проверки (${now?.take(12) ?: "нет ветки"} вместо ${commit.take(12)}) — не сливаю", "task $task")
                 }
-                val what = listOf(commit)
                 mergeBlocker(g, repo.root, target)?.let { return it }
+                if (tasks.tasks.getValue(task).policy.integrateDependencies)
+                    return integratePlanStep(task, pending, g, repo.root, target, branch, commit)
+                val what = listOf(commit)
                 when (val m = g.run(GitOp.MERGE, repo.root, what)) {
                     is Outcome.Failure -> m.also {
                         // A-54: конфликт оставил бы рабочую копию автора посреди слияния, и повтор упал бы
@@ -3311,6 +3329,41 @@ class Orchestrator(
             }
             else -> Outcome.failure(DiagCode.REQUEST_ANSWER_INVALID, "вариант «$option» не к этому запросу")
         }
+    }
+
+    private val integrating = mutableSetOf<TaskId>()
+
+    /** D-228: текущий участник плана проверяется вместе с уже принятой веткой, без нового ИИ-хода. */
+    private fun integratePlanStep(task: TaskId, pending: PendingMerge, git: GitService, root: String,
+        target: String, branch: String, commit: String): Outcome<String> {
+        val trees = config.worktreeRoot ?: return Outcome.failure(DiagCode.WORKTREE_MISSING, "не задан каталог временных деревьев")
+        if (documents == null) return Outcome.failure(DiagCode.STORAGE_IO_FAILED, "свидетельство проверки интеграции негде сохранить")
+        val consent = requests.pendingFor("task:${task.value}:merge")
+            ?: return Outcome.failure(DiagCode.REQUEST_NOT_PENDING, "запрос слияния больше не действует")
+        if (!integrating.add(task)) return Outcome.failure(DiagCode.WORKTREE_OWNED, "проверка интеграции задачи уже выполняется")
+        try {
+            val id = ids.next(IdKinds.WORKTREE)
+            val request = com.dpsmpx.dpai.orchestrator.git.PlanIntegration.Request(config.project, task, pending.approval,
+                root, target, branch, commit, "${trees.trimEnd('/')}/.integration/${id.value}",
+                "refs/dpai/integration/${task.value}/${id.value}")
+            val result = com.dpsmpx.dpai.orchestrator.git.PlanIntegration(git, verifier, clock).apply(request, config.profile, config.level,
+                persist = { saveTaskDocument("integration", task, it) }, authorize = {
+                    if (journal.isBroken || externalPause() || consent.expired(clock.now()) || requests.requests[consent.id] != consent ||
+                        mergesState.pending[pending.approval] != pending || tasks.tasks[task]?.state != TaskState.DONE)
+                        Outcome.failure(DiagCode.STATE_CONFLICT, "одобрение или состояние интеграции изменилось")
+                    else Outcome.success(Unit)
+                })
+            problems += result.warnings
+            return when (result) {
+                is Outcome.Failure -> result
+                is Outcome.Success -> {
+                    commitMerges(listOf(MergeEvent.Merged(task, pending.approval, clock.now())))
+                    say(task, ChatRole.EVENT, "Объединённый результат проверен: ${result.value.commit}; отчёт ${result.value.report.hash}; ${result.value.reference}")
+                    retireTree(task)
+                    Outcome.success("слито в $target после проверки объединённого результата")
+                }
+            }
+        } finally { integrating.remove(task) }
     }
 
     /**

@@ -527,4 +527,14 @@
     <string name="ui_task_reviews">Reviews</string>
     <string name="ui_operation_output">Command output</string>
     <string name="ui_latest_pr">Latest pull request</string>
+    <string name="integration_check_title">Integration check</string>
+    <string name="integration_check_explanation">This report describes a merge candidate. The task history records whether the merge was accepted. Retry an unfinished attempt after restarting.</string>
+    <string name="integration_check_empty">No integration check has run yet.</string>
+    <string name="integration_check_preparing">Preparing candidate</string>
+    <string name="integration_check_running">Checking candidate</string>
+    <string name="integration_check_verified">Candidate checks passed</string>
+    <string name="integration_check_failed">Combined code failed checks</string>
+    <string name="integration_check_incomplete">A required check is unavailable</string>
+    <string name="integration_check_blocked">Branch advancement blocked</string>
+    <string name="integration_check_details">Branch: %1$s\nOriginal HEAD: %2$s\nTask commit: %3$s\nCandidate: %4$s\nReport SHA-256: %5$s\nCandidate reference: %6$s</string>
 </resources>

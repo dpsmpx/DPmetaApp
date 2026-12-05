@@ -1,0 +1,294 @@
+package com.dpsmpx.dpai.orchestrator
+
+import com.dpsmpx.dpai.core.clock.ManualClock
+import com.dpsmpx.dpai.core.clock.RandomSource
+import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.ids.IdGenerator
+import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.serialization.JsonParser
+import com.dpsmpx.dpai.core.serialization.JsonNumber
+import com.dpsmpx.dpai.core.serialization.JsonObject
+import com.dpsmpx.dpai.core.serialization.JsonString
+import com.dpsmpx.dpai.execution.process.Completed
+import com.dpsmpx.dpai.execution.process.LocalProcessHost
+import com.dpsmpx.dpai.execution.process.ProcessSpec
+import com.dpsmpx.dpai.execution.process.run
+import com.dpsmpx.dpai.git.GitCommands
+import com.dpsmpx.dpai.orchestrator.git.GitService
+import com.dpsmpx.dpai.orchestrator.git.PlanIntegration
+import com.dpsmpx.dpai.orchestrator.verification.ProcessStepRunner
+import com.dpsmpx.dpai.security.ApprovalLedger
+import com.dpsmpx.dpai.storage.document.DocumentStore
+import com.dpsmpx.dpai.storage.vfs.NioVfs
+import com.dpsmpx.dpai.verification.StepRunner
+import com.dpsmpx.dpai.verification.VerificationProfile
+import com.dpsmpx.dpai.verification.Verifier
+import com.dpsmpx.dpai.verification.VerifyLevel
+import com.dpsmpx.dpai.verification.VerifyStep
+import java.nio.file.Path
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.io.TempDir
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/** Настоящие refs, индекс и процессы: ошибка объединения не должна менять рабочую копию автора. */
+class PlanIntegrationTest {
+    @TempDir lateinit var dir: Path
+    private val clock = ManualClock()
+    private val ids = IdGenerator(clock, RandomSource.seeded(228))
+    private val project = ids.next(IdKinds.PROJECT)
+    private val task = ids.next(IdKinds.TASK)
+    private val approval = ids.next(IdKinds.APPROVAL)
+    private val host = LocalProcessHost()
+    private val root get() = dir.resolve("repo").toString()
+    private val git = GitService(host, GitCommands(ApprovalLedger()), clock)
+    private val records = mutableListOf<JsonObject>()
+    private lateinit var base: String
+    private lateinit var source: String
+    private val store get() = DocumentStore(NioVfs(dir), "documents")
+    private val profile = VerificationProfile(project, mapOf(VerifyLevel.NORMAL to listOf(
+        VerifyStep("проверить сочетание", listOf("sh", "-c", "test \"\$(cat left)\$(cat right)\" != 11")))))
+
+    private fun command(path: String = root, vararg args: String): String {
+        val result = assertIs<Outcome.Success<Completed>>(host.run(ProcessSpec(listOf("git", "-C", path, *args)), kotlin.time.Duration.parse("1m"))).value
+        assertEquals(0, result.exitCode, (result.stderr + result.stdout).joinToString("\n"))
+        return result.stdout.joinToString("\n").trim()
+    }
+
+    private fun write(path: String, text: String) = dir.resolve("repo").resolve(path).toFile().writeText(text)
+    private fun head() = command(root, "rev-parse", "HEAD")
+    private fun commit(message: String): String {
+        command(root, "add", "--", ".")
+        command(root, "commit", "-q", "-m", message)
+        return head()
+    }
+
+    @BeforeEach fun prepare() {
+        dir.resolve("repo").toFile().mkdirs()
+        command(root, "init", "-q", "-b", "main")
+        command(root, "config", "user.name", "DPAI integration test")
+        command(root, "config", "user.email", "dpai-test@example.org")
+        write("left", "0"); write("right", "0")
+        commit("начало")
+        command(root, "checkout", "-q", "-b", "task")
+        write("right", "1")
+        source = commit("правая часть")
+        command(root, "checkout", "-q", "main")
+        write("independent", "готово")
+        base = commit("основная ветка")
+    }
+
+    private fun request() = ids.next(IdKinds.WORKTREE).let { id ->
+        PlanIntegration.Request(project, task, approval, root, "main", "task", source,
+            dir.resolve("trees/check-${id.value}").toString(), "refs/dpai/integration/${task.value}/${id.value}")
+    }
+
+    private fun persist(value: JsonObject): Outcome<Unit> {
+        // Свидетельство должно стать устойчивым до продвижения ветки.
+        assertEquals(base, head())
+        records += value
+        return when (val saved = store.write("integration", value)) {
+            is Outcome.Failure -> saved
+            is Outcome.Success -> Outcome.success(Unit, saved.diagnostics)
+        }
+    }
+
+    private fun apply(request: PlanIntegration.Request = request(), runner: StepRunner = ProcessStepRunner(host),
+        checks: VerificationProfile? = profile, save: (JsonObject) -> Outcome<Unit> = ::persist,
+        authorize: () -> Outcome<Unit> = { Outcome.success(Unit) }) =
+        PlanIntegration(git, Verifier(runner, clock), clock).apply(request, checks, VerifyLevel.NORMAL, save, authorize)
+
+    private fun assertUntouched() {
+        assertEquals(base, head())
+        assertEquals(source, command(root, "rev-parse", "task"))
+        assertEquals("", command(root, "status", "--porcelain"))
+        assertFalse(dir.resolve("repo/.git/MERGE_HEAD").toFile().exists())
+    }
+
+    @Test fun promotesOnlyVerifiedCandidateAndKeepsEvidence() {
+        val request = request()
+        val result = assertIs<Outcome.Success<PlanIntegration.Verified>>(apply(request)).value
+        assertEquals(result.commit, head())
+        assertEquals(source, command(root, "rev-parse", "task"))
+        assertEquals(result.commit, command(root, "rev-parse", request.reference))
+        assertEquals(base, command(root, "merge-base", base, result.commit))
+        assertEquals(source, command(root, "merge-base", source, result.commit))
+        assertEquals(listOf("PREPARING", "CHECKING", "VERIFIED"), records.map { (it["state"] as JsonString).value })
+        val saved = assertNotNull(store.read("integration").valueOrNull()?.content)
+        assertIs<Outcome.Success<JsonObject>>(PlanIntegration.readEvidence(saved, project, task))
+        assertIs<Outcome.Failure>(PlanIntegration.readEvidence(JsonObject(saved.fields + ("candidate" to JsonString(source))), project, task))
+        assertEquals(JsonString(result.commit), saved["candidate"])
+        assertEquals(JsonString(result.report.hash.hex), saved["reportHash"])
+        assertEquals(JsonString(result.commit), (saved["report"] as JsonObject)["commit"])
+        assertFalse(Path.of(request.worktree).toFile().exists())
+    }
+
+    @Test fun individuallyPassingChangesFailTogetherWithoutAdvancingMain() {
+        write("left", "1"); base = commit("левая часть")
+        val check = ProcessStepRunner(host)
+        // Оба исходных дерева проходят этот же профиль по отдельности.
+        assertEquals(0, check.run(profile.levels.getValue(VerifyLevel.NORMAL).single().command, root, kotlin.time.Duration.parse("1m")).valueOrNull()?.let { it.exitCode })
+        command(root, "checkout", "-q", "task")
+        assertEquals(0, check.run(profile.levels.getValue(VerifyLevel.NORMAL).single().command, root, kotlin.time.Duration.parse("1m")).valueOrNull()?.exitCode)
+        command(root, "checkout", "-q", "main")
+        val request = request()
+        val result = assertIs<Outcome.Failure>(apply(request))
+        assertEquals(DiagCode.VERIFICATION_FAILED, result.errors.first().code)
+        assertUntouched()
+        val saved = assertNotNull(store.read("integration").valueOrNull()?.content)
+        assertEquals(JsonString("FAILED"), saved["state"])
+        assertEquals(saved["candidate"], JsonString(command(root, "rev-parse", request.reference)))
+    }
+
+    @Test fun conflictIsAbortedInTemporaryTreeOnly() {
+        write("right", "2"); base = commit("конфликт")
+        val request = request()
+        assertIs<Outcome.Failure>(apply(request))
+        assertUntouched()
+        assertFalse(Path.of(request.worktree).toFile().exists())
+        assertEquals(listOf(JsonString("PREPARING"), JsonString("BLOCKED")), records.map { it["state"] })
+    }
+
+    @Test fun sourceChangedDuringCheckRequiresNewApproval() {
+        val old = source
+        val runner = StepRunner { _, _, _ ->
+            command(root, "update-ref", "refs/heads/task", base, old)
+            Outcome.success(Completed(0, emptyList(), emptyList()))
+        }
+        assertIs<Outcome.Failure>(apply(runner = runner))
+        assertEquals(base, head())
+        assertEquals(base, command(root, "rev-parse", "task"))
+        assertEquals(JsonString("BLOCKED"), records.last()["state"])
+    }
+
+    @Test fun targetChangedDuringCheckIsPreserved() {
+        val runner = StepRunner { _, _, _ ->
+            write("external", "чужая работа"); commit("внешний коммит")
+            Outcome.success(Completed(0, emptyList(), emptyList()))
+        }
+        val result = apply(runner = runner, save = { records += it; Outcome.success(Unit) })
+        assertIs<Outcome.Failure>(result)
+        assertEquals("чужая работа", dir.resolve("repo/external").toFile().readText())
+        assertEquals(base, command(root, "rev-parse", "HEAD^"))
+        assertEquals(source, command(root, "rev-parse", "task"))
+    }
+
+    @Test fun modifiedCandidateCannotBePromotedAndIsKept() {
+        val request = request()
+        val runner = StepRunner { _, path, _ ->
+            Path.of(path, "left").toFile().writeText("подмена")
+            Outcome.success(Completed(0, emptyList(), emptyList()))
+        }
+        val result = assertIs<Outcome.Failure>(apply(request, runner))
+        assertUntouched()
+        assertTrue(Path.of(request.worktree).toFile().exists())
+        assertTrue(result.warnings.isNotEmpty())
+    }
+
+    @Test fun generatedUntrackedOutputIsPreservedWithoutBlockingVerifiedCommit() {
+        val request = request()
+        val runner = StepRunner { _, path, _ ->
+            Path.of(path, "check-report.txt").toFile().writeText("важный отчёт")
+            Outcome.success(Completed(0, emptyList(), emptyList()))
+        }
+        val result = assertIs<Outcome.Success<PlanIntegration.Verified>>(apply(request, runner))
+        assertEquals(result.value.commit, head())
+        assertEquals("важный отчёт", Path.of(request.worktree, "check-report.txt").toFile().readText())
+        assertTrue(result.warnings.isNotEmpty())
+        assertEquals(source, command(root, "rev-parse", "task"))
+    }
+
+    @Test fun replaceObjectsCannotSubstituteTheApprovedSource() {
+        command(root, "replace", source, base)
+        val request = request()
+        val actualFiles = StepRunner { _, path, _ ->
+            assertEquals("1", Path.of(path, "right").toFile().readText())
+            Outcome.success(Completed(0, emptyList(), emptyList()))
+        }
+        val result = assertIs<Outcome.Success<PlanIntegration.Verified>>(apply(request, actualFiles))
+        assertEquals(result.value.commit, head())
+        assertEquals(source, command(root, "--no-replace-objects", "merge-base", source, head()))
+    }
+
+    @Test fun existingCandidateRefCannotBeOverwritten() {
+        val request = request()
+        command(root, "update-ref", request.reference, base)
+        assertIs<Outcome.Failure>(apply(request))
+        assertUntouched()
+        assertEquals(base, command(root, "rev-parse", request.reference))
+        assertEquals(JsonString("BLOCKED"), records.last()["state"])
+    }
+
+    @Test fun failedOrUnavailableRequiredCheckNeverPasses() {
+        val failed = StepRunner { _, _, _ -> Outcome.success(Completed(3, listOf("ошибка"), emptyList())) }
+        assertIs<Outcome.Failure>(apply(runner = failed))
+        assertEquals(JsonString("FAILED"), records.last()["state"])
+        val unavailable = StepRunner { _, _, _ -> Outcome.failure(DiagCode.PROCESS_TIMEOUT, "тайм-аут") }
+        assertIs<Outcome.Failure>(apply(runner = unavailable))
+        assertEquals(JsonString("INCOMPLETE"), records.last()["state"])
+        assertUntouched()
+    }
+
+    @Test fun storageFailureBeforeCreationOrPromotionPreventsIntegration() {
+        for (failAt in listOf("PREPARING", "CHECKING", "VERIFIED")) {
+            val request = request()
+            assertIs<Outcome.Failure>(apply(request, save = {
+                if (it["state"] == JsonString(failAt)) Outcome.failure(DiagCode.STORAGE_IO_FAILED, "диск недоступен")
+                else persist(it)
+            }))
+            assertUntouched()
+            assertFalse(Path.of(request.worktree).toFile().exists())
+        }
+    }
+
+    @Test fun missingRequiredProfileDirtyRootAndWithdrawnAuthorizationBlockIntegration() {
+        assertIs<Outcome.Failure>(apply(checks = null))
+        assertIs<Outcome.Failure>(apply(checks = profile.copy(levels = mapOf(VerifyLevel.NORMAL to listOf(
+            profile.levels.getValue(VerifyLevel.NORMAL).single().copy(required = false))))))
+        assertIs<Outcome.Failure>(apply(authorize = { Outcome.failure(DiagCode.CANCELLED_BY_USER, "остановлено") }))
+        assertTrue(records.isEmpty())
+        write("new-local-file", "не трогать")
+        assertIs<Outcome.Failure>(apply())
+        assertTrue(records.isEmpty())
+        assertEquals(base, head())
+        assertEquals("не трогать", dir.resolve("repo/new-local-file").toFile().readText())
+    }
+
+    @Test fun restartRetriesActualCodeAndDoesNotTrustStoredPassedReport() {
+        var calls = 0
+        val runner = StepRunner { _, _, _ -> calls++; Outcome.success(Completed(0, emptyList(), emptyList())) }
+        var authorized = true
+        val pausedRunner = StepRunner { _, _, _ -> authorized = false; runner.run(emptyList(), root, kotlin.time.Duration.ZERO) }
+        assertIs<Outcome.Failure>(apply(runner = pausedRunner, authorize = {
+            if (authorized) Outcome.success(Unit) else Outcome.failure(DiagCode.CANCELLED_BY_USER, "пауза")
+        }))
+        assertEquals(JsonString("BLOCKED"), store.read("integration").valueOrNull()?.content?.get("state"))
+        assertUntouched()
+        val result = assertIs<Outcome.Success<PlanIntegration.Verified>>(apply(runner = runner)).value
+        assertEquals(2, calls)
+        // Имитация перезапуска после fast-forward, но до события TASK_MERGED.
+        base = result.commit
+        val repeated = assertIs<Outcome.Success<PlanIntegration.Verified>>(apply(runner = runner)).value
+        assertEquals(3, calls)
+        assertEquals(base, repeated.commit)
+        assertEquals(base, head())
+    }
+    @Test fun evidenceCorpusRejectsForeignBindingUnknownStateAndFutureVersion() {
+        val root = System.getProperty("dpai.repoRoot") ?: error("нет dpai.repoRoot")
+        val input = Path.of(root, "tests/data/integration-check/preparing.json").toFile().readText()
+        val fixture = assertIs<JsonObject>(JsonParser().parse(input).valueOrNull())
+        val value = JsonObject(fixture.fields + mapOf("project" to JsonString(project.value), "task" to JsonString(task.value)))
+        assertIs<Outcome.Success<JsonObject>>(PlanIntegration.readEvidence(value, project, task))
+        assertIs<Outcome.Failure>(PlanIntegration.readEvidence(value, project, ids.next(IdKinds.TASK)))
+        assertIs<Outcome.Failure>(PlanIntegration.readEvidence(JsonObject(value.fields + ("state" to JsonString("NEW"))), project, task))
+        val future = assertIs<Outcome.Failure>(PlanIntegration.readEvidence(JsonObject(value.fields + ("version" to JsonNumber.of(2))), project, task))
+        assertTrue(future.errors.any { it.code == DiagCode.FORMAT_VERSION_NEWER })
+        assertIs<Outcome.Failure>(PlanIntegration.readEvidence(JsonObject(value.fields + ("state" to JsonString("VERIFIED"))), project, task))
+    }
+
+}

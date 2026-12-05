@@ -60,6 +60,9 @@ enum class GitOp(val level: ActionLevel) {
     API_COMMIT_TREE(ActionLevel.REVERSIBLE), API_COMMIT_SHAPE(ActionLevel.READ),
     /** Продвигает только именованную ветку с ожидаемого исходного коммита. */
     API_ADVANCE_BRANCH(ActionLevel.REVERSIBLE),
+    /** D-228: проверка объединения в отдельном detached-дереве и продвижение точного кандидата. */
+    INTEGRATION_WORKTREE(ActionLevel.REVERSIBLE), INTEGRATION_MERGE(ActionLevel.REVERSIBLE),
+    INTEGRATION_PIN(ActionLevel.REVERSIBLE), INTEGRATION_ADVANCE(ActionLevel.REVERSIBLE),
     ;
 
     /** Прежние признаки для вызывающего кода, вычисляются из единого уровня. */
@@ -92,6 +95,15 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
         }
         val need = ARITY.getValue(op)
         if (args.size !in need) return Outcome.failure(DiagCode.VALUE_INVALID, "у ${op.name} аргументов ${need.first}…${need.last}, дано ${args.size}", worktree)
+        val integrationHash = when (op) {
+            GitOp.INTEGRATION_WORKTREE, GitOp.INTEGRATION_PIN -> args.last()
+            GitOp.INTEGRATION_MERGE, GitOp.INTEGRATION_ADVANCE -> args.single()
+            else -> null
+        }
+        if (integrationHash != null && !integrationHash.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}")))
+            return Outcome.failure(DiagCode.VALUE_INVALID, "интеграция требует точный хеш коммита")
+        if (op == GitOp.INTEGRATION_PIN && !args.first().matches(Regex("refs/dpai/integration/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+")))
+            return Outcome.failure(DiagCode.VALUE_INVALID, "свидетельство интеграции сохраняется только в своём пространстве ссылок")
         if (op == GitOp.DIFF_FILES && !args.first().matches(Regex("[a-fA-F0-9]{40}|[a-fA-F0-9]{64}")))
             return Outcome.failure(DiagCode.VALUE_INVALID, "diff требует точный хеш коммита")
         if (op == GitOp.API_TREE_DIFF && args.any { !it.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}")) })
@@ -135,6 +147,10 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
             GitOp.COMMIT -> listOf("commit", "--no-verify", "-F", "-")
             GitOp.BRANCH_CREATE -> listOf("branch", "--") + args
             GitOp.WORKTREE_ADD -> listOf("worktree", "add", "-b", args[1], "--", args[0]) + args.drop(2)
+            GitOp.INTEGRATION_WORKTREE -> listOf("worktree", "add", "--detach", "--", args.first(), args.last())
+            GitOp.INTEGRATION_PIN -> listOf("update-ref", "--no-deref", "--create-reflog", args.first(), args.last(), "0".repeat(args.last().length))
+            GitOp.INTEGRATION_MERGE -> listOf("merge", "--no-ff", "--no-edit", "--no-gpg-sign", "--no-autostash", "--") + args
+            GitOp.INTEGRATION_ADVANCE -> listOf("merge", "--ff-only", "--no-edit", "--no-gpg-sign", "--no-autostash", "--") + args
             GitOp.WORKTREE_REMOVE -> listOf("worktree", "remove", "--", args.single())
             GitOp.MERGE -> listOf("merge", "--no-ff", "--no-edit", "--") + args
             GitOp.MERGE_ABORT -> listOf("merge", "--abort")
@@ -147,8 +163,9 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
         }
         val read = (if (op in READ_ONLY) READ_OPTIONS else emptyList()) + if (op in setOf(GitOp.DIFF_FILES, GitOp.API_ADD)) listOf("--literal-pathspecs") else emptyList()
         val paths = if (op in PATH_OUTPUT) UNQUOTED_PATHS else emptyList()
-        val objects = if (op in setOf(GitOp.API_STATUS, GitOp.API_DIFF, GitOp.API_INDEX_DIFF, GitOp.API_UNTRACKED_DIFF,
-            GitOp.API_ADD, GitOp.API_WRITE_TREE, GitOp.API_TREE_DIFF, GitOp.API_COMMIT_TREE, GitOp.API_COMMIT_SHAPE, GitOp.API_ADVANCE_BRANCH))
+        val objects = if (op in setOf(GitOp.REV_PARSE, GitOp.MERGE_BASE, GitOp.API_STATUS, GitOp.API_DIFF, GitOp.API_INDEX_DIFF, GitOp.API_UNTRACKED_DIFF,
+            GitOp.API_ADD, GitOp.API_WRITE_TREE, GitOp.API_TREE_DIFF, GitOp.API_COMMIT_TREE, GitOp.API_COMMIT_SHAPE, GitOp.API_ADVANCE_BRANCH,
+            GitOp.INTEGRATION_WORKTREE, GitOp.INTEGRATION_MERGE, GitOp.INTEGRATION_PIN, GitOp.INTEGRATION_ADVANCE))
             listOf("--no-replace-objects") else emptyList()
         return Outcome.success(listOf(git) + read + objects + HARDENING + paths + listOf("-C", worktree) + tail)
     }
@@ -185,6 +202,8 @@ class GitCommands(private val approvals: ApprovalLedger, private val git: String
          * проверка проекта — отдельный шаг профиля (этап 10), а не побочный эффект коммита.
          */
         private val ARITY: Map<GitOp, IntRange> = mapOf(
+            GitOp.INTEGRATION_WORKTREE to 2..2, GitOp.INTEGRATION_MERGE to 1..1,
+            GitOp.INTEGRATION_PIN to 2..2, GitOp.INTEGRATION_ADVANCE to 1..1,
             GitOp.API_ADVANCE_BRANCH to 3..3,
             GitOp.DIFF_FILES to 2..51,
             GitOp.API_STATUS to 0..0, GitOp.API_DIFF to 0..0, GitOp.API_INDEX_DIFF to 0..0, GitOp.API_UNTRACKED_DIFF to 1..1, GitOp.API_ADD to 1..500, GitOp.API_WRITE_TREE to 0..0, GitOp.API_TREE_DIFF to 2..2, GitOp.API_COMMIT_TREE to 3..3, GitOp.API_COMMIT_SHAPE to 1..1,

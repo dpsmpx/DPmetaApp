@@ -520,4 +520,14 @@
     <string name="ui_task_reviews">Ревью</string>
     <string name="ui_operation_output">Вывод команды</string>
     <string name="ui_latest_pr">Последний PR</string>
+    <string name="integration_check_title">Проверка объединения</string>
+    <string name="integration_check_explanation">Отчёт относится к кандидату объединения. Факт принятого слияния указан в истории задачи. После перезапуска незавершённую попытку нужно повторить.</string>
+    <string name="integration_check_empty">Проверка объединения ещё не запускалась.</string>
+    <string name="integration_check_preparing">Подготовка кандидата</string>
+    <string name="integration_check_running">Проверка кандидата</string>
+    <string name="integration_check_verified">Проверки кандидата прошли</string>
+    <string name="integration_check_failed">Объединённый код не прошёл проверки</string>
+    <string name="integration_check_incomplete">Обязательная проверка недоступна</string>
+    <string name="integration_check_blocked">Продвижение ветки остановлено</string>
+    <string name="integration_check_details">Ветка: %1$s\nИсходный HEAD: %2$s\nКоммит задачи: %3$s\nКандидат: %4$s\nSHA-256 отчёта: %5$s\nСсылка кандидата: %6$s</string>
 </resources>

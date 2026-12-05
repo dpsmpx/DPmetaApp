@@ -206,6 +206,7 @@ fun TaskSheet(
                         if (d.reviews.isNotEmpty()) ReviewsSection(d.reviews)
                     }
                 }
+                if (d.policy.integrateDependencies) TaskIntegrationSection(model, task)
                 ChangesSection(model, task)
                 TaskCommunicationSection(model, task, canPropose = d.state !in setOf("DONE", "FAILED", "CANCELLED"))
                 GitHubSendSection(model, task, title, d.objective, d.reviews.map { "Ревью ${it.label}: ${it.verdict}" })
