@@ -91,10 +91,10 @@ class AutomationSourcesTest {
         config.writeText("[project]\nname = \"sample\"\n[tool.pytest.ini_options]\n")
         dir.resolve("tests").toFile().mkdir()
         val tree = LocalTree(dir)
-        val pytest = ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK)!!.steps.single().command
+        val pytest = ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK)!!.resolve(emptyMap()).valueOrNull()!!.steps.single().command
         assertEquals(listOf("python3", "-m", "pytest", "-q"), pytest)
         config.writeText("[project]\nname = \"sample\"\n")
-        val unittest = ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK, TargetPlatform.WINDOWS)!!.steps.single().command
+        val unittest = ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK, TargetPlatform.WINDOWS)!!.resolve(emptyMap()).valueOrNull()!!.steps.single().command
         assertEquals(listOf("python", "-c"), unittest.take(2))
         assertTrue("countTestCases()" in unittest[2])
         assertEquals("tests", unittest.last())
@@ -203,7 +203,7 @@ class AutomationSourcesTest {
         val config = dir.resolve("pytest.toml").toFile()
         config.writeText("[pytest]")
         val tree = LocalTree(dir)
-        assertEquals(listOf("python3", "-m", "pytest", "-q"), ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK)!!.steps.single().command)
+        assertEquals(listOf("python3", "-m", "pytest", "-q"), ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK)!!.resolve(emptyMap()).valueOrNull()!!.steps.single().command)
         config.delete()
         dir.resolve("sample.py").toFile().writeText("pass")
         dir.resolve("test").toFile().mkdir()
@@ -261,16 +261,17 @@ class AutomationSourcesTest {
         }
     }
 
-    @Test fun pythonIgnoresUnmarkedEnvironmentsAndDirectoriesNamedAsMetadata() {
+    @Test fun pythonChoicesDoNotRevealWhetherAnEnvironmentExists() {
         dir.resolve("sample.py").toFile().writeText("pass")
         dir.resolve(".venv").toFile().mkdir()
         dir.resolve("venv/pyvenv.cfg").toFile().mkdirs()
         val profile = ProjectProfileDefaults.default(LocalTree(dir), ManualProfileKind.CHECK)!!
-        assertEquals(emptyList(), profile.params)
-        assertEquals("python3", profile.steps.single().command.first())
+        val hidden = LocalTree(dir, ApiProjectFiles::hidden)
+        assertEquals(profile, ProjectProfileDefaults.default(hidden, ManualProfileKind.CHECK))
+        assertEquals("python3", profile.resolve(emptyMap()).valueOrNull()!!.steps.single().command.first())
     }
 
-    @Test fun pythonEnvironmentChoiceIsAdvertisedAndChangesProfileRevision() {
+    @Test fun pythonEnvironmentChoiceIsAdvertisedWithoutReadingEnvironmentMetadata() {
         dir.resolve("pytest.ini").toFile().writeText("[pytest]")
         dir.resolve(".venv").toFile().mkdir()
         val tree = LocalTree(dir)
@@ -281,8 +282,8 @@ class AutomationSourcesTest {
         val before = definition()
         dir.resolve(".venv/pyvenv.cfg").toFile().writeText("version = 3.12")
         val after = definition()
-        assertNotEquals(before.revision, after.revision)
-        assertEquals(listOf("python3", "./.venv/bin/python"), after.parameters.single().choices)
+        assertEquals(before.revision, after.revision)
+        assertEquals(listOf("python3", "./.venv/bin/python", "./venv/bin/python"), after.parameters.single().choices)
         assertEquals("python3", after.parameters.single().defaultValue)
     }
 
