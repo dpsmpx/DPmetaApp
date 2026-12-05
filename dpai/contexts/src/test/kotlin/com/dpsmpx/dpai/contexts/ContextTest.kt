@@ -193,6 +193,10 @@ class ContextTest {
         )
         fun parse(o: JsonObject) = com.dpsmpx.dpai.core.serialization.JsonParser().parse(com.dpsmpx.dpai.core.serialization.CanonicalJson.write(o)).valueOrNull() as JsonObject
         assertEquals(h, ContextCodec.readHandoff(parse(h.toJson())).valueOrNull())
+        val bound = h.copy(fileBinding = CliFileBinding("a".repeat(64), listOf("src/large.log")))
+        assertEquals(bound, ContextCodec.readHandoff(parse(bound.toJson())).valueOrNull())
+        assertFalse("src/large.log" in bound.asSource().content, "ссылка не выводится до сверки")
+        assertTrue(h.hash != bound.hash)
         val v2 = h.copy(relevantFiles = emptyList(), summary = null)
         assertEquals(v2, ContextCodec.readHandoff(parse(v2.toJson(2))).valueOrNull())
         // Поле v3 в документе v2 — чужое поле, а не тихо принятое.

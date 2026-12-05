@@ -1,5 +1,6 @@
 package com.dpsmpx.dpai.orchestrator
 
+import com.dpsmpx.dpai.contexts.CliFileBinding
 import com.dpsmpx.dpai.core.clock.Timestamp
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.DiagnosticCollector
@@ -16,7 +17,8 @@ import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.core.serialization.JsonValue
 
 /** Сообщение в сессию, ждущее конца хода (D-60): текст человека, модель и усилие запроса. */
-data class QueuedMessage(val text: String, val at: Timestamp, val model: String? = null, val effort: String? = null, val id: OperationId? = null)
+data class QueuedMessage(val text: String, val at: Timestamp, val model: String? = null, val effort: String? = null,
+                         val id: OperationId? = null, val fileBinding: CliFileBinding? = null)
 
 /**
  * Очередь сообщений задачи — документ `dpai.task-queued` v2 (D-60): ход
@@ -25,7 +27,7 @@ data class QueuedMessage(val text: String, val at: Timestamp, val model: String?
  */
 object QueuedMessages {
     const val FORMAT = "dpai.task-queued"
-    const val VERSION = 2
+    const val VERSION = 3
     const val MAX = 20
     internal const val LEGACY_PENDING = "в очереди: уйдёт в сессию после текущего хода, ход не прерывается"
     internal const val DELIVERED = "сообщение из очереди отправлено в сессию"
@@ -35,7 +37,7 @@ object QueuedMessages {
 
     fun toJson(list: List<QueuedMessage>): JsonObject = JsonObject(
         linkedMapOf(
-            *FormatHeader.write(FORMAT, VERSION),
+            *FormatHeader.write(FORMAT, if (list.any { it.fileBinding != null }) VERSION else 2),
             "messages" to JsonArray(
                 list.map { m ->
                     JsonObject(
@@ -43,6 +45,7 @@ object QueuedMessages {
                             m.model?.let { put("model", JsonString(it)) }
                             m.effort?.let { put("effort", JsonString(it)) }
                             m.id?.let { put("id", JsonString(it.value)) }
+                            m.fileBinding?.let { put("fileBinding", it.json()) }
                         },
                     )
                 },
@@ -71,10 +74,13 @@ object QueuedMessages {
                 val id = if (version == 1) null else r.optString("id")?.let { value ->
                     IdKinds.OPERATION.parse(value).valueOrNull() ?: null.also { d.error(DiagCode.ID_INVALID, "ожидался OperationId", "$.messages[$i].id") }
                 }
+                val binding = if (version >= 3 && r.has("fileBinding")) r.obj("fileBinding")?.let { CliFileBinding.read(it) } else null
+                if (binding != null && binding.paths.size > CliFileBinding.MAX_MESSAGE_PATHS)
+                    d.error(DiagCode.VALUE_INVALID, "слишком много ссылок в сообщении", "$.messages[$i].fileBinding")
                 if (id != null && !seen.add(id)) d.error(DiagCode.VALUE_INVALID, "повтор id сообщения", "$.messages[$i].id")
                 if (text != null && text.isBlank()) d.error(DiagCode.VALUE_INVALID, "пустое сообщение очереди", "$.messages[$i].text")
                 r.finish()
-                if (text != null && at != null) QueuedMessage(text, at, model, effort, id) else null
+                if (text != null && at != null) QueuedMessage(text, at, model, effort, id, binding) else null
             }
         }
         f.finish()

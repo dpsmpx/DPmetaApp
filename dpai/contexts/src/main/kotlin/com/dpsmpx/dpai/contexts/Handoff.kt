@@ -65,10 +65,11 @@ data class Handoff(
     val createdAt: Timestamp,
     val relevantFiles: List<String> = emptyList(),
     val summary: String? = null,
+    val fileBinding: CliFileBinding? = null,
 ) {
     val hash: ContentHash get() = Hashing.sha256(toJson().fields.filterKeys { it != "hash" }.let(::JsonObject))
 
-    fun toJson(): JsonObject = toJson(VERSION)
+    fun toJson(): JsonObject = toJson(if (fileBinding == null) 3 else VERSION)
 
     /** Документ в виде формата [format]: handoff v1 сверяется со своим хешем (`ContextCodec`). */
     internal fun toJson(format: Int): JsonObject {
@@ -89,6 +90,7 @@ data class Handoff(
                     put("relevantFiles", list(relevantFiles))
                     put("summary", opt(summary))
                 }
+                if (format >= 4) put("fileBinding", requireNotNull(fileBinding).json())
             },
         )
         return JsonObject(LinkedHashMap(body.fields).apply { put("hash", JsonString(Hashing.sha256(body).toString())) })
@@ -140,7 +142,7 @@ data class Handoff(
          * причины `VERIFICATION_FAILED`, `CONTEXT_OVERFLOW` (D-40); v1 и v2
          * читаются.
          */
-        const val VERSION = 3
+        const val VERSION = 4
     }
 }
 
