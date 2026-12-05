@@ -35,7 +35,7 @@ object ProjectProfileDefaults {
             platform == TargetPlatform.WINDOWS && "gradlew.bat" in root -> listOf("cmd.exe", "/c", "gradlew.bat", if (kind == ManualProfileKind.CHECK) "check" else "assemble")
             platform == TargetPlatform.POSIX && "gradlew" in root -> listOf("sh", "gradlew", if (kind == ManualProfileKind.CHECK) "check" else "assemble")
             "gradlew" in root || "gradlew.bat" in root -> return null
-            PYTHON_MARKERS.any { it in root } || root.any { it.endsWith(".py") || it.endsWith(".pyw") } || pytestConfigured(tree, root) -> {
+            PYTHON_MARKERS.any { it in root } || root.any { it.endsWith(".py") } || pytestConfigured(tree, root) -> {
                 val python = if (platform == TargetPlatform.WINDOWS) "python" else "python3"
                 val testDirs = listOf("tests", "test").filter { name -> entries.any { it.dir && it.name == name } }
                 val tests = testDirs.ifEmpty { listOf(".") }
