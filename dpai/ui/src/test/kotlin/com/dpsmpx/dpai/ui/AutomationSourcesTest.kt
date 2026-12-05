@@ -205,7 +205,7 @@ class AutomationSourcesTest {
         val tree = LocalTree(dir)
         assertEquals(listOf("python3", "-m", "pytest", "-q"), ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK)!!.steps.single().command)
         config.delete()
-        dir.resolve("sample.pyw").toFile().writeText("pass")
+        dir.resolve("sample.py").toFile().writeText("pass")
         dir.resolve("test").toFile().mkdir()
         dir.resolve("tests").toFile().mkdir()
         val check = ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK)!!.steps.single().command
