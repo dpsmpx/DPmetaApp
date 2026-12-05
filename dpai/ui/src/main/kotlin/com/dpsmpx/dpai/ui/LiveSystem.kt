@@ -126,6 +126,7 @@ class LiveSystem(
     private val automationGate: com.dpsmpx.dpai.automation.AutomationGate = com.dpsmpx.dpai.automation.AutomationGate.NONE,
     private val contextProfile: () -> Outcome<com.dpsmpx.dpai.contexts.ContextProfile> = { Outcome.success(com.dpsmpx.dpai.contexts.ContextProfile()) },
     private val contextSources: (com.dpsmpx.dpai.tasks.TaskRecord, String?) -> Outcome<List<com.dpsmpx.dpai.contexts.ContextSource>> = { _, _ -> Outcome.success(emptyList()) },
+    private val chatFileReferences: ((com.dpsmpx.dpai.core.ids.TaskId, com.dpsmpx.dpai.git.Worktree, com.dpsmpx.dpai.contexts.ContextProfile, com.dpsmpx.dpai.contexts.CliFileBinding) -> Outcome<Unit>)? = null,
 ) : ControlView, AutoCloseable {
     override val mode: String = "контроллер"
     private val ids = IdGenerator(clock, random)
@@ -268,7 +269,7 @@ class LiveSystem(
                 chatArtifactRevision = projectTarget?.let { target -> { task, tree, profile ->
                     WorkspaceLocation.task(project, task, tree).contextRevision(project, target, profile.revision)
                 } }, apiTarget = projectTarget?.let { TargetSlot(it.id, emptySet(), it.sessions.coerceIn(TargetForm.SESSIONS), it.label) },
-                economy = project.economy)
+                economy = project.economy, chatFileReferences = chatFileReferences)
         } else {
             ProjectConfig(HOME_PROJECT, null, null, null)
         }

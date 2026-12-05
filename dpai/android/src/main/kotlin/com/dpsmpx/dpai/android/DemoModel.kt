@@ -173,6 +173,16 @@ class DemoModel(
                             val target = targets.firstOrNull { it.id == p?.target }
                             if (p == null || context == null || target == null) Outcome.success(emptyList())
                             else ProjectContexts.native(context, p, target, task, path)
+                        },
+                        chatFileReferences = { task, tree, profile, binding ->
+                            val current = p?.let { project -> controller.projects().projects.firstOrNull { it.project == project.project } }
+                            val target = current?.let { project -> controller.targets().firstOrNull { it.id == project.target } }
+                            if (current == null || target == null || context == null) {
+                                Outcome.failure(DiagCode.STATE_CONFLICT, "место файловых ссылок недоступно")
+                            } else {
+                                val place = ChatProjectFiles(current, target, WorkspaceLocation.task(current, task, tree), profile)
+                                verifyBoundChatReferences(context, place, binding)
+                            }
                         })
                 }
                 contoursFor = all

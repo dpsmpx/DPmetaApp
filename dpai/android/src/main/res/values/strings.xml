@@ -436,6 +436,7 @@
     <string name="cli_queue_title">Очередь сообщений</string>
     <string name="cli_queue_count">В очереди (%1$d)</string>
     <string name="cli_queue_empty">Ожидающих сообщений нет</string>
+    <string name="cli_queue_bound_files">Живых ссылок: %1$d. Для нового выбора отмените отправку.</string>
     <string name="cli_queue_problem">Очередь недоступна</string>
     <string name="cli_queue_unavailable">Очередь не прочитана или изменилась. Автоматическая отправка остановлена, исходный документ сохранён. Нужна проверка данных очереди.</string>
     <string name="cli_queue_withdraw">Отменить отправку</string>

@@ -1062,13 +1062,13 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
         val draft = text
         val name = modelName.ifEmpty { null }
         val depth = effort.ifEmpty { null }
-        send({ key -> when (val message = attachments.cliMessage(draft, afterCurrent, fresh) { place, entries ->
+        send({ key -> when (val message = attachments.cliSubmission(draft) { place, entries ->
             verifyChatReferences(app, place, entries)
         }) {
             is Outcome.Failure -> message
             is Outcome.Success -> Outcome.success(Command.SendToSession(
-                screen.session, message.value.takeIf { it.isNotBlank() }, name, depth, fresh = fresh, key = key,
-                afterCurrent = !fresh && afterCurrent))
+                screen.session, message.value.text.takeIf { it.isNotBlank() }, name, depth, fresh = fresh, key = key,
+                afterCurrent = !fresh && afterCurrent, fileBinding = message.value.binding))
         } }) { text = ""; Drafts.set(draftKey, null); attachments.clear() }
     }
     if (showQueue) {
@@ -1088,6 +1088,10 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
                             val message = screen.queued[index]
                             Column {
                                 Text(Redactor.STANDARD.redact(message.text), maxLines = 5, overflow = TextOverflow.Ellipsis)
+                                message.fileBinding?.let { binding ->
+                                    Text(stringResource(R.string.cli_queue_bound_files, binding.paths.size),
+                                        style = MaterialTheme.typography.labelSmall)
+                                }
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     fun withdraw(restore: Boolean) {
                                         send({ key -> Outcome.success(Command.WithdrawQueuedMessage(screen.session, revision, index, key)) },
@@ -1099,7 +1103,7 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
                                             }
                                         }
                                     }
-                                    if (canRestore) TextButton(enabled = !busy, onClick = { withdraw(true) }) {
+                                    if (canRestore && message.fileBinding == null) TextButton(enabled = !busy, onClick = { withdraw(true) }) {
                                         Text(stringResource(R.string.chat_return_to_draft))
                                     }
                                     TextButton(enabled = !busy, onClick = { withdraw(false) }) {

@@ -67,8 +67,9 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew --console=plain \
+            :dpai:contexts:test --tests 'com.dpsmpx.dpai.contexts.ContextTest' \
             :dpai:orchestrator:test --tests 'com.dpsmpx.dpai.orchestrator.TaskChatTest' \
-            :dpai:tests:integration:test --tests 'com.dpsmpx.dpai.tests.integration.SessionCommandsTest' \
+            :dpai:tests:integration:test --tests 'com.dpsmpx.dpai.tests.integration.SessionCommandsTest' --tests 'com.dpsmpx.dpai.tests.integration.ControlApiTest' \
             :dpai:android:testDebugUnitTest --tests 'com.dpsmpx.dpai.android.ChatFileAttachmentsTest'
       - name: Restore Robolectric image downloads
         id: robolectric-cache

@@ -443,6 +443,7 @@
     <string name="cli_queue_title">Message queue</string>
     <string name="cli_queue_count">Queued (%1$d)</string>
     <string name="cli_queue_empty">No pending messages</string>
+    <string name="cli_queue_bound_files">Live file references: %1$d. Cancel sending to select files again.</string>
     <string name="cli_queue_problem">Queue unavailable</string>
     <string name="cli_queue_unavailable">The queue could not be read or has changed. Automatic sending is stopped and the original document is preserved. The queue data needs review.</string>
     <string name="cli_queue_withdraw">Cancel send</string>
