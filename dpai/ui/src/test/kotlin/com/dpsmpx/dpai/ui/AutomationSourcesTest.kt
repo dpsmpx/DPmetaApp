@@ -236,6 +236,56 @@ class AutomationSourcesTest {
         assertEquals(setOf(ManualNeed.ANDROID_SDK), ProjectProfileDefaults.default(tree, ManualProfileKind.BUILD)!!.needs)
     }
 
+    @Test fun pythonOffersExplicitInterpreterChoiceForBothPlatforms() {
+        dir.resolve("pyproject.toml").toFile().writeText("[tool.pytest.ini_options]")
+        for (name in listOf(".venv", "venv")) {
+            dir.resolve(name).toFile().mkdir()
+            dir.resolve("$name/pyvenv.cfg").toFile().writeText("version = 3.12")
+        }
+        val tree = LocalTree(dir)
+        for (kind in listOf(ManualProfileKind.BUILD, ManualProfileKind.CHECK)) {
+            for (platform in TargetPlatform.entries) {
+                val profile = ProjectProfileDefaults.default(tree, kind, platform)!!
+                val system = if (platform == TargetPlatform.WINDOWS) "python" else "python3"
+                val suffix = if (platform == TargetPlatform.WINDOWS) "Scripts/python.exe" else "bin/python"
+                val choices = listOf(system, "./.venv/$suffix", "./venv/$suffix")
+                assertTrue(profile.valid)
+                assertEquals(emptySet(), profile.unknownNames)
+                assertEquals(choices, profile.params.single().choices)
+                assertEquals(system, profile.resolve(emptyMap()).valueOrNull()!!.steps.single().command.first())
+                assertEquals(choices[1], profile.resolve(mapOf("PYTHON" to choices[1])).valueOrNull()!!.steps.single().command.first())
+                assertEquals(system, profile.resolve(mapOf("PYTHON" to "unknown")).valueOrNull()!!.steps.single().command.first())
+                val roundTrip = ManualProfile.read(profile.toJson())
+                assertEquals(profile, roundTrip)
+            }
+        }
+    }
+
+    @Test fun pythonIgnoresUnmarkedEnvironmentsAndDirectoriesNamedAsMetadata() {
+        dir.resolve("sample.py").toFile().writeText("pass")
+        dir.resolve(".venv").toFile().mkdir()
+        dir.resolve("venv/pyvenv.cfg").toFile().mkdirs()
+        val profile = ProjectProfileDefaults.default(LocalTree(dir), ManualProfileKind.CHECK)!!
+        assertEquals(emptyList(), profile.params)
+        assertEquals("python3", profile.steps.single().command.first())
+    }
+
+    @Test fun pythonEnvironmentChoiceIsAdvertisedAndChangesProfileRevision() {
+        dir.resolve("pytest.ini").toFile().writeText("[pytest]")
+        dir.resolve(".venv").toFile().mkdir()
+        val tree = LocalTree(dir)
+        fun definition(): com.dpsmpx.dpai.automation.AutomationDefinition {
+            val profile = ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK)
+            return ManualAutomations.describe(mapOf(ManualProfileKind.CHECK to profile), null, "/project", TargetPlatform.POSIX).first()
+        }
+        val before = definition()
+        dir.resolve(".venv/pyvenv.cfg").toFile().writeText("version = 3.12")
+        val after = definition()
+        assertNotEquals(before.revision, after.revision)
+        assertEquals(listOf("python3", "./.venv/bin/python"), after.parameters.single().choices)
+        assertEquals("python3", after.parameters.single().defaultValue)
+    }
+
     @Test fun changingASavedParameterChoiceChangesTheAdvertisedDefaultAndRevision() {
         val a = ManualAutomations.describe(mapOf(ManualProfileKind.CHECK to profile), null, "/project", TargetPlatform.POSIX).first()
         val b = ManualAutomations.describe(mapOf(ManualProfileKind.CHECK to profile), null, "/project", TargetPlatform.POSIX,
