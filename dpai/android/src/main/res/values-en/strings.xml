@@ -537,4 +537,15 @@
     <string name="integration_check_incomplete">A required check is unavailable</string>
     <string name="integration_check_blocked">Branch advancement blocked</string>
     <string name="integration_check_details">Branch: %1$s\nOriginal HEAD: %2$s\nTask commit: %3$s\nCandidate: %4$s\nReport SHA-256: %5$s\nCandidate reference: %6$s</string>
+    <string name="development_compile_database">C/C++ compilation database</string>
+    <string name="development_android_manifest">Android manifest</string>
+    <string name="development_cpp_dependencies">C/C++ compilation dependencies</string>
+    <string name="development_directory">Compiler working directory; empty means project root</string>
+    <string name="development_count_targets">Targets: %1$s</string>
+    <string name="development_count_dependencies">Dependency edges: %1$s</string>
+    <string name="development_count_added_files">Added prerequisite files: %1$s</string>
+    <string name="development_count_removed_files">Removed prerequisite files: %1$s</string>
+    <string name="development_count_added_edges">Added edges: %1$s</string>
+    <string name="development_count_removed_edges">Removed edges: %1$s</string>
+    <string name="development_cpp_dependencies_help">Select a GCC/Clang .d file and the directory where the compiler ran (for example, build). This compares target prerequisites; build freshness and direct include relationships are not verified.</string>
 </resources>

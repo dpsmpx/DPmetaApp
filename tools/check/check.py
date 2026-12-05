@@ -132,6 +132,7 @@ class Result:
         self.seconds = 0.0
         # Чего проверка не сделала и почему (нет JDK, нет SDK): в --strict — находка (ТЗ, §14).
         self.skipped = []
+        self.logs = []
 
     def add(self, where, msg):
         self.findings.append(f"{where}: {msg}")
@@ -770,7 +771,22 @@ def check_gradle(root, java=None, sdk=None, run=gradle_run):
         # Корень и включённая сборка dpai/ ищут SDK каждая в своём local.properties: один SDK — обеим
         # (иначе :shell ждёт библиотеку dpai/android, которой во включённой сборке нет).
         os.environ["ANDROID_HOME"] = found
-    rc, out = run([os.path.join(root, "gradlew"), "build", "--console=plain"], root)
+    def save_log(name, output):
+        relative = f"build/check/gradle-{name}.log"
+        try:
+            path = os.path.join(root, relative)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8", errors="backslashreplace") as stream:
+                stream.write(output)
+            r.logs.append(relative)
+            return True
+        except OSError as error:
+            r.error = f"полный журнал Gradle не сохранён: {error}"
+            return False
+
+    rc, out = run([os.path.join(root, "gradlew"), "build", "--console=plain", "--stacktrace"], root)
+    if not save_log("build", out):
+        return r
     m = TASKS_DONE.search(out)
     r.scanned = int(m.group(1)) if m else 0
     if rc == 0:
@@ -778,11 +794,15 @@ def check_gradle(root, java=None, sdk=None, run=gradle_run):
         # не упорядочивает задачи корня (DP_AI_Orcestrator:D-121).
         dpai = os.path.join(root, "dpai")
         rc, out = run([os.path.join(dpai, "gradlew"), ":tests:integration:performanceTest",
-                       "--no-parallel", "--max-workers=1", "--console=plain"], dpai)
+                       "--no-parallel", "--max-workers=1", "--console=plain", "--stacktrace"], dpai)
+        if not save_log("performance", out):
+            return r
         if rc != 0:
             out = "Замеры производительности dpai после сборки:\n" + out
     if rc != 0:
-        tail = [l for l in out.strip().split("\n") if l.strip()][-SHOW * 2:]
+        lines = [line for line in out.strip().split("\n") if line.strip()]
+        failure = next((index for index, line in enumerate(lines) if line.startswith("FAILURE:")), None)
+        tail = lines[failure:failure + SHOW * 2] if failure is not None else lines[-SHOW * 2:]
         if TRANSIENT.search(out):
             r.error = "загрузка зависимостей не удалась (сеть, прокси) — сбой окружения, не кода; повторить\n" + tail[-1]
         else:
@@ -1094,6 +1114,8 @@ def report(results, level, verbose, seconds, strict=False):
             errors += 1
             print(f"! {r.id} — сбой проверки")
             print("    " + r.error.strip().split("\n")[-1])
+            for log in r.logs:
+                print(f"    журнал: {log}")
             continue
         if strict:
             r.findings.extend(f"пропуск в --strict — ошибка: {why}" for why in r.skipped)
@@ -1111,6 +1133,9 @@ def report(results, level, verbose, seconds, strict=False):
                 print(f"    … ещё {len(r.findings) - SHOW} (--verbose)")
         else:
             print(f"✓ {r.id} — просмотрено: {r.scanned}")
+        if verbose or r.findings:
+            for log in r.logs:
+                print(f"    журнал: {log}")
     ok = len(results) - failed - errors
     print(f"Итог ({level}, {seconds:.1f} с): пройдено {ok} из {len(results)}"
           + (f", с находками {failed}" if failed else "") + (f", сбоев {errors}" if errors else ""))

@@ -45,6 +45,8 @@ object DevelopmentTools {
         Triple("measurements", "Сравнить замеры", listOf(field("path", "Текущий JSON замеров", true), field("baseline", "Базовый JSON замеров", true))),
         Triple("artifact", "Проверить целостность артефакта", listOf(field("path", "Путь артефакта", true), field("sha256", "Ожидаемый SHA-256", size = 64))),
         Triple("compile_database", "Проверить базу команд C/C++", listOf(field("path", "Путь compile_commands.json", true))),
+        Triple("cpp_dependencies", "Зависимости компиляции C/C++", listOf(field("path", "Путь depfile .d", true),
+            field("baseline", "Путь базового depfile"), field("directory", "Рабочий каталог компилятора; пусто — корень проекта"))),
         Triple("android_manifest", "Проверить Android-манифест", listOf(field("path", "Путь AndroidManifest.xml", true))),
         Triple("duplicates", "Найти одинаковые файлы", emptyList()),
         Triple("symbol", "Исследовать символ через LSP", listOf(field("path", "Сохранённый файл", true), field("sha256", "SHA-256 прочитанного файла", true, 64),
@@ -56,7 +58,7 @@ object DevelopmentTools {
     fun describe(root: String, platform: TargetPlatform, inApp: Boolean): List<AutomationDefinition> = defs.map { (id, title, parameters) ->
         val semantic = id == "symbol"
         AutomationDefinition("development.$id", title, purpose(id), AutomationSource.DEVELOPMENT,
-            if (id in setOf("diagnostics", "tests", "quality", "measurements", "artifact", "compile_database", "android_manifest")) AutomationCategory.CHECK else AutomationCategory.REPOSITORY,
+            if (id in setOf("diagnostics", "tests", "quality", "measurements", "artifact", "compile_database", "cpp_dependencies", "android_manifest")) AutomationCategory.CHECK else AutomationCategory.REPOSITORY,
             Hashing.sha256("DevelopmentTools:1:$id").hex, ActionLevel.READ, listOf(root), AutomationInvocation.DIRECT,
             !semantic || inApp, reason = if (semantic && !inApp) "семантическая служба редактора доступна в Linux приложения; на SSH используйте настроенный профиль анализатора" else null,
             parameters = parameters, platforms = setOf(platform), timeoutSeconds = 60, remote = !semantic,
@@ -75,6 +77,7 @@ object DevelopmentTools {
         "measurements" -> "Сравнить dpai.measurements v1 только при одинаковых методике, среде и единицах; commit и входные хеши обязательны."
         "artifact" -> "SHA-256 и размер артефакта до 64 МиБ, сравнение с ожидаемой суммой. Не подтверждает подпись и установку."
         "compile_database" -> "Исходники текущего дерева и варианты CMake из compile_commands.json. Команды и флаги не передаются и не исполняются."
+        "cpp_dependencies" -> "Зависимости целей из .d GCC/Clang и сравнение с базой. Каталог компилятора задаёт координаты имён. Команды не выполняются; свежесть и прямой граф include не подтверждаются."
         "android_manifest" -> "Объявленные SDK, разрешения и компоненты intent-filter без android:exported. Анализ указанного XML без запуска Gradle."
         "duplicates" -> "Точные повторы целых текстовых файлов; не доказывает семантическую эквивалентность и ненужность кода."
         "symbol" -> "find_symbol_impact: symbols/definition/references/call hierarchy действующей LSP для точного сохранённого текста. Нет службы — явный отказ."
@@ -161,6 +164,20 @@ object DevelopmentTools {
                             "note" to json("Хеш фактически прочитанных байтов; подпись, запуск и установка проверяются отдельным инструментом.")))
                     }
                 }
+            }
+            "cpp_dependencies" -> {
+                fun depfile(path: String) = read(path, CompilerDependencies.MAX_CHARS.toLong()).then {
+                    val hash = Hashing.sha256(it)
+                    TextFile.decode(it, CompilerDependencies.MAX_CHARS.toLong()).map { text -> CompilerDependencies.Input(text, hash) }
+                }
+                val current = when (val r = depfile(input.getValue("path"))) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
+                val baseline = input["baseline"]?.let { when (val r = depfile(it)) { is Outcome.Failure -> return r; is Outcome.Success -> r.value } }
+                progress(Phase.ANALYZE, 0)
+                CompilerDependencies.report(current, baseline, root, input["directory"] ?: root, platform,
+                    { (tree as? ContextTree)?.profile?.canRead(it) ?: true }, ::stop)
+                    .map { JsonObject(it.fields + mapOf("path" to json(input.getValue("path")),
+                        "baselinePath" to (input["baseline"]?.let(::json) ?: JsonNull),
+                        "workingDirectory" to json(input["directory"] ?: "."))) }
             }
             "compile_database", "android_manifest" -> {
                 val path = input.getValue("path")

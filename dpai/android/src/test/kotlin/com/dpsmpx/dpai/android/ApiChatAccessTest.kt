@@ -10,9 +10,11 @@ class ApiChatAccessTest {
     @Test fun fileAndProcessCapabilitiesApplyToDirectAndCatalogRoutes() {
         assertFalse(ApiChatAccess.TEXT.tool("read_file"))
         assertFalse(ApiChatAccess.TEXT.automation("context.task"))
+        assertFalse(ApiChatAccess.TEXT.automation("development.cpp_dependencies"))
         for (access in listOf(ApiChatAccess.READ, ApiChatAccess.EDIT)) {
             assertTrue(access.tool("read_file"))
             assertTrue(access.automation("development.android_manifest"))
+            assertTrue(access.automation("development.cpp_dependencies"))
             assertTrue(access.tool("run_automation"))
             assertFalse(access.tool("run_profile"))
             assertFalse(access.tool("run_workflow"))

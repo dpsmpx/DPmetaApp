@@ -58,7 +58,8 @@ internal object PlatformReports {
         ))
     }
 
-    private fun relativeSource(root: String, directory: String, source: String, platform: TargetPlatform): String? {
+    internal fun relativeSource(root: String, directory: String, source: String, platform: TargetPlatform,
+        permitted: (String) -> Boolean = DevelopmentTools::safePath): String? {
         val windows = platform == TargetPlatform.WINDOWS
         fun separators(path: String) = if (windows) path.replace('\\', '/') else path
         fun absolute(path: String) = path.startsWith('/') || windows && path.length >= 3 && path[1] == ':' && path[2] == '/'
@@ -80,7 +81,7 @@ internal object PlatformReports {
         val originParts = normalize(origin) ?: return null
         val fileParts = normalize(fullSource) ?: return null
         if (fileParts.size <= originParts.size || originParts.indices.any { !originParts[it].equals(fileParts[it], ignoreCase = windows) }) return null
-        return fileParts.drop(originParts.size).joinToString("/").takeIf(DevelopmentTools::safePath)
+        return fileParts.drop(originParts.size).joinToString("/").takeIf(permitted)
     }
 
     fun androidManifest(text: String, cancelled: () -> Boolean): Outcome<JsonObject> {

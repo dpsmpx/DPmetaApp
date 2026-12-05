@@ -439,6 +439,34 @@ class GradleTest(unittest.TestCase):
         self.assertTrue(any("FAILED" in f for f in r.findings))
         self.assertEqual(1, quiet_report([r]))
 
+    def test_full_failure_log_preserves_inner_packaging_cause(self):
+        with tempfile.TemporaryDirectory() as root:
+            output = "FAILURE: Build failed with an exception.\nExecution failed for task ':shell:packageDebug'.\n"
+            output += "stack frame\n" * 30 + "Caused by: synthetic packaging failure\n" + "stack frame\n" * 30
+            calls = []
+            def run(cmd, cwd):
+                calls.append(cmd)
+                return 1, output
+            result = check.check_gradle(root, java="java", sdk="/sdk", run=run)
+            self.assertEqual(["build/check/gradle-build.log"], result.logs)
+            with open(os.path.join(root, result.logs[0]), encoding="utf-8") as stream:
+                self.assertEqual(output, stream.read())
+            self.assertIn("--stacktrace", calls[0])
+            self.assertTrue(any("packageDebug" in finding for finding in result.findings))
+            self.assertEqual(1, quiet_report([result], strict=True))
+            self.assertEqual(1, len(calls), "ошибка не запускает сборку повторно или замеры")
+
+    def test_successful_build_and_separate_measurement_logs_are_distinct(self):
+        with tempfile.TemporaryDirectory() as root:
+            replies = iter([(0, "12 actionable tasks: 12 executed\n"), (0, "measurements passed\n")])
+            result = check.check_gradle(root, java="java", sdk="/sdk", run=lambda cmd, cwd: next(replies))
+            self.assertEqual(["build/check/gradle-build.log", "build/check/gradle-performance.log"], result.logs)
+            with open(os.path.join(root, result.logs[0]), encoding="utf-8") as stream:
+                self.assertIn("12 actionable", stream.read())
+            with open(os.path.join(root, result.logs[1]), encoding="utf-8") as stream:
+                self.assertEqual("measurements passed\n", stream.read())
+            self.assertEqual(0, quiet_report([result], strict=True))
+
     def test_download_failure_is_tool_error_not_code(self):
         out = "> Could not GET 'https://repo.maven.apache.org/x.pom'.\n> Received status code 429 from server: Too Many Requests\nBUILD FAILED\n"
         r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=self.answers(1, out))
