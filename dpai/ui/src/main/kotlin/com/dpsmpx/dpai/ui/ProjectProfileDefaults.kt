@@ -8,7 +8,7 @@ object ProjectProfileDefaults {
     fun default(tree: FileTree, kind: ManualProfileKind, platform: TargetPlatform = TargetPlatform.POSIX): ManualProfile? {
         if (kind !in setOf(ManualProfileKind.CHECK, ManualProfileKind.BUILD)) return null
         val entries = tree.list("").valueOrNull() ?: return null
-        val root = entries.map { it.name }.toSet()
+        val root = entries.filterNot { it.dir }.map { it.name }.toSet()
         if ("CMakeLists.txt" in root) {
             val steps = listOf(ManualStep("Конфигурация CMake", listOf("cmake", "-S", ".", "-B", "build", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"), 600),
                 ManualStep("Сборка CMake", listOf("cmake", "--build", "build"), 1800)) +
@@ -23,8 +23,8 @@ object ProjectProfileDefaults {
         }
         val argv = when {
             platform == TargetPlatform.WINDOWS && "gradlew.bat" in root -> listOf("cmd.exe", "/c", "gradlew.bat", if (kind == ManualProfileKind.CHECK) "check" else "assemble")
-            "gradlew" in root -> listOf("sh", "gradlew", if (kind == ManualProfileKind.CHECK) "check" else "assemble")
-            "gradlew.bat" in root -> listOf("cmd.exe", "/c", "gradlew.bat", if (kind == ManualProfileKind.CHECK) "check" else "assemble")
+            platform == TargetPlatform.POSIX && "gradlew" in root -> listOf("sh", "gradlew", if (kind == ManualProfileKind.CHECK) "check" else "assemble")
+            "gradlew" in root || "gradlew.bat" in root -> return null
             PYTHON_MARKERS.any { it in root } || root.any { it.endsWith(".py") } || pytestConfigured(tree, root) -> {
                 val python = if (platform == TargetPlatform.WINDOWS) "python" else "python3"
                 val tests = if (entries.any { it.dir && it.name == "tests" }) "tests" else "."
@@ -40,7 +40,7 @@ object ProjectProfileDefaults {
         // project; the AndroidManifest is the distinguishing marker. The saved
         // profile remains authoritative when the author has customized it.
         val android = ("gradlew" in root || "gradlew.bat" in root) &&
-            listOf("app/src/main", "src/main").any { dir ->
+            (listOf("src/main") + entries.filter { it.dir && !it.name.startsWith(".") }.take(64).map { "${it.name}/src/main" }).any { dir ->
                 tree.list(dir).valueOrNull()?.any { it.name == "AndroidManifest.xml" && !it.dir } == true
             }
         return ManualProfile(kind, listOf(ManualStep(if (kind == ManualProfileKind.CHECK) "Проверка проекта" else "Сборка проекта", argv, 1800)),
