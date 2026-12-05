@@ -87,7 +87,7 @@ fun <T> Outcome<T>.wrapFailure(code: DiagCode, message: String, subject: String?
     is Outcome.Success -> this
     is Outcome.Failure -> Outcome.Failure(
         diagnostics.filterNot { it.isError } +
-            Diagnostic.of(code, message, subject, causes = errors),
+            Diagnostic.error(code, message, subject).withCauses(errors),
     )
 }
 

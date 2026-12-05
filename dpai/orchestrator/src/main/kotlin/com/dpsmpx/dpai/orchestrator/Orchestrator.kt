@@ -2387,8 +2387,8 @@ class Orchestrator(
         val binding = handoff?.fileBinding
         if (binding != null) {
             val checked = checkFileBinding(task, profile, binding)
-            if (checked is Outcome.Failure) return Outcome.failure(Diagnostic.of(DiagCode.STATE_CONFLICT,
-                "живые ссылки недоступны; выберите файлы заново", causes = checked.errors))
+            if (checked is Outcome.Failure) return Outcome.failure(Diagnostic.error(DiagCode.STATE_CONFLICT,
+                "живые ссылки недоступны; выберите файлы заново").withCauses(checked.errors))
         }
         val handoffSource = handoff?.asSource(workingSet)?.let { source ->
             if (binding == null) source else source.copy(content = source.content + "\n" +
