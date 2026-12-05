@@ -66,10 +66,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ./gradlew -p dpai --console=plain \
-            :orchestrator:test --tests 'com.dpsmpx.dpai.orchestrator.TaskChatTest' \
-            :tests:integration:test --tests 'com.dpsmpx.dpai.tests.integration.SessionCommandsTest' \
-            :android:testDebugUnitTest --tests 'com.dpsmpx.dpai.android.ChatFileAttachmentsTest'
+          ./gradlew --console=plain \
+            :dpai:orchestrator:test --tests 'com.dpsmpx.dpai.orchestrator.TaskChatTest' \
+            :dpai:tests:integration:test --tests 'com.dpsmpx.dpai.tests.integration.SessionCommandsTest' \
+            :dpai:android:testDebugUnitTest --tests 'com.dpsmpx.dpai.android.ChatFileAttachmentsTest'
       - name: Restore Robolectric image downloads
         id: robolectric-cache
         continue-on-error: true
