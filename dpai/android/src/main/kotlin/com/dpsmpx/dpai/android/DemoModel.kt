@@ -1071,8 +1071,9 @@ class DemoModel(
             ?: Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.UNSUPPORTED, "контроллер не запущен", "task $task")
 
     internal fun integrationCheck(task: TaskId): Outcome<com.dpsmpx.dpai.core.serialization.JsonObject?> =
-        built?.orchestrator?.integrationCheck(task)
-            ?: Outcome.failure(DiagCode.STATE_CONFLICT, "контур задачи недоступен")
+        built?.orchestrator?.integrationCheck(task)?.then { value ->
+            if (value == null) Outcome.success(null) else com.dpsmpx.dpai.orchestrator.git.PlanIntegration.redactedEvidence(value)
+        } ?: Outcome.failure(DiagCode.STATE_CONFLICT, "контур задачи недоступен")
 
     internal fun agentMessages(task: TaskId, before: Long?): Outcome<List<com.dpsmpx.dpai.contexts.AgentMessage>> =
         built?.orchestrator?.agentMessages(task, before)

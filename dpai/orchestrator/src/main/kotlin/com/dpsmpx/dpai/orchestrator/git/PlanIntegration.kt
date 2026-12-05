@@ -15,6 +15,8 @@ import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.core.serialization.JsonFields
 import com.dpsmpx.dpai.core.serialization.FormatHeader
+import com.dpsmpx.dpai.core.serialization.CanonicalJson
+import com.dpsmpx.dpai.core.serialization.JsonParser
 import com.dpsmpx.dpai.core.serialization.json
 import com.dpsmpx.dpai.git.GitOp
 import com.dpsmpx.dpai.git.GitStatus
@@ -164,6 +166,24 @@ class PlanIntegration(private val git: GitService, private val verifier: Verifie
     private fun denied(message: String): Outcome.Failure = Outcome.failure(DiagCode.STATE_CONFLICT, message)
 
     companion object {
+        /** Публичные хеши свидетельства сохраняются, произвольные строки команд/диагностики маскируются. */
+        fun redactedEvidence(value: JsonObject): Outcome<JsonObject> {
+            val text = Redactor.STANDARD.redactLine(CanonicalJson.write(value))
+            val safe = JsonParser().parse(text).valueOrNull() as? JsonObject
+                ?: return Outcome.failure(DiagCode.STORAGE_CORRUPTED, "не удалось подготовить свидетельство для просмотра")
+            val fields = safe.fields.toMutableMap()
+            for (key in listOf("base", "source", "candidate", "planHash", "reportHash")) {
+                val hash = (value[key] as? JsonString)?.value
+                if (hash != null && TaskCommit.HASH.matches(hash)) fields[key] = JsonString(hash)
+            }
+            val report = value["report"] as? JsonObject
+            val safeReport = safe["report"] as? JsonObject
+            val commit = (report?.get("commit") as? JsonString)?.value
+            if (safeReport != null && commit != null && TaskCommit.HASH.matches(commit) && report["commit"] == value["candidate"])
+                fields["report"] = JsonObject(safeReport.fields + ("commit" to JsonString(commit)))
+            return Outcome.success(JsonObject(fields))
+        }
+
         /** Только чтение свидетельства для человека; этот документ никогда не разрешает продвижение refs. */
         fun readEvidence(value: JsonObject, project: ProjectId, task: TaskId): Outcome<JsonObject> {
             val diags = DiagnosticCollector()

@@ -6,6 +6,7 @@ import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.serialization.CanonicalJson
 import com.dpsmpx.dpai.core.serialization.JsonParser
 import com.dpsmpx.dpai.core.serialization.JsonNumber
 import com.dpsmpx.dpai.core.serialization.JsonObject
@@ -279,6 +280,19 @@ class PlanIntegrationTest {
         assertEquals(base, repeated.commit)
         assertEquals(base, head())
     }
+    @Test fun copiedEvidenceKeepsKnownHashesAndMasksCommandSecrets() {
+        val secret = "a1".repeat(32)
+        val sensitive = VerificationProfile(project, mapOf(VerifyLevel.NORMAL to listOf(VerifyStep("сборка", listOf("tool", "--credential", secret)))))
+        val runner = StepRunner { _, _, _ -> Outcome.success(Completed(0, emptyList(), emptyList())) }
+        assertIs<Outcome.Success<PlanIntegration.Verified>>(apply(checks = sensitive, runner = runner))
+        val saved = records.last()
+        val display = assertIs<Outcome.Success<JsonObject>>(PlanIntegration.redactedEvidence(saved)).value
+        for (key in listOf("base", "source", "candidate", "planHash", "reportHash")) assertEquals(saved[key], display[key])
+        assertEquals(saved["candidate"], (display["report"] as JsonObject)["commit"])
+        assertFalse(CanonicalJson.write(display).contains(secret))
+        assertTrue(CanonicalJson.write(display).contains("<redacted>"))
+    }
+
     @Test fun evidenceCorpusRejectsForeignBindingUnknownStateAndFutureVersion() {
         val root = System.getProperty("dpai.repoRoot") ?: error("нет dpai.repoRoot")
         val input = Path.of(root, "tests/data/integration-check/preparing.json").toFile().readText()

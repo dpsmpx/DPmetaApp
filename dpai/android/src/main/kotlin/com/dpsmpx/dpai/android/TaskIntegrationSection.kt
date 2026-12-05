@@ -66,8 +66,8 @@ internal fun TaskIntegrationSection(model: DemoModel, task: TaskId) {
             val text = stringResource(label) + "\n" + stringResource(R.string.integration_check_details,
                 field("target"), field("base"), field("source"), field("candidate"), field("reportHash"), field("reference")) +
                 ((value["failure"] as? JsonString)?.value?.let { "\n$it" } ?: "")
-            val copy = remember(value) { Redactor.STANDARD.redact(CanonicalJson.write(value)) }
-            DiagnosticText(Redactor.STANDARD.redact(text), style = MaterialTheme.typography.bodySmall, copyText = copy)
+            val copy = remember(value) { CanonicalJson.write(value) }
+            DiagnosticText(text, style = MaterialTheme.typography.bodySmall, copyText = copy)
         }
     }
 }
