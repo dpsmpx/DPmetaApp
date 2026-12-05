@@ -114,6 +114,34 @@ class AutomationSourcesTest {
         assertEquals(setOf(ManualNeed.ANDROID_SDK), ProjectProfileDefaults.default(LocalTree(dir), ManualProfileKind.BUILD)!!.needs)
     }
 
+    @Test fun gradleDetectsAndroidModuleOutsideConventionalAppDirectory() {
+        dir.resolve("gradlew").toFile().writeText("#!/bin/sh")
+        val manifest = dir.resolve("mobile/src/main/AndroidManifest.xml").toFile()
+        manifest.parentFile.mkdirs()
+        manifest.writeText("<manifest/>")
+        val tree = LocalTree(dir)
+        for (kind in listOf(ManualProfileKind.BUILD, ManualProfileKind.CHECK)) {
+            assertEquals(setOf(ManualNeed.ANDROID_SDK), ProjectProfileDefaults.default(tree, kind)!!.needs)
+        }
+    }
+
+    @Test fun gradleDoesNotOfferWrapperFromAnotherPlatform() {
+        val tree = LocalTree(dir)
+        val shell = dir.resolve("gradlew").toFile()
+        shell.writeText("#!/bin/sh")
+        assertEquals(null, ProjectProfileDefaults.default(tree, ManualProfileKind.BUILD, TargetPlatform.WINDOWS))
+        shell.delete()
+        dir.resolve("gradlew.bat").toFile().writeText("@echo off")
+        assertEquals(null, ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK, TargetPlatform.POSIX))
+    }
+
+    @Test fun directoriesAreNotBuildMarkers() {
+        dir.resolve("CMakeLists.txt").toFile().mkdir()
+        dir.resolve("gradlew").toFile().mkdir()
+        dir.resolve("pyproject.toml").toFile().mkdir()
+        assertEquals(null, ProjectProfileDefaults.default(LocalTree(dir), ManualProfileKind.BUILD))
+    }
+
     @Test fun changingASavedParameterChoiceChangesTheAdvertisedDefaultAndRevision() {
         val a = ManualAutomations.describe(mapOf(ManualProfileKind.CHECK to profile), null, "/project", TargetPlatform.POSIX).first()
         val b = ManualAutomations.describe(mapOf(ManualProfileKind.CHECK to profile), null, "/project", TargetPlatform.POSIX,
