@@ -142,6 +142,100 @@ class AutomationSourcesTest {
         assertEquals(null, ProjectProfileDefaults.default(LocalTree(dir), ManualProfileKind.BUILD))
     }
 
+    @Test fun cmakeUsesMatchingPresetsInsteadOfDefaultBuildDirectory() {
+        dir.resolve("CMakeLists.txt").toFile().writeText("project(sample)")
+        dir.resolve("CMakePresets.json").toFile().writeText("""
+            {"version":3,"configurePresets":[{"name":"dev","generator":"Ninja","binaryDir":"out/dev"}],
+             "buildPresets":[{"name":"build-dev","configurePreset":"dev"}],
+             "testPresets":[{"name":"test-dev","configurePreset":"dev"}]}
+        """.trimIndent())
+        val tree = LocalTree(dir)
+        val check = ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK)!!
+        assertEquals(listOf("cmake", "--preset", "dev", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"), check.steps[0].command)
+        assertEquals(listOf("cmake", "--build", "--preset", "build-dev"), check.steps[1].command)
+        assertEquals(listOf("ctest", "--preset", "test-dev", "--output-on-failure", "--no-tests=error"), check.steps[2].command)
+        assertTrue(check.valid)
+        assertEquals(check.steps.take(2), ProjectProfileDefaults.default(tree, ManualProfileKind.BUILD)!!.steps)
+    }
+
+    @Test fun cmakeRefusesAmbiguousOrUnsupportedPresetDocuments() {
+        dir.resolve("CMakeLists.txt").toFile().writeText("project(sample)")
+        val presets = dir.resolve("CMakePresets.json").toFile()
+        val tree = LocalTree(dir)
+        val inputs = listOf(
+            """{"version":3,"configurePresets":[{"name":"one"},{"name":"two"}],"buildPresets":[{"name":"b","configurePreset":"one"}]}""",
+            """{"version":3,"configurePresets":[{"name":"one"}],"buildPresets":[{"name":"b","configurePreset":"other"}]}""",
+            """{"version":3,"configurePresets":[{"name":"--help"}],"buildPresets":[{"name":"b","configurePreset":"--help"}]}""",
+            """{"version":4,"include":["other.json"],"configurePresets":[{"name":"one"}],"buildPresets":[{"name":"b","configurePreset":"one"}]}""",
+            """{"version":3,"configurePresets":[{"name":"one","condition":true}],"buildPresets":[{"name":"b","configurePreset":"one"}]}""",
+            "{invalid",
+        )
+        for (input in inputs) {
+            presets.writeText(input)
+            assertEquals(null, ProjectProfileDefaults.default(tree, ManualProfileKind.BUILD), input)
+        }
+    }
+
+    @Test fun cmakeWithoutTestPresetDoesNotOfferCheckAndUserPresetsRequireExplicitProfile() {
+        dir.resolve("CMakeLists.txt").toFile().writeText("project(sample)")
+        dir.resolve("CMakePresets.json").toFile().writeText("""
+            {"version":3,"configurePresets":[{"name":"one"}],"buildPresets":[{"name":"b","configurePreset":"one"}]}
+        """.trimIndent())
+        val tree = LocalTree(dir)
+        assertTrue(ProjectProfileDefaults.default(tree, ManualProfileKind.BUILD)!!.valid)
+        assertEquals(null, ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK))
+        dir.resolve("CMakeUserPresets.json").toFile().writeText("{}")
+        assertEquals(null, ProjectProfileDefaults.default(tree, ManualProfileKind.BUILD))
+    }
+
+    @Test fun makeUsesItsActualFileAndPriority() {
+        dir.resolve("Makefile").toFile().writeText("test:")
+        dir.resolve("makefile").toFile().writeText("check:")
+        dir.resolve("GNUmakefile").toFile().writeText("all:")
+        val tree = LocalTree(dir)
+        assertEquals(listOf("make", "-f", "GNUmakefile"), ProjectProfileDefaults.default(tree, ManualProfileKind.BUILD)!!.steps.single().command)
+        assertEquals(null, ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK))
+        dir.resolve("GNUmakefile").toFile().delete()
+        assertEquals(listOf("make", "-f", "makefile", "check"), ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK)!!.steps.single().command)
+    }
+
+    @Test fun pythonSupportsTomlConfigAndBothConventionalTestFolders() {
+        val config = dir.resolve("pytest.toml").toFile()
+        config.writeText("[pytest]")
+        val tree = LocalTree(dir)
+        assertEquals(listOf("python3", "-m", "pytest", "-q"), ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK)!!.steps.single().command)
+        config.delete()
+        dir.resolve("sample.pyw").toFile().writeText("pass")
+        dir.resolve("test").toFile().mkdir()
+        dir.resolve("tests").toFile().mkdir()
+        val check = ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK)!!.steps.single().command
+        assertEquals(listOf("tests", "test"), check.takeLast(2))
+    }
+
+    @Test fun pythonBuildSkipsGeneratedAndVirtualEnvironmentFiles() {
+        dir.resolve("sample.py").toFile().writeText("pass")
+        val cmd = ProjectProfileDefaults.default(LocalTree(dir), ManualProfileKind.BUILD)!!.steps.single().command
+        val exclude = Regex(cmd[cmd.indexOf("-x") + 1])
+        assertTrue(exclude.containsMatchIn(".venv/lib/broken.py"))
+        assertTrue(exclude.containsMatchIn("build/broken.py"))
+        assertTrue(exclude.containsMatchIn("project\\venv\\broken.py"))
+        assertFalse(exclude.containsMatchIn("src/venue.py"))
+        assertFalse(exclude.containsMatchIn("src/build_tools.py"))
+    }
+
+    @Test fun gradleFindsNestedModulesButIgnoresGeneratedManifests() {
+        dir.resolve("gradlew").toFile().writeText("#!/bin/sh")
+        val generated = dir.resolve("build/generated/src/main/AndroidManifest.xml").toFile()
+        generated.parentFile.mkdirs()
+        generated.writeText("<manifest/>")
+        val tree = LocalTree(dir)
+        assertEquals(emptySet(), ProjectProfileDefaults.default(tree, ManualProfileKind.BUILD)!!.needs)
+        val manifest = dir.resolve("modules/mobile/src/main/AndroidManifest.xml").toFile()
+        manifest.parentFile.mkdirs()
+        manifest.writeText("<manifest/>")
+        assertEquals(setOf(ManualNeed.ANDROID_SDK), ProjectProfileDefaults.default(tree, ManualProfileKind.BUILD)!!.needs)
+    }
+
     @Test fun changingASavedParameterChoiceChangesTheAdvertisedDefaultAndRevision() {
         val a = ManualAutomations.describe(mapOf(ManualProfileKind.CHECK to profile), null, "/project", TargetPlatform.POSIX).first()
         val b = ManualAutomations.describe(mapOf(ManualProfileKind.CHECK to profile), null, "/project", TargetPlatform.POSIX,
