@@ -75,7 +75,7 @@ class PlanIntegration(private val git: GitService, private val verifier: Verifie
         try {
             result = check(request, profile, level, base, authorize, { value -> candidate = value; record("CHECKING") }, { value ->
                 report = value
-                failure = value.failureDigest()?.let { Redactor.STANDARD.redact(it).take(8000) }
+                failure = failureDetails(value)
                 record(if (value.verdict == Verdict.PASSED) "VERIFIED" else value.verdict.name)
             })
         } finally {
@@ -123,7 +123,7 @@ class PlanIntegration(private val git: GitService, private val verifier: Verifie
         (checked(report) as? Outcome.Failure)?.let { return it }
         if (report.verdict != Verdict.PASSED) return Outcome.failure(DiagCode.VERIFICATION_FAILED,
             "объединённый результат не прошёл проверку (${report.verdict}); ветка не продвигалась. " +
-                Redactor.STANDARD.redact(report.failureDigest().orEmpty()).take(1000), r.task.value)
+                failureDetails(report).orEmpty().take(1000), r.task.value)
         val after = when (val s = status(r.worktree)) { is Outcome.Failure -> return s; is Outcome.Success -> s.value }
         if (after.head != head || after.branch != null || after.changed.isNotEmpty() || after.conflicted.isNotEmpty())
             return denied("проверка изменила отслеживаемый код, HEAD или ветку кандидата")
@@ -140,6 +140,12 @@ class PlanIntegration(private val git: GitService, private val verifier: Verifie
         if (actual.head != head || actual.branch != r.target || !actual.clean)
             return denied("продвижение выполнено, но итоговая копия изменилась; сверьте сохранённый кандидат $head")
         return Outcome.success(Verified(head, r.reference, report))
+    }
+
+    private fun failureDetails(report: VerificationReport): String? {
+        if (report.verdict == Verdict.PASSED) return null
+        val details = (report.diagnostics.flatMap { it.renderWithCauses() } + listOfNotNull(report.failureDigest())).joinToString("\n")
+        return details.takeIf { it.isNotBlank() }?.let { Redactor.STANDARD.redact(it).take(8000) }
     }
 
     private fun sourceUnchanged(r: Request): Outcome<Unit> = when (val s = git.run(GitOp.REV_PARSE, r.root, listOf("refs/heads/${r.sourceBranch}"))) {

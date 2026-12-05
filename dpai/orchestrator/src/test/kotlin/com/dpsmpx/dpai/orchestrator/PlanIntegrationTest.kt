@@ -231,6 +231,7 @@ class PlanIntegrationTest {
         val unavailable = StepRunner { _, _, _ -> Outcome.failure(DiagCode.PROCESS_TIMEOUT, "тайм-аут") }
         assertIs<Outcome.Failure>(apply(runner = unavailable))
         assertEquals(JsonString("INCOMPLETE"), records.last()["state"])
+        assertTrue((records.last()["failure"] as JsonString).value.contains("PROCESS_TIMEOUT"))
         assertUntouched()
     }
 
