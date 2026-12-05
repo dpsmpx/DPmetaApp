@@ -38,13 +38,13 @@ object ProjectProfileDefaults {
             "gradlew" in root || "gradlew.bat" in root -> return null
             PYTHON_MARKERS.any { it in root } || root.any { it.endsWith(".py") } || pytestConfigured(tree, root) -> {
                 val systemPython = if (platform == TargetPlatform.WINDOWS) "python" else "python3"
-                val environments = pythonEnvironments(tree, entries.filter { it.dir }.map { it.name }, platform)
-                // Обнаружение метаданных окружения не является проверкой его исполнимости.
-                // Системный Python остаётся первым вариантом; venv выбирается явно.
-                val python = if (environments.isEmpty()) systemPython else {
-                    params = listOf(ManualParam("PYTHON", "Интерпретатор Python", listOf(systemPython) + environments))
-                    "\${PYTHON}"
-                }
+                // Контекст ИИ скрывает окружения. Предлагаем только стандартные
+                // пути как явные варианты, не читаем их и не обещаем их наличие.
+                // Системный Python остаётся первым вариантом.
+                val suffix = if (platform == TargetPlatform.WINDOWS) "Scripts/python.exe" else "bin/python"
+                params = listOf(ManualParam("PYTHON", "Python (venv должен существовать)",
+                    listOf(systemPython, "./.venv/$suffix", "./venv/$suffix")))
+                val python = "\${PYTHON}"
                 val testDirs = listOf("tests", "test").filter { name -> entries.any { it.dir && it.name == name } }
                 val tests = testDirs.ifEmpty { listOf(".") }
                 when {
@@ -60,15 +60,6 @@ object ProjectProfileDefaults {
         return ManualProfile(kind, listOf(ManualStep(if (kind == ManualProfileKind.CHECK) "Проверка проекта" else "Сборка проекта", argv, 1800)),
             params = params, needs = if (android) setOf(ManualNeed.ANDROID_SDK) else emptySet())
     }
-
-    private fun pythonEnvironments(tree: FileTree, roots: List<String>, platform: TargetPlatform): List<String> =
-        listOf(".venv", "venv").filter { name ->
-            name in roots && tree.list(name).valueOrNull()?.any { !it.dir && it.name == "pyvenv.cfg" } == true
-        }.map { name ->
-            // FileTree не проходит символические ссылки, а Python venv часто
-            // использует их. Исполнитель проверит команду при явном запуске.
-            if (platform == TargetPlatform.WINDOWS) "./$name/Scripts/python.exe" else "./$name/bin/python"
-        }
 
     // Ограниченный обход только каталогов проекта; не заходим в кеши и исходники.
     private fun hasAndroidManifest(tree: FileTree, roots: List<String>): Boolean {
