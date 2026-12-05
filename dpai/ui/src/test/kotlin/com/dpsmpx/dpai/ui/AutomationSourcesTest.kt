@@ -266,7 +266,7 @@ class AutomationSourcesTest {
         dir.resolve(".venv").toFile().mkdir()
         dir.resolve("venv/pyvenv.cfg").toFile().mkdirs()
         val profile = ProjectProfileDefaults.default(LocalTree(dir), ManualProfileKind.CHECK)!!
-        val hidden = LocalTree(dir, ApiProjectFiles::hidden)
+        val hidden = LocalTree(dir) { ApiProjectFiles.hidden(it) }
         assertEquals(profile, ProjectProfileDefaults.default(hidden, ManualProfileKind.CHECK))
         assertEquals("python3", profile.resolve(emptyMap()).valueOrNull()!!.steps.single().command.first())
     }
