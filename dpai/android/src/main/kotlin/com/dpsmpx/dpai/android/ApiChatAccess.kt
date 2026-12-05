@@ -33,7 +33,7 @@ internal enum class ApiChatAccess(val key: String, val commands: Boolean = false
             "environment.inspect", DependencyAutomations.REPORT, "development.structure", "development.find_files",
             "development.history", "development.diagnostics", "development.tests", "development.quality",
             "development.measurements", "development.artifact", "development.compile_database",
-            "development.android_manifest", "development.duplicates")
+            "development.android_manifest", "development.cpp_dependencies", "development.duplicates")
         private val managedCommands = setOf("manual.build", "manual.check", "manual.dependencies",
             "verification.fast", "verification.normal", "verification.full", DependencyAutomations.RUN,
             "environment.probe", "environment.command", "environment.android_sdk", "manual.run") +

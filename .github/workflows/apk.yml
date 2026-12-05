@@ -151,6 +151,7 @@ jobs:
           path: |
             **/build/test-results/**/*.xml
             **/build/reports/tests/**
+            build/check/gradle-*.log
             build/reports/configuration-cache/**
             build/interface-screenshots/preparation/**
           if-no-files-found: warn

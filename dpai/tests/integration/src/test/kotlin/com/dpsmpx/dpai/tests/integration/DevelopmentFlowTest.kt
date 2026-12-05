@@ -67,6 +67,36 @@ class DevelopmentFlowTest {
         }
     }
 
+    @Test fun compilerDependenciesKeepParametersAndTypedEvidenceAcrossWorkflowRestart() {
+        val project = dir.resolve("cpp").toFile().apply { mkdirs() }
+        val depfile = project.resolve("build/main.d").apply { parentFile.mkdirs(); writeText("obj.o: ../src/main.cpp ../include/api.h\n") }
+        val tree = LocalTree(project.toPath())
+        val catalog = AutomationCatalog.of(DevelopmentTools.describe(project.path, TargetPlatform.POSIX, true)).valueOrNull()!!
+        val tool = catalog.byId("development.cpp_dependencies")!!
+        val context = Hashing.sha256("cpp-dependency-workflow").hex
+        val step = WorkflowStep(tool.id, tool.revision, JsonObject.of("path" to JsonString("build/main.d"), "directory" to JsonString("build")))
+        val workflow = Workflow("cpp-dependencies", "Прочитать зависимости", context, listOf(step), enabled = true)
+        val store = WorkflowStore(NioVfs(dir.resolve("cpp-private")))
+        assertTrue(store.save(workflow, null).isSuccess)
+        val event = AutomationEvent("cpp-once", AutomationTrigger.MANUAL, context, context)
+        var calls = 0
+        fun run() = WorkflowEngine(store, Clock.SYSTEM).run(workflow.id, workflow.revision, event, { false }, { Outcome.success(catalog) },
+            { _, _ -> Outcome.success(Unit) }, { definition, cancelled, _ ->
+                calls++
+                Outcome.success(AutomationJson.result(catalog.invoke(definition.id, definition.revision, definition.parameters,
+                    Provenance(Actor(ActorKind.AGENT, "integration")), IdGenerator(Clock.SYSTEM, RandomSource.seeded(229)), Clock.SYSTEM,
+                    cancelled, { Outcome.success(Unit) }, { d, values -> DevelopmentTools.run(d.id, values, tree, project.path, Clock.SYSTEM, cancelled = cancelled) })))
+            })
+        val result = run().valueOrNull()!!
+        assertEquals(JsonString("PASSED"), result["status"])
+        val encoded = com.dpsmpx.dpai.core.serialization.CanonicalJson.write(result)
+        assertTrue(encoded.contains(Hashing.sha256(depfile.readBytes()).toString()), "хеш переживает редактирование журнала")
+        assertTrue(encoded.contains("include/api.h"))
+        assertEquals(result, run().valueOrNull())
+        assertEquals(1, calls, "перезапуск читает сохранённое свидетельство")
+        assertEquals("obj.o: ../src/main.cpp ../include/api.h\n", depfile.readText())
+    }
+
     @Test fun apiFingerprintDistinguishesIndexAndNewFileBytesWithoutChangingIndex() {
         val root = dir.resolve("api-git").toFile().apply { mkdirs() }
         val host = LocalProcessHost()

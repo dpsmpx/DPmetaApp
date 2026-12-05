@@ -194,10 +194,48 @@ class DevelopmentToolsTest {
         assertFalse(CanonicalJson.write(report["groups"]!!).contains("c/Sample.kt"))
     }
 
+    @Test fun compilerDependenciesReadOnlySelectedReportsAndKeepRawByteHashes() {
+        val now = "build/current.d"
+        val base = "build/base.d"
+        val current = "obj.o: ../src/main.cpp ../include/new.h /project/.env /private/hidden.h\n"
+        val previous = "obj.o: ../src/main.cpp ../include/old.h\n"
+        // UTF-8 BOM подтверждает, что SHA относится к исходным байтам, до удаления BOM декодером.
+        val bytes = byteArrayOf(0xef.toByte(), 0xbb.toByte(), 0xbf.toByte()) + current.toByteArray(Charsets.UTF_8)
+        val raw = dir.resolve(now).toFile().apply { parentFile.mkdirs(); writeBytes(bytes) }
+        file(base, previous)
+        val reads = mutableListOf<String>()
+        val tracked = object : FileTree by tree {
+            override fun read(path: String, maxBytes: Long): Outcome<ByteArray> {
+                reads += path
+                return tree.read(path, maxBytes)
+            }
+        }
+        val area = ContextProfile(mode = ContextMode.SCOPED, roots = listOf(now, base, "src", "include"))
+        val report = assertIs<Outcome.Success<JsonObject>>(run("cpp_dependencies", mapOf("path" to now, "baseline" to base, "directory" to "build"),
+            ContextTree(tracked, area, reports = true))).value
+        assertEquals(listOf(now, base), reads)
+        assertEquals(json(Hashing.sha256(bytes).toString()), report["inputHash"])
+        assertEquals(json(2), report["files"])
+        assertEquals(json(1), report["addedFiles"])
+        assertEquals(json(1), report["removedFiles"])
+        assertEquals(json(0), report["targets"])
+        assertEquals(json(false), report["scopeComplete"])
+        assertEquals(json("READ_ONLY"), report["effect"])
+        assertEquals(bytes.toList(), raw.readBytes().toList())
+        val output = CanonicalJson.write(report)
+        assertFalse(output.contains("hidden.h"))
+        assertFalse(output.contains(".env"))
+        assertFalse(output.contains("build/obj.o"))
+        assertIs<Outcome.Failure>(run("cpp_dependencies", mapOf("path" to now), ContextTree(tree,
+            area.copy(roots = listOf("src")), reports = true)))
+        assertIs<Outcome.Failure>(run("cpp_dependencies", mapOf("path" to ".env")))
+        assertIs<Outcome.Failure>(run("cpp_dependencies", mapOf("path" to now, "unexpected" to "value")))
+    }
+
     @Test fun sharedCatalogKeepsAuthorizationAndRejectsStaleRevisionsBeforeReads() {
         val definitions = DevelopmentTools.describe("/project", TargetPlatform.POSIX, true)
         val expected = setOf("structure", "find_files", "impact", "diff", "history", "diagnostics", "tests", "quality",
-            "measurements", "artifact", "duplicates", "symbol", "compile_database", "android_manifest")
+            "measurements", "artifact", "duplicates", "symbol", "compile_database", "android_manifest", "cpp_dependencies")
         assertEquals(expected.map { "development.$it" }.toSet(), definitions.map { it.id }.toSet())
         assertTrue(definitions.all { it.level == ActionLevel.READ && it.invocation == AutomationInvocation.DIRECT })
         assertFalse(DevelopmentTools.describe("/project", TargetPlatform.POSIX, false).single { it.id == "development.symbol" }.available)
