@@ -180,7 +180,8 @@ object ToolchainDoctor {
             fi
             "${'$'}aapt" version
         """.trimIndent()), 60),
-    ) + listOf("cc", "gcc", "g++", "clang", "clang++", "cmake", "make", "ninja", "node", "npm", "rustc", "cargo", "go", "mvn")
+    ) + listOf("cc", "gcc", "g++", "clang", "clang++", "cmake", "ctest", "make", "ninja", "clang-tidy", "clang-format",
+        "ruff", "mypy", "pytest", "coverage", "node", "npm", "rustc", "cargo", "go", "mvn")
         .map { Probe(it, listOf(it, if (it == "go") "version" else "--version")) }
     val choices: List<String> = listOf("project", "all") + definitions.map { it.name }
     private val versionProbes = listOf(
