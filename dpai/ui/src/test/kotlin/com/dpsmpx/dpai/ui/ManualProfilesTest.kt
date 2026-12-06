@@ -37,6 +37,22 @@ import kotlin.time.Duration
 import org.junit.jupiter.api.io.TempDir
 
 class ManualProfilesTest {
+    @Test
+    fun specializedTemplatesUseExplicitNonDestructiveChecks() {
+        val profiles = ManualProfile.templates(ManualProfileKind.CHECK).associate { it.title to
+            ManualProfile.form(ManualProfileKind.CHECK, it.steps).valueOrNull()!! }
+        assertTrue(profiles.getValue("CTest").steps.last().command.contains("--no-tests=error"))
+        val sanitized = profiles.getValue("CMake ASan/UBSan")
+        assertEquals(3, sanitized.steps.size)
+        assertTrue(sanitized.steps.all { "build-sanitized" in it.command })
+        assertTrue(sanitized.steps.first().command.any { "-fsanitize=address,undefined" in it })
+        assertTrue(sanitized.steps.last().command.contains("--no-tests=error"))
+        assertTrue(ToolchainDoctor.needsAndroidSdk(profiles.getValue("Android lint")))
+        assertTrue(ToolchainDoctor.needsAndroidSdk(profiles.getValue("Android unit tests")))
+        assertTrue(profiles.getValue("clang-format (src/main.cpp)").steps.single().command.contains("--dry-run"))
+        assertEquals(listOf("python3", "-m", "coverage", "report"), profiles.getValue("pytest + coverage").steps.last().command)
+    }
+
     @TempDir lateinit var dir: Path
     private val clock = ManualClock()
     private val ids = IdGenerator(clock, RandomSource.seeded(134))
