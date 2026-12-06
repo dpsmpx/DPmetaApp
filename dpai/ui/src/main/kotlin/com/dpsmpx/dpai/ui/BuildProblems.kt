@@ -40,7 +40,7 @@ object BuildProblems {
     private val SEVERITY = "(fatal error|runtime error|error|warning|note|remark|info|hint|Error|Warning|Information)"
 
     /** `path:12:5: error: текст`, `path:12: warning: текст`, `path:1:8: F401 текст`. */
-    private val GNU = Regex("""^($FILE):(\d+)(?::(\d+))?:\s*(?:$SEVERITY\s*(?:\[[^\]]*])?\s*:\s*)?(.*)$""")
+    private val GNU = Regex("""^($FILE):(\d+)(?::(\d+))?:\s*(?:$SEVERITY\s*(\[[^\]]*])?\s*:\s*)?(.*)$""")
 
     /** Gradle/kotlinc: `e: file:///p/A.kt:12:5 текст`, `w: /p/A.kt: (12, 5): текст`. */
     private val KOTLIN_NEW = Regex("""^([ew]): (?:file://)?(/[^:]+?\.kts?|[A-Za-z]:[\\/][^:]+?\.kts?):(\d+):(\d+) (.*)$""")
@@ -146,14 +146,15 @@ object BuildProblems {
             }
             GNU.matchEntire(line)?.let { m ->
                 val sev = m.groupValues[4]
-                val text = m.groupValues[5]
+                val rule = m.groupValues[5]
+                val text = m.groupValues[6]
                 val severity = when {
                     sev.isNotEmpty() -> severity(sev)
                     RULE_CODE.containsMatchIn(text) -> ProblemSeverity.WARNING
                     EXCEPTION_NAME.containsMatchIn(text) -> ProblemSeverity.ERROR
                     else -> null
                 }
-                if (severity != null) add(BuildProblem(m.groupValues[1], (m.groupValues[2].toIntOrNull() ?: 0), m.groupValues[3].toIntOrNull(), severity, text))
+                if (severity != null) add(BuildProblem(m.groupValues[1], (m.groupValues[2].toIntOrNull() ?: 0), m.groupValues[3].toIntOrNull(), severity, listOf(rule, text).filter { it.isNotEmpty() }.joinToString(" ")))
             }
             i++
         }
