@@ -134,6 +134,20 @@ class BuildProblemsTest {
     }
 
     @Test
+    fun externalCompilerRuleCodesRemainInDiagnostics() {
+        val out = """
+            src/main.dpm:3:7: error[E0101]: unknown name
+            src/lib.dpm:8:2: warning[W0001]: example
+            src/lib.dpm:9:2: note: declared here
+        """.trimIndent()
+        assertEquals(listOf(
+            p("src/main.dpm", 3, 7, ProblemSeverity.ERROR, "[E0101] unknown name"),
+            p("src/lib.dpm", 8, 2, ProblemSeverity.WARNING, "[W0001] example"),
+            p("src/lib.dpm", 9, 2, ProblemSeverity.NOTE, "declared here"),
+        ), BuildProblems.parse(out).items)
+    }
+
+    @Test
     fun androidLintAndUndefinedBehaviorDiagnostics() {
         val out = """
             app/src/main/AndroidManifest.xml:12: Error: Exported component [ExportedReceiver]
