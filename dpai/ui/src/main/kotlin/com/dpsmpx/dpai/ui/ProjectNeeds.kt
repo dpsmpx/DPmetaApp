@@ -25,6 +25,11 @@ object ProjectNeeds {
     private val MARKERS: List<Pair<String, List<String>>> = listOf(
         "CMakeLists.txt" to listOf("cmake", "make", "c++"),
         "Makefile" to listOf("make", "cc"),
+        "makefile" to listOf("make", "cc"),
+        "GNUmakefile" to listOf("make", "cc"),
+        "CMakePresets.json" to listOf("cmake"),
+        ".clang-tidy" to listOf("clang-tidy"),
+        ".clang-format" to listOf("clang-format"),
         "meson.build" to listOf("meson", "ninja"),
         "build.gradle" to listOf("java"),
         "build.gradle.kts" to listOf("java"),
@@ -35,6 +40,15 @@ object ProjectNeeds {
         "requirements.txt" to listOf("python3"),
         "pyproject.toml" to listOf("python3"),
         "setup.py" to listOf("python3"),
+        "pytest.ini" to listOf("python3", "pytest"),
+        ".pytest.ini" to listOf("python3", "pytest"),
+        "pytest.toml" to listOf("python3", "pytest"),
+        ".pytest.toml" to listOf("python3", "pytest"),
+        "ruff.toml" to listOf("ruff"),
+        ".ruff.toml" to listOf("ruff"),
+        "mypy.ini" to listOf("mypy"),
+        ".mypy.ini" to listOf("mypy"),
+        ".coveragerc" to listOf("coverage"),
         "Cargo.toml" to listOf("cargo", "rustc"),
         "go.mod" to listOf("go"),
     )
@@ -44,6 +58,7 @@ object ProjectNeeds {
         "c++" to "g++", "g++" to "g++", "cc" to "gcc", "gcc" to "gcc", "make" to "make", "cmake" to "cmake", "ninja" to "samurai",
         "meson" to "meson", "java" to "openjdk21-jdk", "javac" to "openjdk21-jdk", "node" to "nodejs", "npm" to "npm",
         "python3" to "python3", "pip" to "py3-pip", "pip3" to "py3-pip", "pytest" to "py3-pytest", "cargo" to "cargo",
+        "ctest" to "cmake",
         "rustc" to "rust", "go" to "go", "mvn" to "maven", "git" to "git", "bash" to "bash", "clang" to "clang", "clang++" to "clang",
     )
 
