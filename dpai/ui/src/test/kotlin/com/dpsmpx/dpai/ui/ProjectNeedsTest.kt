@@ -92,6 +92,17 @@ class ProjectNeedsTest {
     }
 
     @Test
+    fun specializedConfigurationDeclaresOnlyRelevantTools() {
+        val files = setOf("CMakePresets.json", "GNUmakefile", ".clang-tidy", ".clang-format",
+            "pytest.toml", ".ruff.toml", "mypy.ini", ".coveragerc")
+        val tools = ProjectNeeds.fromFiles(files).map { it.first }.toSet()
+        assertEquals(setOf("cmake", "make", "cc", "clang-tidy", "clang-format",
+            "python3", "pytest", "ruff", "mypy", "coverage"), tools)
+        assertTrue(ProjectNeeds.fromFiles(setOf("README.md", "main.dpl")).isEmpty())
+        assertEquals("cmake", ProjectNeeds.suggest("ctest", null))
+    }
+
+    @Test
     fun removalWarnsAboutProjectCommands() {
         val c = ProjectNeeds.check("local/hello", ProjectNeeds.fromFiles(setOf("CMakeLists.txt")), inv, index, emptyList())
         val gone = AlpinePackages.removal(inv, "cmake").gone
