@@ -217,6 +217,18 @@ class ToolchainDoctorTest {
         assertEquals(JsonBool(false), report["allSelectedToolsWork"])
     }
 
+    @Test fun specializedToolsExposeOnlyFixedVersionProbes() {
+        val names = listOf("ctest", "clang-tidy", "clang-format", "ruff", "mypy", "pytest", "coverage")
+        for (name in names) {
+            assertTrue(name in ToolchainDoctor.choices)
+            val probe = ToolchainDoctor.select(name, emptyList()).valueOrNull()!!.single()
+            assertEquals(listOf(name, "--version"), probe.command)
+            assertNull(ToolchainDoctor.automaticVersion(name))
+        }
+        val project = ToolchainDoctor.select("project", listOf("ctest", "ruff", "unknown")).valueOrNull()!!
+        assertEquals(setOf("ctest", "ruff", "git"), project.map { it.name }.toSet())
+    }
+
     @Test fun suppliedShellCannotBecomeAReadOnlyProbe() {
         val arbitrary = ToolchainDoctor.Probe("java", listOf("sh", "-c", "echo changed"))
         assertTrue(ToolchainDoctor.run(LocalProcessHost(), listOf(arbitrary), dir.toString()) { false } is Outcome.Failure)
