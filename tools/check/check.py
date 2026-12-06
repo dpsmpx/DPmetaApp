@@ -748,6 +748,16 @@ def gradle_run(cmd, cwd):
     return p.returncode, p.stdout + p.stderr
 
 
+def gradle_failure_summary(out):
+    """Сохранить причины и упавшие задачи, даже если stacktrace длиннее хвоста."""
+    lines = [line for line in out.splitlines() if line.strip()]
+    anchors = [line for line in lines if re.search(
+        r"^\s*(?:Caused by:|Execution failed for task|> Task .* FAILED|> A failure occurred|> .*Exception|.*tests completed, .*failed)", line)]
+    # Первые задачи и последние вложенные причины; не выводить весь стек.
+    selected = list(dict.fromkeys(anchors[:SHOW] + anchors[-SHOW:] + lines[-SHOW * 2:]))
+    return selected
+
+
 def check_gradle(root, java=None, sdk=None, run=gradle_run):
     """build.gradle — `./gradlew build` из корня: ядро, подсистема dpai/ и, при Android SDK, приложение (ТЗ, §14).
 
@@ -770,7 +780,7 @@ def check_gradle(root, java=None, sdk=None, run=gradle_run):
         # Корень и включённая сборка dpai/ ищут SDK каждая в своём local.properties: один SDK — обеим
         # (иначе :shell ждёт библиотеку dpai/android, которой во включённой сборке нет).
         os.environ["ANDROID_HOME"] = found
-    rc, out = run([os.path.join(root, "gradlew"), "build", "--console=plain"], root)
+    rc, out = run([os.path.join(root, "gradlew"), "build", "--console=plain", "--stacktrace"], root)
     m = TASKS_DONE.search(out)
     r.scanned = int(m.group(1)) if m else 0
     if rc == 0:
@@ -778,13 +788,13 @@ def check_gradle(root, java=None, sdk=None, run=gradle_run):
         # не упорядочивает задачи корня (DP_AI_Orcestrator:D-121).
         dpai = os.path.join(root, "dpai")
         rc, out = run([os.path.join(dpai, "gradlew"), ":tests:integration:performanceTest",
-                       "--no-parallel", "--max-workers=1", "--console=plain"], dpai)
+                       "--no-parallel", "--max-workers=1", "--console=plain", "--stacktrace"], dpai)
         if rc != 0:
             out = "Замеры производительности dpai после сборки:\n" + out
     if rc != 0:
-        tail = [l for l in out.strip().split("\n") if l.strip()][-SHOW * 2:]
+        tail = gradle_failure_summary(out)
         if TRANSIENT.search(out):
-            r.error = "загрузка зависимостей не удалась (сеть, прокси) — сбой окружения, не кода; повторить\n" + tail[-1]
+            r.error = "загрузка зависимостей не удалась (сеть, прокси) — сбой окружения, не кода; повторить\n" + next((line for line in reversed(out.splitlines()) if TRANSIENT.search(line)), "gradlew: ошибка загрузки")
         else:
             r.findings.extend(tail or [f"gradlew: код {rc}"])
     r.seconds = time.monotonic() - t0
