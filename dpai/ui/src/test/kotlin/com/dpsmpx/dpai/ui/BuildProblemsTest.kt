@@ -134,6 +134,34 @@ class BuildProblemsTest {
     }
 
     @Test
+    fun androidLintAndUndefinedBehaviorDiagnostics() {
+        val out = """
+            app/src/main/AndroidManifest.xml:12: Error: Exported component [ExportedReceiver]
+            app/src/main/res/layout/main.xml:8: Warning: Missing content description [ContentDescription]
+            src/math.cpp:17:8: runtime error: signed integer overflow
+            src/main.cpp:5:4: warning: use nullptr [modernize-use-nullptr]
+        """.trimIndent()
+        assertEquals(listOf(
+            p("app/src/main/AndroidManifest.xml", 12, null, ProblemSeverity.ERROR, "Exported component [ExportedReceiver]"),
+            p("app/src/main/res/layout/main.xml", 8, null, ProblemSeverity.WARNING, "Missing content description [ContentDescription]"),
+            p("src/math.cpp", 17, 8, ProblemSeverity.ERROR, "signed integer overflow"),
+            p("src/main.cpp", 5, 4, ProblemSeverity.WARNING, "use nullptr [modernize-use-nullptr]"),
+        ), BuildProblems.parse(out).items)
+    }
+
+    @Test
+    fun unrepresentableLineNumbersDoNotAbortOtherFindings() {
+        val out = """
+            src/math.cpp:999999999999999999999:8: runtime error: invalid
+            app/src/main/AndroidManifest.xml:99999999999999999: Error: invalid
+            CMake Error at CMakeLists.txt:99999999999999999 (test):
+              invalid
+            src/main.cpp:4:2: error: valid
+        """.trimIndent()
+        assertEquals(listOf(p("src/main.cpp", 4, 2, ProblemSeverity.ERROR, "valid")), BuildProblems.parse(out).items)
+    }
+
+    @Test
     fun noiseIsNotAFinding() {
         val out = """
             12:30:45 INFO started
