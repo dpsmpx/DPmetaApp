@@ -287,6 +287,43 @@ class AutomationSourcesTest {
         assertEquals("python3", after.parameters.single().defaultValue)
     }
 
+    @Test fun explicitLanguageAdapterProvidesProfilesWithoutChangingTheExecutor() {
+        dir.resolve("language.project").toFile().writeText("fixture")
+        val adapter = object : ProjectProfileDefaults.Adapter {
+            override fun matches(rootFiles: Set<String>) = "language.project" in rootFiles
+            override fun profile(tree: com.dpsmpx.dpai.files.FileTree, kind: ManualProfileKind, platform: TargetPlatform): ManualProfile {
+                val command = if (platform == TargetPlatform.WINDOWS) "example.exe" else "example"
+                return ManualProfile(kind, listOf(ManualStep("Проверка", listOf(command, kind.name.lowercase()), 60)))
+            }
+        }
+        val tree = LocalTree(dir)
+        assertEquals(null, ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK))
+        val profile = ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK, TargetPlatform.WINDOWS, listOf(adapter))!!
+        assertEquals(listOf("example.exe", "check"), profile.steps.single().command)
+        assertTrue(profile.valid)
+        assertEquals(profile, ManualProfile.read(profile.toJson()))
+        assertEquals(null, ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK, adapters = listOf(adapter, adapter)))
+    }
+
+    @Test fun matchedAdapterCannotSilentlyFallBackOrReturnInvalidProfiles() {
+        dir.resolve("sample.py").toFile().writeText("pass")
+        val tree = LocalTree(dir)
+        fun adapter(result: ManualProfile?) = object : ProjectProfileDefaults.Adapter {
+            override fun matches(rootFiles: Set<String>) = "sample.py" in rootFiles
+            override fun profile(tree: com.dpsmpx.dpai.files.FileTree, kind: ManualProfileKind, platform: TargetPlatform) = result
+        }
+        val badProfiles = listOf(
+            null,
+            ManualProfile(ManualProfileKind.BUILD, listOf(ManualStep("Сборка", listOf("example"), 60))),
+            ManualProfile(ManualProfileKind.CHECK, emptyList()),
+            ManualProfile(ManualProfileKind.CHECK, listOf(ManualStep("Проверка", listOf("\${UNDECLARED}"), 60))),
+        )
+        for (invalid in badProfiles) {
+            assertEquals(null, ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK, adapters = listOf(adapter(invalid))))
+        }
+        assertTrue(ProjectProfileDefaults.default(tree, ManualProfileKind.CHECK)!!.valid)
+    }
+
     @Test fun changingASavedParameterChoiceChangesTheAdvertisedDefaultAndRevision() {
         val a = ManualAutomations.describe(mapOf(ManualProfileKind.CHECK to profile), null, "/project", TargetPlatform.POSIX).first()
         val b = ManualAutomations.describe(mapOf(ManualProfileKind.CHECK to profile), null, "/project", TargetPlatform.POSIX,
