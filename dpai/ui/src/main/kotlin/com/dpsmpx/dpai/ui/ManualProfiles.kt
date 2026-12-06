@@ -195,13 +195,28 @@ data class ManualProfile(
             ManualProfileKind.CHECK -> listOf(
                 Template("CTest", listOf(
                     Triple("Сборка", "cmake --build build -j 2", "3600"),
-                    Triple("Тесты", "ctest --test-dir build --output-on-failure", "1800"),
+                    Triple("Тесты", "ctest --test-dir build --output-on-failure --no-tests=error", "1800"),
                 )),
                 Template("Python", listOf(
                     Triple("Стиль", "ruff check .", "300"),
                     Triple("Тесты", "python3 -m pytest -q", "1800"),
                 )),
                 Template("Gradle", listOf(Triple("Тесты", "./gradlew test", "3600"))),
+                Template("Android lint", listOf(Triple("Lint", "./gradlew lintDebug", "3600"))),
+                Template("Android unit tests", listOf(Triple("Тесты JVM", "./gradlew testDebugUnitTest", "3600"))),
+                Template("Ruff", listOf(Triple("Статический анализ", "ruff check --output-format concise .", "300"))),
+                Template("mypy", listOf(Triple("Проверка типов", "python3 -m mypy .", "600"))),
+                Template("pytest + coverage", listOf(
+                    Triple("Тесты с покрытием", "python3 -m coverage run -m pytest -q", "1800"),
+                    Triple("Отчёт покрытия", "python3 -m coverage report", "300"),
+                )),
+                Template("clang-tidy (src/main.cpp)", listOf(Triple("Анализ файла", "clang-tidy -p build src/main.cpp", "600"))),
+                Template("clang-format (src/main.cpp)", listOf(Triple("Проверка формата", "clang-format --dry-run --Werror src/main.cpp", "300"))),
+                Template("CMake ASan/UBSan", listOf(
+                    Triple("Конфигурация", "cmake -S . -B build-sanitized -DCMAKE_BUILD_TYPE=Debug '-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer' '-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer'", "600"),
+                    Triple("Сборка", "cmake --build build-sanitized -j 2", "3600"),
+                    Triple("Тесты", "ctest --test-dir build-sanitized --output-on-failure --no-tests=error", "1800"),
+                )),
             )
         }
     }
