@@ -439,6 +439,32 @@ class GradleTest(unittest.TestCase):
         self.assertTrue(any("FAILED" in f for f in r.findings))
         self.assertEqual(1, quiet_report([r]))
 
+    def test_gradle_failure_preserves_root_cause_before_long_stacktrace(self):
+        calls = []
+
+        def run(cmd, cwd):
+            calls.append(cmd)
+            out = "\n".join([
+                "> Task :shell:packageDebug FAILED",
+                "Execution failed for task ':shell:packageDebug'.",
+                "Caused by: java.io.IOException: synthetic packaging failure",
+            ] + ["    at example.Stack.frame"] * 100 + ["BUILD FAILED"])
+            return 1, out
+
+        r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=run)
+        self.assertIn("--stacktrace", calls[0])
+        self.assertEqual(1, len(calls))
+        self.assertTrue(any("synthetic packaging failure" in x for x in r.findings))
+        self.assertTrue(any("packageDebug FAILED" in x for x in r.findings))
+        self.assertLessEqual(len(r.findings), check.SHOW * 4)
+        self.assertEqual(1, quiet_report([r], strict=True))
+
+    def test_download_failure_preserves_network_reason_before_stacktrace(self):
+        out = "Could not GET synthetic dependency\n" + "    at example.Stack.frame\n" * 100 + "BUILD FAILED"
+        r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=self.answers(1, out))
+        self.assertIn("Could not GET synthetic dependency", r.error)
+        self.assertEqual(3, quiet_report([r], strict=True))
+
     def test_download_failure_is_tool_error_not_code(self):
         out = "> Could not GET 'https://repo.maven.apache.org/x.pom'.\n> Received status code 429 from server: Too Many Requests\nBUILD FAILED\n"
         r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=self.answers(1, out))
@@ -461,6 +487,7 @@ class GradleTest(unittest.TestCase):
         self.assertIn(":tests:integration:performanceTest", calls[1][0])
         self.assertIn("--no-parallel", calls[1][0])
         self.assertIn("--max-workers=1", calls[1][0])
+        self.assertIn("--stacktrace", calls[1][0])
 
     def test_failed_measurements_fail_full(self):
         replies = iter([(0, "BUILD SUCCESSFUL\n"), (1, "PerformanceTest > eventIngest FAILED\n")])
