@@ -37,7 +37,7 @@ object BuildProblems {
 
     private const val EXT = """\.[A-Za-z0-9+_-]{1,10}"""
     private const val FILE = """(?:[A-Za-z]:[\\/])?[^\s:"'(][^:"'()]*?$EXT"""
-    private val SEVERITY = "(fatal error|error|warning|note|remark|info|hint)"
+    private val SEVERITY = "(fatal error|runtime error|error|warning|note|remark|info|hint|Error|Warning|Information)"
 
     /** `path:12:5: error: текст`, `path:12: warning: текст`, `path:1:8: F401 текст`. */
     private val GNU = Regex("""^($FILE):(\d+)(?::(\d+))?:\s*(?:$SEVERITY\s*(?:\[[^\]]*])?\s*:\s*)?(.*)$""")
@@ -114,7 +114,7 @@ object BuildProblems {
             CMAKE.matchEntire(line)?.let { m ->
                 val detail = lines.getOrNull(i + 1)?.takeIf { it.startsWith("  ") }?.trim().orEmpty()
                 val severity = if (m.groupValues[1] == "Error") ProblemSeverity.ERROR else ProblemSeverity.WARNING
-                add(BuildProblem(m.groupValues[2], m.groupValues[3].toInt(), null, severity, listOf("${m.groupValues[4]}:", detail).joinToString(" ").trim()))
+                add(BuildProblem(m.groupValues[2], (m.groupValues[3].toIntOrNull() ?: 0), null, severity, listOf("${m.groupValues[4]}:", detail).joinToString(" ").trim()))
                 i++
                 continue
             }
@@ -126,7 +126,7 @@ object BuildProblems {
             RUST_AT.matchEntire(line)?.let { m ->
                 val head = rustHead
                 if (head != null) {
-                    add(BuildProblem(m.groupValues[1], m.groupValues[2].toInt(), m.groupValues[3].toInt(), head.first, head.second))
+                    add(BuildProblem(m.groupValues[1], (m.groupValues[2].toIntOrNull() ?: 0), (m.groupValues[3].toIntOrNull() ?: 0), head.first, head.second))
                     rustHead = null
                 }
                 i++
@@ -134,13 +134,13 @@ object BuildProblems {
             }
             (KOTLIN_NEW.matchEntire(line) ?: KOTLIN_OLD.matchEntire(line))?.let { m ->
                 val path = m.groupValues[2].let { if (line.contains("file://")) percentDecode(it) else it }
-                add(BuildProblem(path, m.groupValues[3].toInt(), m.groupValues[4].toInt(), if (m.groupValues[1] == "e") ProblemSeverity.ERROR else ProblemSeverity.WARNING, m.groupValues[5]))
+                add(BuildProblem(path, (m.groupValues[3].toIntOrNull() ?: 0), (m.groupValues[4].toIntOrNull() ?: 0), if (m.groupValues[1] == "e") ProblemSeverity.ERROR else ProblemSeverity.WARNING, m.groupValues[5]))
                 i++
                 continue
             }
             MSVC.matchEntire(line)?.let { m ->
                 val code = m.groupValues[5].takeIf { it.isNotEmpty() }?.let { "$it: " }.orEmpty()
-                add(BuildProblem(m.groupValues[1], m.groupValues[2].toInt(), m.groupValues[3].toIntOrNull(), severity(m.groupValues[4]), code + m.groupValues[6]))
+                add(BuildProblem(m.groupValues[1], (m.groupValues[2].toIntOrNull() ?: 0), m.groupValues[3].toIntOrNull(), severity(m.groupValues[4]), code + m.groupValues[6]))
                 i++
                 continue
             }
@@ -153,7 +153,7 @@ object BuildProblems {
                     EXCEPTION_NAME.containsMatchIn(text) -> ProblemSeverity.ERROR
                     else -> null
                 }
-                if (severity != null) add(BuildProblem(m.groupValues[1], m.groupValues[2].toInt(), m.groupValues[3].toIntOrNull(), severity, text))
+                if (severity != null) add(BuildProblem(m.groupValues[1], (m.groupValues[2].toIntOrNull() ?: 0), m.groupValues[3].toIntOrNull(), severity, text))
             }
             i++
         }
@@ -161,8 +161,8 @@ object BuildProblems {
     }
 
     private fun severity(word: String): ProblemSeverity = when (word) {
-        "fatal error", "error" -> ProblemSeverity.ERROR
-        "warning" -> ProblemSeverity.WARNING
+        "fatal error", "runtime error", "error", "Error" -> ProblemSeverity.ERROR
+        "warning", "Warning" -> ProblemSeverity.WARNING
         else -> ProblemSeverity.NOTE
     }
 
