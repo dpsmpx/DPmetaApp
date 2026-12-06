@@ -11,10 +11,24 @@ import com.dpsmpx.dpai.execution.target.TargetPlatform
 
 /** Один подбор начального профиля для API и каталога (D-215); сохранённый профиль имеет приоритет. */
 object ProjectProfileDefaults {
-    fun default(tree: FileTree, kind: ManualProfileKind, platform: TargetPlatform = TargetPlatform.POSIX): ManualProfile? {
+    /** Адаптеры предоставляются приложением, не загружаются из рабочего дерева.
+     * Они предлагают профиль, а не получают право запускать команды.
+     * null при совпадении означает отказ от угадывания другого профиля.
+     */
+    interface Adapter {
+        fun matches(rootFiles: Set<String>): Boolean
+        fun profile(tree: FileTree, kind: ManualProfileKind, platform: TargetPlatform): ManualProfile?
+    }
+
+    fun default(tree: FileTree, kind: ManualProfileKind, platform: TargetPlatform = TargetPlatform.POSIX,
+                adapters: List<Adapter> = emptyList()): ManualProfile? {
         if (kind !in setOf(ManualProfileKind.CHECK, ManualProfileKind.BUILD)) return null
         val entries = tree.list("").valueOrNull() ?: return null
         val root = entries.filterNot { it.dir }.map { it.name }.toSet()
+        val matching = adapters.filter { it.matches(root) }
+        if (matching.size > 1) return null
+        if (matching.size == 1) return matching.single().profile(tree, kind, platform)
+            ?.takeIf { it.kind == kind && it.valid && it.unknownNames.isEmpty() }
         if ("CMakeLists.txt" in root) {
             // Не подменять пользовательские настройки другим деревом сборки.
             if ("CMakeUserPresets.json" in root) return null
