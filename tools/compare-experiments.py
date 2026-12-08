@@ -7,7 +7,7 @@ usage — неизменённый JSON из карточки расхода з�
 """
 import argparse
 import json
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 import re
 import sys
@@ -102,9 +102,11 @@ def compare(rows):
                  if a[field] is not None and b[field] is not None and eligible(a, b)]
         if not valid:
             return {"pairs": 0, "baseline": None, "candidate": None, "difference": None}
-        a = sum(x for x, _ in valid)
-        b = sum(y for _, y in valid)
-        return {"pairs": len(valid), "baseline": a, "candidate": b, "difference": b - a}
+        with localcontext() as ctx:
+            ctx.prec = 64
+            a = sum(x for x, _ in valid)
+            b = sum(y for _, y in valid)
+            return {"pairs": len(valid), "baseline": a, "candidate": b, "difference": b - a}
 
     comparisons = {}
     for mode in MODES[1:]:
@@ -119,7 +121,7 @@ def compare(rows):
             "bothPassedMetrics": {field: totals(passed, field) for field in ("tokens", "calls", "durationMs")},
             "observedCost": totals(paired, "cost", lambda a, b: all(
                 not x["estimated"] and x["observed"] == x["cost"] for x in (a, b))),
-            "estimatedCost": totals(paired, "cost", lambda a, b: a["estimated"] and b["estimated"]),
+            "estimatedCost": totals(paired, "cost", lambda a, b: all(x["estimated"] and x["observed"] is None for x in (a, b))),
         }
     return {"format": "dpai.experiment-comparison", "version": 1, "quality": quality, "comparisons": comparisons}
 
