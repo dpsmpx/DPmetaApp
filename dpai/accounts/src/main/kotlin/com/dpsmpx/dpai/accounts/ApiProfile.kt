@@ -51,9 +51,39 @@ data class ApiProfile(
     val maxOutputTokens: Int?,
     val customHostAllowed: Boolean,
     val capabilities: ModelCapabilities? = null,
+    val customEfforts: CustomEfforts? = null,
 ) {
     /** Хост [baseUrl] в нижнем регистре, IPv6 — без скобок (как сверяет список адресов); адрес проверен при создании. */
     val host: String get() = URI(baseUrl).host.lowercase().removeSurrounding("[", "]")
+}
+
+/** Явно заявленные человеком уровни reasoning_effort, только для точной модели и endpoint. */
+data class CustomEfforts(val binding: String, val levels: List<String>) {
+    init {
+        require(binding.matches(Regex("[0-9a-f]{64}")))
+        require(levels.isNotEmpty() && levels == LEVELS.filter { it in levels })
+    }
+
+    fun matches(profile: ApiProfile): Boolean = eligible(profile) && binding == ModelCapabilities.binding(profile)
+
+    fun json(): JsonObject = JsonObject.of("binding" to JsonString(binding),
+        "levels" to JsonArray(levels.map(::JsonString)))
+
+    companion object {
+        val LEVELS = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+        fun eligible(profile: ApiProfile): Boolean = profile.kind == ProviderKind.OPENAI_COMPATIBLE &&
+            profile.model.isNotBlank() && profile.host !in setOf("api.openai.com", ApiPresets.XAI_HOST, ApiPresets.DEEPSEEK_HOST)
+
+        fun read(raw: JsonValue): CustomEfforts? {
+            val obj = raw as? JsonObject ?: return null
+            if (obj.fields.keys != setOf("binding", "levels")) return null
+            val binding = (obj["binding"] as? JsonString)?.value ?: return null
+            val items = (obj["levels"] as? JsonArray)?.items ?: return null
+            val levels = items.map { (it as? JsonString)?.value ?: return null }
+            return runCatching { CustomEfforts(binding, levels) }.getOrNull()
+        }
+    }
 }
 
 /** Готовые адреса OpenAI-совместимых провайдеров (D-98): выбор вместо ручного ввода. */
@@ -156,7 +186,7 @@ object ApiProfiles {
 /** Профили приложения — документ `dpai.api-profiles` (`docs/DATA_MODEL.md`); ключей в нём нет. */
 object ApiProfileBook {
     const val FORMAT = "dpai.api-profiles"
-    const val VERSION = 2
+    const val VERSION = 3
     const val MAX_PROFILES = 64
 
     fun toJson(profiles: List<ApiProfile>): JsonObject = JsonObject(
@@ -175,6 +205,7 @@ object ApiProfileBook {
                         ).also { m ->
                             p.maxOutputTokens?.let { m["maxOutputTokens"] = JsonNumber.of(it) }
                             p.capabilities?.let { m["capabilities"] = it.json() }
+                            p.customEfforts?.let { m["customEfforts"] = it.json() }
                         },
                     )
                 },
@@ -211,6 +242,9 @@ object ApiProfileBook {
                     is Outcome.Failure -> null.also { read.errors.forEach { d.error(it.code, it.message, "$at.capabilities") } }
                 }
             } else null
+            val customEfforts = if (version >= 3) p.raw("customEfforts", required = false)?.let { raw ->
+                CustomEfforts.read(raw) ?: null.also { d.error(DiagCode.VALUE_INVALID, "неверные уровни усилия", "$at.customEfforts") }
+            } else null
             p.finish()
             if (id == null || name == null || kind == null || baseUrl == null || model == null || custom == null) {
                 d.error(DiagCode.VALUE_INVALID, "профиль неполон, id не аккаунта или провайдер неизвестен", at)
@@ -223,7 +257,8 @@ object ApiProfileBook {
             val maxInt = max?.let { if (it in 1..ApiProfiles.MAX_OUTPUT_TOKENS.toLong()) it.toInt() else -1 }
             when (val r = ApiProfiles.form(id, name, kind, baseUrl, model, maxInt, custom)) {
                 is Outcome.Success -> if (capabilities == null || capabilities.binding == ModelCapabilities.binding(r.value)) {
-                    r.value.copy(capabilities = capabilities)
+                    if (customEfforts == null || customEfforts.matches(r.value)) r.value.copy(capabilities = capabilities, customEfforts = customEfforts)
+                    else null.also { d.error(DiagCode.STATE_CONFLICT, "уровни усилия относятся к другой модели или адресу", "$at.customEfforts") }
                 } else null.also { d.error(DiagCode.STATE_CONFLICT, "сведения относятся к другой модели или адресу", "$at.capabilities.binding") }
                 is Outcome.Failure -> null.also { r.errors.forEach { e -> d.error(e.code, e.message, at) } }
             }
