@@ -79,6 +79,22 @@ jobs:
           path: dpai/tests/integration/build/perf/results.txt
           if-no-files-found: error
           retention-days: 14
+      - name: Short endurance and recovery scenario
+        if: steps.strict.outcome == 'success'
+        working-directory: dpai
+        timeout-minutes: 8
+        shell: bash
+        run: ./gradlew :tests:integration:enduranceTest --no-parallel --max-workers=1 --console=plain --stacktrace
+      - name: Keep endurance evidence
+        if: always() && hashFiles('dpai/build/audits/final-stability/endurance-1m.md') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: DPmetaApp-endurance-smoke-${{ github.sha }}
+          path: |
+            dpai/build/audits/final-stability/endurance-1m.md
+            dpai/tests/integration/build/test-results/enduranceTest/*.xml
+          if-no-files-found: error
+          retention-days: 14
       - name: Restore Robolectric image downloads
         id: robolectric-cache
         continue-on-error: true
