@@ -531,4 +531,6 @@
     <string name="integration_check_blocked">Продвижение ветки остановлено</string>
     <string name="integration_check_details">Ветка: %1$s\nИсходный HEAD: %2$s\nКоммит задачи: %3$s\nКандидат: %4$s\nSHA-256 отчёта: %5$s\nСсылка кандидата: %6$s</string>
     <string name="task_economy_export_metrics">Копировать метрики JSON</string>
+    <string name="custom_effort_title">Уровни рассуждения стороннего API</string>
+    <string name="custom_effort_detail">Отметьте только уровни, которые поддерживает эта модель на этом сервере (параметр reasoning_effort). Без отметок используется настройка сервера.</string>
 </resources>
