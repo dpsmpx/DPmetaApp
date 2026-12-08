@@ -162,7 +162,7 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
                 OpenAiCompatibleProvider.OPENAI_HOST -> openAiEfforts(model.replace(datedSnapshot, ""))
                 ApiPresets.XAI_HOST -> grokEfforts(model)
                 ApiPresets.DEEPSEEK_HOST -> DeepSeekChat.efforts.takeIf { DeepSeekChat.supports(profile, model) }.orEmpty()
-                else -> emptyList()
+                else -> profile.customEfforts?.takeIf { model == profile.model && it.matches(profile) }?.levels.orEmpty()
             }
         }
 
