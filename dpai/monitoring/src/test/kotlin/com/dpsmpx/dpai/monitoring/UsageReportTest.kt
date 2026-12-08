@@ -107,6 +107,25 @@ class UsageReportTest {
     }
 
     @Test
+    fun experimentSnapshotPreservesUnknownUsageAndOmitsModelNames() {
+        val cycle = TaskCycleUsage(
+            listOf(
+                CyclePhaseUsage(UsagePhase.WORK, 2, com.dpsmpx.dpai.core.measure.ChatTokens(40), 1000, setOf("private-model")),
+                CyclePhaseUsage(UsagePhase.PRIMARY_AUDIT, 1, com.dpsmpx.dpai.core.measure.ChatTokens(), 500, emptySet()),
+            ),
+            BigDecimal("0.12"), true, true, null,
+            com.dpsmpx.dpai.tasks.AcceptanceVerdict.FAIL, 1, 2,
+        )
+        val snapshot = cycle.experimentJson()
+        val text = com.dpsmpx.dpai.core.serialization.CanonicalJson.write(snapshot)
+        assertEquals(com.dpsmpx.dpai.core.serialization.JsonNumber.of(3), snapshot["calls"])
+        assertEquals(com.dpsmpx.dpai.core.measure.ChatTokens(40, true).toJson(), snapshot["tokens"])
+        assertEquals(com.dpsmpx.dpai.core.serialization.JsonBool(true), snapshot["costPartial"])
+        assertEquals(com.dpsmpx.dpai.core.serialization.JsonNull, snapshot["observedUsd"])
+        assertTrue("private-model" !in text)
+    }
+
+    @Test
     fun emptyStateHasNoFakeZeros() {
         val r = UsageReport.build(SessionsState.EMPTY, TasksState.EMPTY)
         assertNull(r.cacheReadShare)
