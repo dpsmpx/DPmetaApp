@@ -58,14 +58,123 @@ def read_resources(raw):
     return {field: counter(raw[field]) for field in RESOURCE_FIELDS}
 
 
-def read_run(row):
-    required = {"case", "revision", "environment", "repeat", "mode", "usage"}
-    if not isinstance(row, dict) or not required <= set(row) <= required | {"resources"}:
-        raise ValueError("неверные поля прогона")
+def identity(row):
     key = (label(row["case"]), label(row["revision"]), label(row["environment"]), counter(row["repeat"]))
     mode = row["mode"]
     if mode not in MODES:
         raise ValueError("неизвестный режим")
+    return key, mode
+
+
+def make_plan(spec):
+    """Фиксируем состав эксперимента до измерений; порядок циклически меняется."""
+    if not isinstance(spec, list) or not 1 <= len(spec) <= MAX_RUNS:
+        raise ValueError("ожидался массив спецификаций задач")
+    slots = []
+    seen = set()
+    for case in spec:
+        if not isinstance(case, dict) or set(case) != {"case", "revision", "environment", "repeats", "modes"}:
+            raise ValueError("неверная спецификация задачи")
+        modes = case["modes"]
+        if not isinstance(modes, list) or not modes or any(m not in MODES for m in modes) or len(modes) != len(set(modes)) or "A" not in modes:
+            raise ValueError("нужны уникальные режимы, включая базовый A")
+        repeats = counter(case["repeats"])
+        if repeats < 1 or len(slots) + repeats * len(modes) > MAX_RUNS:
+            raise ValueError("недопустимое количество запланированных прогонов")
+        for repeat in range(1, repeats + 1):
+            shift = (repeat - 1) % len(modes)
+            for mode in modes[shift:] + modes[:shift]:
+                row = {field: label(case[field]) for field in ("case", "revision", "environment")}
+                row.update(repeat=repeat, mode=mode)
+                key = identity(row)
+                if key in seen:
+                    raise ValueError("дублирующаяся задача в плане")
+                seen.add(key)
+                slots.append(dict(row, slot=f"{len(slots) + 1:05d}"))
+    return {"format": "dpai.experiment-plan", "version": 1, "slots": slots}
+
+
+def read_plan(plan):
+    if not isinstance(plan, dict) or set(plan) != {"format", "version", "slots"} or plan["format"] != "dpai.experiment-plan" or type(plan["version"]) is not int or plan["version"] != 1:
+        raise ValueError("неподдерживаемый план эксперимента")
+    slots = plan["slots"]
+    if not isinstance(slots, list) or not 1 <= len(slots) <= MAX_RUNS:
+        raise ValueError("неверное количество слотов")
+    seen = set()
+    for i, row in enumerate(slots, 1):
+        if not isinstance(row, dict) or set(row) != {"case", "revision", "environment", "repeat", "mode", "slot"} or row["slot"] != f"{i:05d}":
+            raise ValueError("неверный слот плана")
+        key = identity(row)
+        if key in seen or row["repeat"] == 0:
+            raise ValueError("повторный или неверный слот плана")
+        seen.add(key)
+    return slots
+
+
+def coverage(plan, rows):
+    slots = read_plan(plan)
+    if not isinstance(rows, list) or len(rows) > MAX_RUNS:
+        raise ValueError("неверный массив результатов")
+    actual = set()
+    for row in rows:
+        key, mode, _ = read_run(row)
+        if (key, mode) in actual:
+            raise ValueError("повторная запись результата")
+        actual.add((key, mode))
+    planned = {identity(row) for row in slots}
+    if actual - planned:
+        raise ValueError("результаты содержат незапланированные прогоны")
+    missing = [row for row in slots if identity(row) not in actual]
+    return {"planned": len(slots), "recorded": len(actual), "complete": not missing, "missing": missing}
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("повторный ключ JSON")
+        result[key] = value
+    return result
+
+
+def read_json(path):
+    with path.open("rb") as source:
+        data = source.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ValueError("файл больше 8 МиБ")
+    return json.loads(data, object_pairs_hook=unique_object)
+
+
+def collect(plan, directory):
+    """Копируем метки только из плана, не угадываем режим по содержимому."""
+    if not directory.is_dir():
+        raise ValueError("нет каталога снимков")
+    slots = read_plan(plan)
+    expected = {row["slot"] + suffix for row in slots for suffix in (".json", ".resources.json")}
+    if any(p.name.endswith(".json") and p.name not in expected for p in directory.iterdir()):
+        raise ValueError("каталог содержит незапланированный JSON")
+    rows = []
+    for slot in slots:
+        usage = directory / (slot["slot"] + ".json")
+        resources = directory / (slot["slot"] + ".resources.json")
+        if not usage.exists():
+            if resources.exists():
+                raise ValueError("замер ресурсов без снимка расхода")
+            continue
+        row = {key: value for key, value in slot.items() if key != "slot"}
+        row["usage"] = read_json(usage)
+        if resources.exists():
+            row["resources"] = read_json(resources)
+        read_run(row)
+        rows.append(row)
+    return rows
+
+
+def read_run(row):
+    required = {"case", "revision", "environment", "repeat", "mode", "usage"}
+    if not isinstance(row, dict) or not required <= set(row) <= required | {"resources"}:
+        raise ValueError("неверные поля прогона")
+    key, mode = identity(row)
     u = row["usage"]
     if not isinstance(u, dict) or set(u) != {
         "format", "version", "calls", "tokens", "durationMs", "costUsd", "observedUsd",
@@ -146,13 +255,23 @@ def compare(rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--prepare-plan", action="store_true", help="составить план из спецификаций задач")
+    modes.add_argument("--collect", type=Path, help="собрать снимки из каталога по входному плану")
+    modes.add_argument("--plan", type=Path, help="сверить сравнение с заранее составленным планом")
     args = parser.parse_args()
     try:
-        with args.input.open("rb") as source:
-            data = source.read(MAX_BYTES + 1)
-        if len(data) > MAX_BYTES:
-            raise ValueError("файл больше 8 МиБ")
-        report = compare(json.loads(data))
+        data = read_json(args.input)
+        if args.prepare_plan:
+            report = make_plan(data)
+        elif args.collect is not None:
+            report = collect(data, args.collect)
+        elif args.plan is not None:
+            checked = coverage(read_json(args.plan), data)
+            report = compare(data) if data else {"format": "dpai.experiment-comparison", "version": 1, "quality": {}, "comparisons": {}}
+            report["coverage"] = checked
+        else:
+            report = compare(data)
         print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
         return 0
     except (OSError, ValueError, InvalidOperation, RecursionError) as error:
