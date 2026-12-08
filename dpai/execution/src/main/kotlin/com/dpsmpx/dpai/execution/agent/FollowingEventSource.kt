@@ -159,7 +159,7 @@ class FollowingEventSource(
             if (p.isAlive) continue
             val code = p.awaitExit(Duration.ZERO) ?: continue
             synchronized(lock) {
-                if (s.exited) return@synchronized
+                if (s.exited || closed || streams[s.run] !== s) return@synchronized
                 s.exited = true
                 when {
                     code == 0 || s.broken -> Unit
@@ -181,7 +181,7 @@ class FollowingEventSource(
             val existing = streams[run]
             // Идущий поток, начатый не позже номера, — уже есть; начатый позже (канал начат заново
             // с меньшего номера) не ответит никогда — его сменяет новый.
-            if (existing != null && existing.live && after >= existing.from) return
+            if (existing != null && existing.live && after >= existing.acknowledged) return
             if (retryAt?.let { now < it } == true) return
             if (streams.values.count { it.live } >= maxStreams) return
             val s = Stream(run, after, now)
@@ -196,7 +196,7 @@ class FollowingEventSource(
                 is Outcome.Failure -> {
                     s.broken = true
                     s.exited = true
-                    failed(now)
+                    if (!closed && streams[run] === s) failed(now)
                     null
                 }
                 is Outcome.Success -> {
