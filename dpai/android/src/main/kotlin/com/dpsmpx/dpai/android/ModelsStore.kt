@@ -246,6 +246,7 @@ object ModelsStore {
     fun saveProfile(p: ApiProfile, key: Secret?): String? {
         val d = docs ?: return "хранилище не готово"
         if (p.capabilities?.let { it.binding != com.dpsmpx.dpai.accounts.ModelCapabilities.binding(p) } == true) return "сведения о возможностях относятся к другой модели или адресу"
+        if (p.customEfforts?.matches(p) == false) return "уровни усилия относятся к другой модели или адресу"
         if (key != null && !key.isEmpty) {
             if (!ApiKeys.put(app, p.id, key)) return "ключ не сохранён: Keystore отказал"
             scheduledFlow.update { items -> items.mapValues { (_, item) ->
