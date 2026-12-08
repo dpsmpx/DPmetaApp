@@ -312,9 +312,20 @@ internal fun ProfileDialog(
     val host = runCatching { URI(baseUrl.trim()).host?.lowercase() }.getOrNull()
     val ownHost = kind == ProviderKind.OPENAI_COMPATIBLE && host != null && host !in ProviderHosts.BUILT_IN
 
-    fun form(): Outcome<ApiProfile> {
+    fun baseForm(): Outcome<ApiProfile> {
         val m = max.trim().takeIf { it.isNotEmpty() }?.let { it.toIntOrNull() ?: -1 }
         return ApiProfiles.form(id, name.ifBlank { kindName(kind) }, kind, baseUrl, model, m, custom)
+    }
+    val effortProfile = baseForm().valueOrNull()?.takeIf { com.dpsmpx.dpai.accounts.CustomEfforts.eligible(it) }
+    val effortBinding = effortProfile?.let { com.dpsmpx.dpai.accounts.ModelCapabilities.binding(it) }
+    var effortLevels by remember(effortBinding) {
+        mutableStateOf(existing?.customEfforts?.takeIf { it.binding == effortBinding }?.levels.orEmpty())
+    }
+
+    fun form(): Outcome<ApiProfile> = when (val result = baseForm()) {
+        is Outcome.Failure -> result
+        is Outcome.Success -> Outcome.success(result.value.copy(customEfforts =
+            effortBinding?.takeIf { effortLevels.isNotEmpty() }?.let { com.dpsmpx.dpai.accounts.CustomEfforts(it, effortLevels) }))
     }
 
     AlertDialog(
@@ -397,6 +408,18 @@ internal fun ProfileDialog(
                     }
                 }
                 OutlinedTextField(model, { model = it }, label = { Text("Модель") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (effortProfile != null) {
+                    Text(androidx.compose.ui.res.stringResource(R.string.custom_effort_title), style = MaterialTheme.typography.labelLarge)
+                    Text(androidx.compose.ui.res.stringResource(R.string.custom_effort_detail), style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (level in com.dpsmpx.dpai.accounts.CustomEfforts.LEVELS) {
+                            FilterChip(selected = level in effortLevels, onClick = {
+                                val next = if (level in effortLevels) effortLevels - level else effortLevels + level
+                                effortLevels = com.dpsmpx.dpai.accounts.CustomEfforts.LEVELS.filter { it in next }
+                            }, label = { Text(level) })
+                        }
+                    }
+                }
                 OutlinedTextField(
                     max, { max = it.filter(Char::isDigit) },
                     label = { Text("Предел ответа, токенов (пусто — по умолчанию)") }, singleLine = true,
