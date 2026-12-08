@@ -459,6 +459,14 @@ class GradleTest(unittest.TestCase):
         self.assertLessEqual(len(r.findings), check.SHOW * 4)
         self.assertEqual(1, quiet_report([r], strict=True))
 
+    def test_gradle_failure_retains_kotlin_compiler_location(self):
+        diagnostic = "e: file:///project/src/Main.kt:89:32 Cast is redundant."
+        out = "\n".join([diagnostic, "e: warnings found and -Werror specified"] +
+                        ["    at example.Stack.frame"] * 100 + ["BUILD FAILED"])
+        r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=self.answers(1, out))
+        self.assertIn(diagnostic, r.findings)
+        self.assertEqual(1, quiet_report([r], strict=True))
+
     def test_gradle_configuration_failure_retains_plugin_coordinates(self):
         out = "\n".join([
             "FAILURE: Build failed with an exception.",
