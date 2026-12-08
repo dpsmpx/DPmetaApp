@@ -144,7 +144,7 @@ internal fun ApiQuickStartWizard(onOpen: (Conversation) -> Unit, onAdvanced: () 
                 if (existing != null && ModelsStore.profiles.value.firstOrNull { it.id == existing.id } != existing) return@withContext Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.STATE_CONFLICT, "профиль изменился; выберите его заново")
                 val profile = when (val r = ApiProfiles.form(base.id, base.name, base.kind, base.baseUrl, selectedId, base.maxOutputTokens, base.customHostAllowed)) {
                     is Outcome.Failure -> return@withContext r
-                    is Outcome.Success -> r.value
+                    is Outcome.Success -> r.value.copy(customEfforts = base.customEfforts?.takeIf { it.matches(r.value) })
                 }
                 ModelsStore.saveProfile(profile, capturedKey)?.let { return@withContext Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.STORAGE_IO_FAILED, it) }
                 when (val r = ApiProjectRuntime.prepare(context, choice)) {
