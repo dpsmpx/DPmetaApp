@@ -538,4 +538,6 @@
     <string name="integration_check_blocked">Branch advancement blocked</string>
     <string name="integration_check_details">Branch: %1$s\nOriginal HEAD: %2$s\nTask commit: %3$s\nCandidate: %4$s\nReport SHA-256: %5$s\nCandidate reference: %6$s</string>
     <string name="task_economy_export_metrics">Copy metrics JSON</string>
+    <string name="custom_effort_title">Third-party API reasoning levels</string>
+    <string name="custom_effort_detail">Select only the levels supported by this model on this server (reasoning_effort parameter). With none selected, the server default is used.</string>
 </resources>
