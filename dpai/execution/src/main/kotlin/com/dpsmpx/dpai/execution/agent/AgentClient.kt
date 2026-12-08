@@ -55,12 +55,15 @@ class AgentClient(
      * Спецификация — на стандартный вход агента (`--spec-stdin`).
      */
     fun start(run: SessionId, spec: RunSpec): Outcome<RunStatus> =
-        call("start", runArgs(run) + "--spec-stdin", stdin = CanonicalJson.write(spec.toJson())).then { r -> require(r, "run") { it.run } }
+        call("start", runArgs(run) + "--spec-stdin", stdin = CanonicalJson.write(spec.toJson())).then { r -> require(r, "run") { it.run?.takeIf { status -> status.id == run } } }
 
-    fun status(run: SessionId): Outcome<RunStatus> = call("status", runArgs(run)).then { r -> require(r, "run") { it.run } }
+    fun status(run: SessionId): Outcome<RunStatus> = call("status", runArgs(run)).then { r -> require(r, "run") { it.run?.takeIf { status -> status.id == run } } }
 
     override fun events(run: SessionId, after: Long, limit: Int): Outcome<AgentReply> =
-        call("events", runArgs(run) + listOf("--after", after.toString(), "--limit", limit.toString()))
+        call("events", runArgs(run) + listOf("--after", after.toString(), "--limit", limit.toString())).then { r ->
+            if (r.run?.id == run) Outcome.success(r, r.diagnostics.filterNot { it.isError })
+            else Outcome.failure(DiagCode.AGENT_REPLY_INVALID, "ответ событий относится к другому запуску или не содержит его", subject)
+        }
 
     /**
      * Поток `follow` (D-76, D-79): долгий канал `exec`, строка ответа — на
@@ -82,7 +85,10 @@ class AgentClient(
         }
 
     fun stop(run: SessionId, grace: Duration = 5.seconds): Outcome<AgentReply> =
-        call("stop", runArgs(run) + listOf("--grace-seconds", grace.inWholeSeconds.coerceAtLeast(1).toString()))
+        call("stop", runArgs(run) + listOf("--grace-seconds", grace.inWholeSeconds.coerceAtLeast(1).toString())).then { r ->
+            if (r.run?.id == run) Outcome.success(r, r.diagnostics.filterNot { it.isError })
+            else Outcome.failure(DiagCode.AGENT_REPLY_INVALID, "ответ остановки относится к другому запуску или не содержит его", subject)
+        }
 
     /** Проверить поддержку безопасной остановки до ручного запуска (D-134). */
     fun profiles(): Outcome<Unit> = call("profiles", homeArgs()).then { r ->
@@ -105,7 +111,9 @@ class AgentClient(
         return host.run(ProcessSpec(argv, stdin = stdin), callTimeout).then { done ->
             SshProcessHost.classify(done, subject)?.let { return@then Outcome.failure(it) }
             when (val reply = AgentReply.parseOutput(done.stdout, subject)) {
-                is Outcome.Success -> reply.value.toOutcome()
+                is Outcome.Success -> if (reply.value.command != command) {
+                    Outcome.failure(DiagCode.AGENT_REPLY_INVALID, "ответ агента не соответствует команде $command", subject)
+                } else reply.value.toOutcome()
                 is Outcome.Failure ->
                     if (done.ok) {
                         reply
