@@ -174,6 +174,30 @@ def evidence_status(evidence, results):
     return "PASS"
 
 
+def endurance_status(content):
+    """Снимок в процессе или короткий smoke не доказывают 24 часа."""
+    duration = re.search(r"^# Выносливость — (\d+) мин ", content, re.M)
+    statuses = re.findall(r"^Статус: (RUNNING|PASS|FAIL)$", content, re.M)
+    if statuses == ["FAIL"]:
+        return "FAIL"
+    if not duration or statuses != ["PASS"] or not 1440 <= int(duration.group(1)) <= 2880:
+        return "GAP"
+    rows = []
+    for line in content.splitlines():
+        if re.match(r"^\|\s*\d", line):
+            fields = line.strip("|").split("|")
+            if len(fields) != 13 or any(not re.fullmatch(r"\s*\d+\s*", f) for f in fields):
+                return "GAP"
+            rows.append([int(f) for f in fields])
+    if len(rows) < 2 or rows[0][0] != 0 or rows[-1][0] < int(duration.group(1)):
+        return "GAP"
+    if any(row[11] != 0 for row in rows) or rows[-1][12] != 0:
+        return "FAIL"
+    if any(b[0] <= a[0] or b[4] <= a[4] for a, b in zip(rows, rows[1:])):
+        return "FAIL"
+    return "PASS"
+
+
 def main():
     endurance = None
     if "--endurance" in sys.argv:
@@ -204,12 +228,18 @@ def main():
         open(os.path.join(OUT, fname), "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")
         report["files"][fname] = rows
     long_run = ["# LONG_RUN — выносливость (ТЗ, §116, §117)", ""]
+    status = "GAP"
     if endurance and os.path.isfile(endurance):
-        long_run.append(open(endurance, encoding="utf-8").read())
+        content = open(endurance, encoding="utf-8").read()
+        status = endurance_status(content)
+        long_run.append("Приёмка 24 ч: " + status + "\n")
+        long_run.append(content)
         report["endurance"] = os.path.basename(endurance)
     else:
         long_run.append("Прогона выносливости в этом отчёте нет: `-Ddpai.endurance.minutes=1440` (docs/TESTING.md).")
-        report["findings"].append({"file": "LONG_RUN.md", "audit": "Q §116", "item": "24 ч", "status": "GAP", "severity": "HIGH"})
+    report["enduranceStatus"] = status
+    if status != "PASS":
+        report["findings"].append({"file": "LONG_RUN.md", "audit": "Q §116", "item": "24 ч", "status": status, "severity": "HIGH"})
     open(os.path.join(OUT, "LONG_RUN.md"), "w", encoding="utf-8", newline="\n").write("\n".join(long_run) + "\n")
     counts = {}
     for rows in report["files"].values():
