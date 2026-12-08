@@ -1,5 +1,9 @@
 """Синтетические замеры: не результаты живых экспериментов."""
 import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 import unittest
 
@@ -54,6 +58,41 @@ class ExperimentsTest(unittest.TestCase):
         self.assertEqual(0, b["observedCost"]["pairs"])
         self.assertEqual(1, b["estimatedCost"]["pairs"])
         self.assertEqual(MODULE.Decimal("-0.07"), b["estimatedCost"]["difference"])
+
+    def test_resources_are_optional_and_compared_only_in_matching_pairs(self):
+        def measured(elapsed, cpu, rss):
+            return {"format": "dpai.experiment-resources", "version": 1,
+                    "scope": "linux-waited-children", "elapsedMs": elapsed,
+                    "cpuMs": cpu, "peakRssKiB": rss, "exitCode": 0}
+        a = dict(row("A"), resources=measured(500, 300, 2048))
+        b = dict(row("B"), resources=measured(400, 200, 3072))
+        comparison = MODULE.compare([a, b, row("A", repeat=2), row("B", repeat=2)])["comparisons"]["B"]
+        self.assertEqual(2, comparison["matched"])
+        self.assertEqual(1, comparison["resourcesAllMatched"]["elapsedMs"]["pairs"])
+        self.assertEqual(-100, comparison["resourcesAllMatched"]["elapsedMs"]["difference"])
+        self.assertEqual(1024, comparison["resourcesBothPassed"]["peakRssKiB"]["difference"])
+        b["resources"]["scope"] = "remote-unknown"
+        with self.assertRaises(ValueError):
+            MODULE.compare([a, b])
+
+    @unittest.skipUnless(sys.platform == "linux", "RSS в КиБ определяется для Linux")
+    def test_resource_measurement_preserves_exit_code_and_does_not_overwrite(self):
+        script = Path(__file__).resolve().parents[1] / "tools/measure-experiment.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "measurement.json"
+            command = [sys.executable, str(script), "--output", str(output), "--",
+                       sys.executable, "-c", "raise SystemExit(7)"]
+            run = subprocess.run(command, capture_output=True, check=False)
+            self.assertEqual(7, run.returncode, run.stderr)
+            snapshot = output.read_bytes()
+            data = json.loads(snapshot)
+            self.assertEqual(7, data["exitCode"])
+            self.assertEqual("linux-waited-children", data["scope"])
+            self.assertGreater(data["peakRssKiB"], 0)
+            self.assertGreaterEqual(data["elapsedMs"], 0)
+            self.assertGreaterEqual(data["cpuMs"], 0)
+            self.assertEqual(1, subprocess.run(command, capture_output=True, check=False).returncode)
+            self.assertEqual(snapshot, output.read_bytes())
 
     def test_duplicate_and_invalid_values_fail_closed(self):
         for rows in ([row("A"), row("A")], [row("X")], [row("A", calls=True)],
