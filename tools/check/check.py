@@ -765,8 +765,10 @@ def gradle_failure_summary(out):
         if remaining:
             sections.append(line)
             remaining -= 1
+    # Kotlin выводит точное место ошибки отдельно, до stacktrace.
+    compiler = [line for line in lines if re.search(r"^\s*[ew]:\s+(?:file:|/|[A-Za-z]:|warnings found)", line)]
     # Не раздуваем вывод длинным стеком и повторяющимися причинами.
-    return list(dict.fromkeys(sections[:SHOW * 4] + anchors[:SHOW] + anchors[-SHOW:] + lines[-SHOW:]))
+    return list(dict.fromkeys(compiler[:SHOW * 2] + sections[:SHOW * 4] + anchors[:SHOW] + anchors[-SHOW:] + lines[-SHOW:]))
 
 
 def check_gradle(root, java=None, sdk=None, run=gradle_run):
