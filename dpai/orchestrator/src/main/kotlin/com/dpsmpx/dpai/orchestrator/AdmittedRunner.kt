@@ -69,7 +69,7 @@ class AdmittedRunner(
         return when (val r = agent.status(session)) {
             is Outcome.Failure -> if (r.errors.any { it.code == DiagCode.ENTITY_NOT_FOUND }) {
                 // Исключаем запоздавший первый start. ID больше не используется, новый запуск получит новый ID.
-                when (val fenced = agent.fenceStop(session)) { is Outcome.Failure -> fenced; is Outcome.Success -> admission.release(session.value) }
+                when (val fenced = agent.fenceStop(session)) { is Outcome.Failure -> fenced; is Outcome.Success -> admission.release(pending) }
             } else r
             is Outcome.Success -> {
                 if (r.value.state != RunState.EXITED || r.value.turn < (pending.turn ?: 1)) return Outcome.success(Unit)
@@ -82,7 +82,7 @@ class AdmittedRunner(
                     ?: return Outcome.failure(DiagCode.AGENT_STOP_PENDING, "нет подтверждённого события выхода ИИ-хода")
                 if ((exit.payload["survivors"] as? JsonArray)?.items?.isNotEmpty() == true) {
                     Outcome.failure(DiagCode.PROCESS_ORPHANS_LEFT, "после ИИ-хода остались процессы; резерв сохранён")
-                } else admission.release(session.value)
+                } else admission.release(pending)
             }
         }
     }
