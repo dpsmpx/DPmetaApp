@@ -94,6 +94,62 @@ class ExperimentsTest(unittest.TestCase):
             self.assertEqual(1, subprocess.run(command, capture_output=True, check=False).returncode)
             self.assertEqual(snapshot, output.read_bytes())
 
+    def test_plan_rotates_modes_and_excludes_unavailable_parallel_mode(self):
+        spec = [{"case": "fixture", "revision": "rev1", "environment": "phone",
+                 "repeats": 3, "modes": ["A", "B", "C"]}]
+        plan = MODULE.make_plan(spec)
+        self.assertEqual(["A", "B", "C", "B", "C", "A", "C", "A", "B"],
+                         [s["mode"] for s in plan["slots"]])
+        self.assertEqual(plan, MODULE.make_plan(spec))
+        self.assertEqual(9, MODULE.coverage(plan, [])["planned"])
+        self.assertFalse(MODULE.coverage(plan, [])["complete"])
+        for bad in (spec * 2, [dict(spec[0], modes=["B"])],
+                    [dict(spec[0], repeats=10001)], [dict(spec[0], modes=["A", "A"])]):
+            with self.assertRaises(ValueError):
+                MODULE.make_plan(bad)
+
+    def test_coverage_reports_missing_failed_and_unplanned_runs(self):
+        plan = MODULE.make_plan([{"case": "fixture", "revision": "rev1", "environment": "phone",
+                                  "repeats": 1, "modes": ["A", "B"]}])
+        partial = MODULE.coverage(plan, [row("A", verdict="FAIL")])
+        self.assertEqual(1, partial["recorded"])
+        self.assertEqual("B", partial["missing"][0]["mode"])
+        self.assertTrue(MODULE.coverage(plan, [row("A", verdict="FAIL"), row("B")])["complete"])
+        for bad in ([row("D")], [row("A", revision="rev2")], [row("A"), row("A")]):
+            with self.assertRaises(ValueError):
+                MODULE.coverage(plan, bad)
+
+    def test_collect_uses_plan_identity_and_preserves_missing_slots(self):
+        plan = MODULE.make_plan([{"case": "fixture", "revision": "rev1", "environment": "phone",
+                                  "repeats": 1, "modes": ["A", "B"]}])
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            usage = directory / "00002.json"
+            usage.write_text(json.dumps(row("B")["usage"]), encoding="utf-8")
+            collected = MODULE.collect(plan, directory)
+            self.assertEqual([row("B")], collected)
+            self.assertEqual("A", MODULE.coverage(plan, collected)["missing"][0]["mode"])
+            stray = directory / "00003.json"
+            stray.write_text("{}", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                MODULE.collect(plan, directory)
+            stray.unlink()
+            (directory / "00001.resources.json").write_text("{}", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                MODULE.collect(plan, directory)
+
+    def test_plan_and_snapshot_json_reject_duplicate_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "duplicate.json"
+            path.write_text('{"mode":"A","mode":"D"}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                MODULE.read_json(path)
+        plan = MODULE.make_plan([{"case": "fixture", "revision": "rev1", "environment": "phone",
+                                  "repeats": 1, "modes": ["A", "B"]}])
+        plan["slots"][0]["slot"] = "../01"
+        with self.assertRaises(ValueError):
+            MODULE.read_plan(plan)
+
     def test_duplicate_and_invalid_values_fail_closed(self):
         for rows in ([row("A"), row("A")], [row("X")], [row("A", calls=True)],
                      [row("A", costUsd="NaN")], [row("A", tokens={"known": -1})]):
