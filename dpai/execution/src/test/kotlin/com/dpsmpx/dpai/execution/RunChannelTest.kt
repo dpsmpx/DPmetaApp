@@ -159,6 +159,47 @@ class RunChannelTest {
     }
 
     @Test
+    fun malformedReplyFieldsAndContradictoryOutcomesAreRejected() {
+        val base = """{"format":"dpai.agent-reply","version":2,"command":"events","ok":true,"diagnostics":[]"""
+        for (extra in listOf(""","events":{}""", ""","more":"true"""", ""","events":null""")) {
+            assertIs<Outcome.Failure>(AgentReply.parse(base + extra + "}"))
+        }
+        assertIs<Outcome.Failure>(AgentReply("events", false).toOutcome())
+        assertIs<Outcome.Failure>(AgentReply.failure("events", listOf(
+            com.dpsmpx.dpai.core.diagnostics.Diagnostic.error(DiagCode.AGENT_REPLY_INVALID, "ошибка")
+        )).copy(ok = true).toOutcome())
+    }
+
+    @Test
+    fun invalidPageMetadataCannotAdvanceCursor() {
+        val status = RunStatus(run, RunState.RUNNING, lastSequence = 3)
+        val valid = AgentReply("events", true, run = status, events = events.take(3))
+        val bad = listOf(
+            valid.copy(command = "status"),
+            valid.copy(ok = false),
+            valid.copy(run = null),
+            valid.copy(run = status.copy(id = ids.next(IdKinds.SESSION))),
+            valid.copy(run = status.copy(lastSequence = 2)),
+            valid.copy(events = events.take(4), run = status.copy(lastSequence = 4)),
+        )
+        for (reply in bad) {
+            val channel = RunChannel({ _, _, _ -> Outcome.success(reply) }, run, pageSize = 3)
+            assertIs<Outcome.Failure>(channel.poll())
+            assertEquals(0L, channel.lastAccepted)
+        }
+    }
+
+    @Test
+    fun regressedStatusAfterReconnectDoesNotReplaceCurrentStatus() {
+        var reply = AgentReply("events", true, run = RunStatus(run, RunState.RUNNING, lastSequence = 3), events = events.take(3))
+        val channel = RunChannel({ _, _, _ -> Outcome.success(reply) }, run)
+        assertEquals(3, channel.poll().valueOrNull()!!.events.size)
+        reply = reply.copy(run = RunStatus(run, RunState.EXITED, lastSequence = 2), events = emptyList())
+        assertIs<Outcome.Failure>(channel.poll())
+        assertEquals(3L, channel.lastAccepted)
+    }
+
+    @Test
     fun fullPageOfDuplicatesDoesNotLoop() {
         var calls = 0
         val channel = RunChannel({ _, _, _ ->
