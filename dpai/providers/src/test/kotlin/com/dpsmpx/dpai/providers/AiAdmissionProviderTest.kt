@@ -94,6 +94,51 @@ class AiAdmissionProviderTest {
         assertEquals(0, g.active())
     }
 
+    @Test fun cancelledRoutineDoesNotSendOrReserve() {
+        val routine = Routines.form(IdKinds.ACCOUNT.trusted("acc_01J9ZQ3K8M7N6P5R4S3T2V1W0X"), "Маршрут", "trig_example", null, null, null).valueOrNull()!!
+        val g = AiAdmission()
+        val t = FakeTransport { error("отменённый запрос ушёл в сеть") }
+        val cancel = Cancel().also { it.cancel() }
+        val result = RoutineClient(t, g).fire(routine, Secret(sampleKey("sk-ant-oat01")), "x", cancel)
+        assertIs<Outcome.Failure>(result)
+        assertEquals(com.dpsmpx.dpai.core.diagnostics.DiagCode.CANCELLED_BY_USER, result.errors.single().code)
+        assertTrue(t.calls.isEmpty())
+        assertEquals(0, g.active())
+    }
+
+    @Test fun cloudLaunchAcknowledgementSurvivesFailedReferencePersistence() {
+        val routine = Routines.form(IdKinds.ACCOUNT.trusted("acc_01J9ZQ3K8M7N6P5R4S3T2V1W0X"), "Маршрут", "trig_example", null, null, null).valueOrNull()!!
+        val g = AiAdmission()
+        g.install(Outcome.success(g.snapshot())) { next ->
+            if (next.pending.any { it.reference != null }) Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.STORAGE_IO_FAILED, "disk")
+            else Outcome.success(Unit)
+        }
+        val t = FakeTransport { FakeReply(200, """{"claude_code_session_id":"example","claude_code_session_url":"https://claude.ai/code/example"}""") }
+        val result = RoutineClient(t, g).fire(routine, Secret(sampleKey("sk-ant-oat01")), "x")
+        assertIs<Outcome.Success<RoutineFired>>(result)
+        assertEquals("example", result.value.sessionId)
+        assertEquals(com.dpsmpx.dpai.core.diagnostics.DiagCode.STORAGE_IO_FAILED, result.warnings.single().code)
+        assertEquals(1, g.active())
+        assertEquals(null, g.snapshot().pending.single().reference)
+        assertEquals(1, t.calls.size)
+    }
+
+    @Test fun confirmedRefusalWithFailedReleaseKeepsReservationAndDiagnostic() {
+        val routine = Routines.form(IdKinds.ACCOUNT.trusted("acc_01J9ZQ3K8M7N6P5R4S3T2V1W0X"), "Маршрут", "trig_example", null, null, null).valueOrNull()!!
+        val g = AiAdmission()
+        g.install(Outcome.success(g.snapshot())) { next ->
+            if (next.pending.isEmpty()) Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.STORAGE_IO_FAILED, "disk")
+            else Outcome.success(Unit)
+        }
+        val t = FakeTransport { FakeReply(429, "{}") }
+        val result = RoutineClient(t, g).fire(routine, Secret(sampleKey("sk-ant-oat01")), "x")
+        assertIs<Outcome.Failure>(result)
+        assertEquals(com.dpsmpx.dpai.core.diagnostics.DiagCode.ROUTINE_LIMIT_REACHED, result.errors.single().code)
+        assertEquals(com.dpsmpx.dpai.core.diagnostics.DiagCode.STORAGE_IO_FAILED, result.warnings.single().code)
+        assertEquals(1, g.active())
+        assertEquals(1, t.calls.size)
+    }
+
     @Test fun cloudRoutineCannotBypassSingleAndUnknownOutcomeSurvivesRestart() {
         val p = profile(ProviderKind.ANTHROPIC)
         val routine = Routines.form(IdKinds.ACCOUNT.trusted("acc_01J9ZQ3K8M7N6P5R4S3T2V1W0X"), "Маршрут", "trig_example", null, null, null).valueOrNull()!!
