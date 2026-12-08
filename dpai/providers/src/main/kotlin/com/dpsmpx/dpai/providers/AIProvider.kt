@@ -158,6 +158,7 @@ abstract class HttpProvider(
 
     protected fun open(call: HttpCall, cancel: Cancel): Outcome<HttpReply> {
         ProviderHosts.check(call, custom).let { if (it is Outcome.Failure) return it }
+        if (cancel.cancelled) return Outcome.failure(DiagCode.CANCELLED_BY_USER, "запрос отменён до отправки", subject)
         return transport.open(call, cancel)
     }
 
