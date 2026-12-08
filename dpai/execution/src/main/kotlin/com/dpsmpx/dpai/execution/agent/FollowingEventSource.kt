@@ -53,6 +53,8 @@ class FollowingEventSource(
 
         /** Получено всё подряд до этого номера. */
         var complete: Long = from
+        var acknowledged: Long = from
+        var reported: Long = from
 
         /** Состояние из последней строки без `more`: до неё в буфере всё. */
         var status: RunStatus? = null
@@ -101,7 +103,8 @@ class FollowingEventSource(
             polled++
         }
         val reply = poll.events(run, after, limit)
-        if (reply is Outcome.Success && reply.value.run?.finished == false) follow(run, after)
+        if (reply is Outcome.Success && reply.value.ok && reply.value.command == "events" &&
+            reply.value.run?.let { it.id == run && !it.finished && it.lastSequence >= after } == true) follow(run, after)
         return reply
     }
 
@@ -121,7 +124,7 @@ class FollowingEventSource(
     /** Под замком. */
     private fun serve(s: Stream, after: Long, limit: Int): AgentReply? {
         val status = s.status ?: return null
-        if (s.broken || after < s.from || after > s.complete || status.lastSequence > s.complete) return null
+        if (s.broken || after < s.acknowledged || after > s.complete || status.lastSequence != s.complete) return null
         // Вышедший поток отдаёт только полученное; дальше — опрос и, если ход идёт, новый поток.
         if (s.exited && after >= s.complete) {
             streams.remove(s.run)
@@ -129,6 +132,7 @@ class FollowingEventSource(
         }
         // Принятое каналом (номера до [after]) больше не нужно.
         s.events.headMap(after, true).clear()
+        s.acknowledged = after
         val page = s.events.values.take(limit)
         return AgentReply("events", ok = true, run = status, events = page, more = s.events.size > page.size)
     }
@@ -206,21 +210,29 @@ class FollowingEventSource(
 
     /** Строка потока — из потока чтения. */
     private fun line(s: Stream, r: Outcome<AgentReply>) = synchronized(lock) {
-        if (s.broken) return@synchronized
+        if (s.broken || closed || streams[s.run] !== s) return@synchronized
         val now = clock.monotonicNanos()
         s.lastLineAt = now
         val reply = (r as? Outcome.Success)?.value
-        if (reply == null || !reply.ok) {
+        if (reply == null || !reply.ok || reply.diagnostics.any { it.isError }) {
             s.broken = true
             if (reply?.diagnostics?.any { it.code == DiagCode.UNSUPPORTED } == true) unsupported(now) else failed(now)
             return@synchronized
         }
+        val status = reply.run
+        if (reply.command != "follow" || status == null || status.id != s.run ||
+            status.lastSequence < s.reported || reply.events.any { it.sequence > status.lastSequence }) {
+            s.broken = true
+            return@synchronized failed(now)
+        }
+        s.reported = status.lastSequence
         s.lines++
         val stream = StreamRef.of(s.run)
         for (e in reply.events) {
             when {
                 e.stream != stream -> s.broken = true
-                e.sequence <= s.complete -> Unit
+                e.sequence <= s.acknowledged -> s.broken = true
+                e.sequence <= s.complete -> if (s.events[e.sequence] != e) s.broken = true else Unit
                 e.sequence == s.complete + 1 -> {
                     s.events[e.sequence] = e
                     s.complete = e.sequence
@@ -235,7 +247,8 @@ class FollowingEventSource(
             s.broken = true
             return@synchronized failed(now)
         }
-        if (!reply.more) reply.run?.let { s.status = it }
+        // Частичная страница не должна использовать статус предыдущей строки.
+        s.status = status.takeIf { !reply.more && it.lastSequence == s.complete }
     }
 
     /** Под замком. */
