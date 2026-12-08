@@ -459,6 +459,25 @@ class GradleTest(unittest.TestCase):
         self.assertLessEqual(len(r.findings), check.SHOW * 4)
         self.assertEqual(1, quiet_report([r], strict=True))
 
+    def test_gradle_configuration_failure_retains_plugin_coordinates(self):
+        out = "\n".join([
+            "FAILURE: Build failed with an exception.",
+            "* Where:",
+            "Build file 'build.gradle.kts' line: 1",
+            "* What went wrong:",
+            "Plugin [id: 'example.plugin', version: '1.0'] was not found",
+            "- Plugin Repositories (could not resolve plugin artifact 'example.plugin:marker:1.0')",
+            "  Searched in the following repositories:",
+            "    Gradle Central Plugin Repository",
+            "* Exception is:",
+        ] + ["    at example.Stack.frame"] * 100 + ["BUILD FAILED"])
+        r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=self.answers(1, out))
+        self.assertTrue(any("example.plugin:marker:1.0" in x for x in r.findings))
+        self.assertTrue(any("build.gradle.kts" in x for x in r.findings))
+        self.assertTrue(any("Gradle Central Plugin Repository" in x for x in r.findings))
+        self.assertIsNone(r.error, "неразрешённый плагин сам по себе не доказывает сетевую ошибку")
+        self.assertEqual(1, quiet_report([r], strict=True))
+
     def test_download_failure_preserves_network_reason_before_stacktrace(self):
         out = "Could not GET synthetic dependency\n" + "    at example.Stack.frame\n" * 100 + "BUILD FAILED"
         r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=self.answers(1, out))
