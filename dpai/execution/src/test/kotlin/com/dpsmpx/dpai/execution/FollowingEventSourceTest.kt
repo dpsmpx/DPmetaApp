@@ -231,6 +231,33 @@ class FollowingEventSourceTest {
     }
 
     @Test
+    fun shortAgentCallsRejectForeignRunAndCommand() {
+        val run = startRun()
+        val foreign = ids.next(IdKinds.SESSION)
+        var wrongCommand = false
+        val host = object : com.dpsmpx.dpai.execution.process.ProcessHost by mock {
+            override fun start(spec: com.dpsmpx.dpai.execution.process.ProcessSpec,
+                onOutput: (com.dpsmpx.dpai.execution.process.OutputLine) -> Unit): Outcome<RunningProcess> =
+                mock.start(spec) { line ->
+                    if (line.stream == com.dpsmpx.dpai.execution.process.OutputStream.STDOUT) {
+                        val reply = AgentReply.parse(line.text).valueOrNull()
+                        if (reply != null) {
+                            val altered = if (wrongCommand) reply.copy(command = "doctor")
+                                else reply.copy(run = reply.run?.copy(id = foreign))
+                            onOutput(line.copy(text = com.dpsmpx.dpai.core.serialization.CanonicalJson.write(altered.toJson())))
+                        } else onOutput(line)
+                    } else onOutput(line)
+                }
+        }
+        val client = AgentClient(host, listOf("dpai"), null, "target mock")
+        for (commandMismatch in listOf(false, true)) {
+            wrongCommand = commandMismatch
+            assertTrue(client.status(run) is Outcome.Failure)
+            assertTrue(client.events(run, 0, 10) is Outcome.Failure)
+        }
+    }
+
+    @Test
     fun retiredStreamCannotInvalidateReplacement() {
         val run = startRun()
         val callbacks = mutableListOf<(Outcome<AgentReply>) -> Unit>()
