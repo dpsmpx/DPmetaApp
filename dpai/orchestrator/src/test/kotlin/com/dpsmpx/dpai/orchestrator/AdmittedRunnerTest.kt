@@ -113,6 +113,29 @@ class AdmittedRunnerTest {
         assertEquals(1, gate.active())
     }
 
+    @Test fun laterExitedTurnCannotReconcileEarlierDurableIntent() {
+        val session = ids.next(IdKinds.SESSION)
+        val r = runner()
+        assertIs<Outcome.Success<*>>(r.start(session, request))
+        val earlier = gate.snapshot()
+        host.exit(session, 0)
+        r.stream(session)
+        assertIs<Outcome.Success<*>>(r.send(session, request))
+        host.exit(session, 0)
+        r.stream(session)
+        assertEquals(2, agent.status(session).valueOrNull()!!.turn)
+
+        // Восстановили старый снимок, а на target уже был следующий ход.
+        val restored = AiAdmission()
+        restored.install(Outcome.success(earlier)) { Outcome.success(Unit) }
+        val result = runner(restored).reconcile(session)
+        assertIs<Outcome.Failure>(result)
+        assertEquals(com.dpsmpx.dpai.core.diagnostics.DiagCode.STATE_CONFLICT, result.errors.first().code)
+        assertEquals(earlier, restored.snapshot())
+        assertEquals(1, restored.active())
+        assertIs<Outcome.Failure>(runner(restored).start(ids.next(IdKinds.SESSION), request))
+    }
+
     @Test fun editingTargetAddressCannotConfirmOldRunOnDifferentHost() {
         val session = ids.next(IdKinds.SESSION)
         val r = runner()
