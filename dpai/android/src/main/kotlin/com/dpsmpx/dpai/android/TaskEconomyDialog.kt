@@ -49,6 +49,8 @@ internal fun TaskCycleUsageRows(task: String, cycle: TaskCycleUsage) {
             Text(stringResource(R.string.task_economy_phase, stringResource(label), phase.calls, tokens, phase.durationMs / 1000),
                 style = MaterialTheme.typography.labelSmall)
         }
+        CopyDiagnostic(com.dpsmpx.dpai.core.serialization.CanonicalJson.write(cycle.experimentJson()),
+            copyLabel = R.string.task_economy_export_metrics)
     }
 }
 
