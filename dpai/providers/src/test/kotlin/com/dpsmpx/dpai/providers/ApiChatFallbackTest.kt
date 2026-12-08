@@ -55,6 +55,19 @@ class ApiChatFallbackTest {
         assertTrue(AiModePolicy(AiMode.SINGLE, listOf(b)).apiHandoverCandidates(b).isEmpty())
     }
 
+    @Test fun cancelledRequestNeverReachesTransport() {
+        for (kind in ProviderKind.entries) {
+            val p = profile(kind, baseUrl = if (kind == ProviderKind.OPENAI_COMPATIBLE) "https://api.openai.com/v1" else "")
+            val transport = FakeTransport { error("отменённый запрос ушёл в сеть") }
+            val provider = Providers.of(p, key, transport, AiAdmission())
+            val cancel = Cancel().also { it.cancel() }
+            val result = assertIs<Outcome.Failure>(provider.chat(request, cancel) {})
+            assertEquals(DiagCode.CANCELLED_BY_USER, result.errors.single().code)
+            assertFalse(ApiChatFallback.canRetry(result, outputStarted = false, toolsStarted = false))
+            assertTrue(transport.calls.isEmpty())
+        }
+    }
+
     @Test fun everyApiCanRefuseAChangedRouteBeforeSending() {
         for (kind in ProviderKind.entries) {
             val p = profile(kind, baseUrl = if (kind == ProviderKind.OPENAI_COMPATIBLE) "https://api.openai.com/v1" else "")
