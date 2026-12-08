@@ -122,7 +122,7 @@ class DpmetaActivity : PultActivity() {
     override fun fireRoute(id: String, text: String): Outcome<RouteActions.Fired> =
         when (val r = PultRoutes.fire(applicationContext, id, text)) {
             is Outcome.Failure -> r
-            is Outcome.Success -> Outcome.success(RouteActions.Fired(r.value.first, r.value.second))
+            is Outcome.Success -> Outcome.success(RouteActions.Fired(r.value.first, r.value.second), r.diagnostics)
         }
 
     /** Команды реестра (`DPmetaApp:D-82`): Linux-среда — подсистемы «AI»; что запускать и уровень решает пульт. */
