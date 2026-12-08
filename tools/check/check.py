@@ -753,9 +753,20 @@ def gradle_failure_summary(out):
     lines = [line for line in out.splitlines() if line.strip()]
     anchors = [line for line in lines if re.search(
         r"^\s*(?:Caused by:|Execution failed for task|> Task .* FAILED|> A failure occurred|> .*Exception|.*tests completed, .*failed)", line)]
-    # Первые задачи и последние вложенные причины; не выводить весь стек.
-    selected = list(dict.fromkeys(anchors[:SHOW] + anchors[-SHOW:] + lines[-SHOW * 2:]))
-    return selected
+    # Ошибка конфигурации (например, недоступный plugin marker) бывает без Caused by.
+    # Сохраняем Where/What went wrong, включая названия репозиториев и координаты.
+    sections = []
+    remaining = 0
+    for line in lines:
+        if line.strip() in ("* Where:", "* What went wrong:"):
+            remaining = SHOW * 2
+        elif line.lstrip().startswith("* ") or line.lstrip().startswith("at "):
+            remaining = 0
+        if remaining:
+            sections.append(line)
+            remaining -= 1
+    # Не раздуваем вывод длинным стеком и повторяющимися причинами.
+    return list(dict.fromkeys(sections[:SHOW * 4] + anchors[:SHOW] + anchors[-SHOW:] + lines[-SHOW:]))
 
 
 def check_gradle(root, java=None, sdk=None, run=gradle_run):
