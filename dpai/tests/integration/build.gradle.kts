@@ -34,3 +34,19 @@ tasks.register<Test>("performanceTest") {
     outputs.doNotCacheIf("Замеры выполняются заново на текущем хосте") { true }
     doFirst { performanceResults.get().asFile.delete() }
 }
+
+
+// Короткий контроль восстановления или явный длительный прогон. Не заменяет
+// performanceTest и не использует результат предыдущей JVM.
+tasks.register<Test>("enduranceTest") {
+    description = "Выносливость и восстановление после отказов"
+    group = "verification"
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    filter { includeTestsMatching("com.dpsmpx.dpai.tests.integration.EnduranceTest") }
+    maxParallelForks = 1
+    val minutes = providers.systemProperty("dpai.endurance.minutes").orElse("1").get()
+    systemProperty("dpai.endurance.minutes", minutes)
+    outputs.upToDateWhen { false }
+    outputs.doNotCacheIf("Выносливость измеряется заново") { true }
+}
