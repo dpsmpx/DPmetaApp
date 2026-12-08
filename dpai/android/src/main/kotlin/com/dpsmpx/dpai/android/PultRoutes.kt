@@ -33,7 +33,7 @@ object PultRoutes {
             ?: return Outcome.failure(DiagCode.VALUE_INVALID, "id маршрута не того вида", "routine")
         return when (val r = ModelsStore.fireRoutine(account, text)) {
             is Outcome.Failure -> r
-            is Outcome.Success -> Outcome.success(r.value.sessionId to r.value.sessionUrl)
+            is Outcome.Success -> Outcome.success(r.value.sessionId to r.value.sessionUrl, r.diagnostics)
         }
     }
 }
