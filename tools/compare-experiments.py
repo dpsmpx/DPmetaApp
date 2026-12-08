@@ -17,6 +17,7 @@ VERDICTS = ("PASS", "FAIL", "BLOCKED", "NEEDS_REVIEW", "INCOMPLETE")
 MAX_BYTES = 8 * 1024 * 1024
 MAX_RUNS = 10000
 MAX_COUNTER = 2**63 - 1
+RESOURCE_FIELDS = ("elapsedMs", "cpuMs", "peakRssKiB")
 
 
 def counter(value):
@@ -45,8 +46,21 @@ def label(value):
     return value
 
 
+def read_resources(raw):
+    if raw is None:
+        return {field: None for field in RESOURCE_FIELDS}
+    if not isinstance(raw, dict) or set(raw) != {"format", "version", "scope", "exitCode", *RESOURCE_FIELDS}:
+        raise ValueError("неверные поля замера ресурсов")
+    if raw["format"] != "dpai.experiment-resources" or type(raw["version"]) is not int or raw["version"] != 1 or raw["scope"] != "linux-waited-children":
+        raise ValueError("неподдерживаемая область замера ресурсов")
+    if type(raw["exitCode"]) is not int or not -255 <= raw["exitCode"] <= 255:
+        raise ValueError("неверный код выхода процесса")
+    return {field: counter(raw[field]) for field in RESOURCE_FIELDS}
+
+
 def read_run(row):
-    if not isinstance(row, dict) or set(row) != {"case", "revision", "environment", "repeat", "mode", "usage"}:
+    required = {"case", "revision", "environment", "repeat", "mode", "usage"}
+    if not isinstance(row, dict) or not required <= set(row) <= required | {"resources"}:
         raise ValueError("неверные поля прогона")
     key = (label(row["case"]), label(row["revision"]), label(row["environment"]), counter(row["repeat"]))
     mode = row["mode"]
@@ -77,6 +91,7 @@ def read_run(row):
         "observed": observed, "estimated": estimated,
         "verdict": verdict, "calls": counter(u["calls"]), "durationMs": counter(u["durationMs"]),
         "retries": counter(u["retries"]), "reviewFindings": counter(u["reviewFindings"]),
+        **read_resources(row.get("resources")),
     }
 
 
@@ -119,6 +134,8 @@ def compare(rows):
             "unpairedGroups": sum(("A" in g) != (mode in g) for g in groups.values()),
             "allMatched": {field: totals(paired, field) for field in ("tokens", "calls", "durationMs", "retries", "reviewFindings")},
             "bothPassedMetrics": {field: totals(passed, field) for field in ("tokens", "calls", "durationMs")},
+            "resourcesAllMatched": {field: totals(paired, field) for field in RESOURCE_FIELDS},
+            "resourcesBothPassed": {field: totals(passed, field) for field in RESOURCE_FIELDS},
             "observedCost": totals(paired, "cost", lambda a, b: all(
                 not x["estimated"] and x["observed"] == x["cost"] for x in (a, b))),
             "estimatedCost": totals(paired, "cost", lambda a, b: all(x["estimated"] and x["observed"] is None for x in (a, b))),
