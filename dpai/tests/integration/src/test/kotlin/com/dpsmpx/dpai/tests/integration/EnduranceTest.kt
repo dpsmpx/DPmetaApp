@@ -61,6 +61,7 @@ class EnduranceTest {
         assumeTrue(duration != null, "dpai.endurance.minutes не задан: выносливость — отдельным долгим прогоном")
         val total = requireNotNull(duration?.toLongOrNull()) { "неверная длительность выносливости" }
         require(total in 1..2880) { "длительность выносливости — 1…2880 минут" }
+        report(total, emptyList(), "RUNNING", 0, 0, 0)
         val clock = Clock.SYSTEM
         val random = RandomSource.seeded(116)
         val ids = IdGenerator(clock, RandomSource.seeded(117))
@@ -141,6 +142,7 @@ class EnduranceTest {
                     reconnects++
                     o.recover { AgentClient(host, listOf("dpai"), null, "target mock") }
                 }
+                if (total == 1L) assertTrue(o.invariants().isEmpty(), "нарушены инварианты после такта $ticks")
                 if (minute >= nextSample) {
                     nextSample = minute + period
                     samples += sample(o, host, root, minute, os, restarts)
@@ -149,6 +151,10 @@ class EnduranceTest {
                 pace.await(1, TimeUnit.SECONDS)
             }
             host.reachable = true
+            if (targetDownUntil >= 0) {
+                reconnects++
+                o.recover { AgentClient(host, listOf("dpai"), null, "target mock") }
+            }
             samples += sample(o, host, root, elapsedMin(), os, restarts)
             report(total, samples, "RUNNING", ticks, disconnects, reconnects)
 
@@ -203,7 +209,7 @@ class EnduranceTest {
             restarts = restarts,
             violations = o.invariants().size,
             // Сироты (ТЗ, §119): запуск на target идёт, а сессия по журналу уже завершена.
-            orphans = host.runIds().count { r -> host.state(r) == RunState.RUNNING && o.sessions.sessions[r]?.terminal == true },
+            orphans = host.runIds().count { r -> host.state(r) == RunState.RUNNING && o.sessions.sessions[r]?.terminal != false },
         )
     }
 
