@@ -9,6 +9,7 @@ import com.dpsmpx.dpai.core.clock.RandomSource
 import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.diagnostics.Diagnostic
 import com.dpsmpx.dpai.core.diagnostics.Secret
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.CanonicalJson
@@ -53,25 +54,34 @@ class RoutineClient(private val transport: Transport = UrlTransport(), private v
             SecretHeader("Authorization", "Bearer ", token),
         )
         ProviderHosts.check(call, emptySet()).let { if (it is Outcome.Failure) return it }
+        if (cancel.cancelled) return Outcome.failure(DiagCode.CANCELLED_BY_USER, "запуск отменён до отправки", SUBJECT)
         // /fire не сообщает модель и окончание облачной сессии. Не выдаём такой запуск за SINGLE.
         val owner = "routine:${ids.next(IdKinds.CORRELATION).value}"
-        when (val reserved = admission.acquire(owner, AiModelRef(AiBackend.CLOUD_ROUTINE, null, routine.id))) {
+        val permit = when (val reserved = admission.acquire(owner, AiModelRef(AiBackend.CLOUD_ROUTINE, null, routine.id))) {
             is Outcome.Failure -> return reserved
-            is Outcome.Success -> Unit
+            is Outcome.Success -> reserved.value
         }
+        if (cancel.cancelled) return confirmedRefusal(
+            Outcome.failure(DiagCode.CANCELLED_BY_USER, "запуск отменён до отправки", SUBJECT), permit)
         val reply = when (val r = transport.open(call, cancel)) {
-            is Outcome.Failure -> return r
+            is Outcome.Failure -> return Outcome.failure(Diagnostic.of(r.errors.first().code,
+                "исход запуска неизвестен — сверьте сессии в Claude до повтора", SUBJECT, causes = r.errors))
             is Outcome.Success -> r.value
         }
         return reply.use {
             try {
                 if (it.status != 200) {
                     // Эти ответы подтверждают отказ до запуска; 5xx/обрыв оставляют неопределённость.
-                    if (it.status in setOf(401, 403, 404, 429)) admission.release(owner)
-                    return refusal(it)
+                    val failure = refusal(it)
+                    return if (it.status in setOf(401, 403, 404, 429)) confirmedRefusal(failure, permit) else failure
                 }
-                parse(JsonParser().parse(it.readText(MAX_REPLY_CHARS)).valueOrNull()).also { parsed ->
-                    if (parsed is Outcome.Success) admission.cloudReference(owner, parsed.value.sessionUrl.substringBefore('?'))
+                when (val parsed = parse(JsonParser().parse(it.readText(MAX_REPLY_CHARS)).valueOrNull())) {
+                    is Outcome.Failure -> parsed
+                    is Outcome.Success -> when (val linked = admission.cloudReference(owner, parsed.value.sessionUrl.substringBefore('?'))) {
+                        is Outcome.Success -> parsed
+                        is Outcome.Failure -> Outcome.success(parsed.value, listOf(Diagnostic.warning(
+                            linked.errors.first().code, "облачный запуск состоялся, но ссылка не сохранена; не повторяйте запуск, сверьте резерв", SUBJECT)))
+                    }
                 }
             } catch (e: IOException) {
                 Outcome.failure(DiagCode.NETWORK_UNREACHABLE, "ответ оборвался (${e.javaClass.simpleName}): запуск мог состояться — сверьте сессии в Claude до повтора", SUBJECT)
@@ -79,15 +89,22 @@ class RoutineClient(private val transport: Transport = UrlTransport(), private v
         }
     }
 
+    private fun confirmedRefusal(failure: Outcome.Failure, permit: AiAdmission.Permit): Outcome.Failure =
+        when (val released = permit.release()) {
+            is Outcome.Success -> failure
+            is Outcome.Failure -> Outcome.Failure(failure.diagnostics + Diagnostic.warning(
+                released.errors.first().code, "отказ подтверждён, но резерв не снят; требуется сверка", SUBJECT))
+        }
+
     private fun parse(v: JsonValue?): Outcome<RoutineFired> {
-        val o = v.obj() ?: return Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "ответ — не объект JSON", SUBJECT)
+        val o = v.obj() ?: return Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "ответ — не объект JSON: запуск мог состояться — сверьте сессии в Claude", SUBJECT)
         val id = o["claude_code_session_id"].str()
         val url = o["claude_code_session_url"].str()
         return when {
             id.isNullOrBlank() || url.isNullOrBlank() ->
                 Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "в ответе нет сессии: запуск мог состояться — сверьте сессии в Claude", SUBJECT)
             !safeSessionUrl(url) ->
-                Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "ссылка сессии не на claude.ai/code — не открывается", SUBJECT)
+                Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "ссылка сессии не на claude.ai/code — не открывается; сверьте состоявшийся запуск в Claude", SUBJECT)
             else -> Outcome.success(RoutineFired(id, url))
         }
     }
