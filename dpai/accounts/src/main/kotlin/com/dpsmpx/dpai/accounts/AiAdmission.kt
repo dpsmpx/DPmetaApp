@@ -122,6 +122,8 @@ class AiAdmission(private var installed: Boolean = true) {
     private var writer: (AiRoutingState) -> Outcome<Unit> = { Outcome.success(Unit) }
     private var problem: String? = null
     private val api = LinkedHashMap<String, AiModelRef>()
+    // Тождество разрешения, а не только имя владельца: старый finally не снимает новый ход.
+    private val permits = LinkedHashMap<String, Permit>()
     // До вызова раннера: только локальная подготовка, ни одного внешнего запуска.
     private data class Preparation(val model: AiModelRef, val target: ExecutionTargetId)
     private val preparations = LinkedHashMap<String, Preparation>()
@@ -168,7 +170,7 @@ class AiAdmission(private var installed: Boolean = true) {
                 is Outcome.Success -> Unit
             }
         }
-        return Outcome.success(Permit(this, owner, true))
+        return Outcome.success(issuePermit(owner))
     }
 
     /**
@@ -201,7 +203,7 @@ class AiAdmission(private var installed: Boolean = true) {
             is Outcome.Failure -> return saved
             is Outcome.Success -> preparations.remove(owner)
         }
-        return Outcome.success(Permit(this, owner, true))
+        return Outcome.success(issuePermit(owner))
     }
 
     /** Отмена только локальной подготовки; никогда не освобождает durable intent. */
@@ -234,7 +236,7 @@ class AiAdmission(private var installed: Boolean = true) {
         if (active() != 1 || model !in state.policy!!.allowed) return busy()
         apiPreparations.remove(owner)
         api[owner] = model
-        return Outcome.success(Permit(this, owner, true))
+        return Outcome.success(issuePermit(owner))
     }
 
     @Synchronized private fun abandonApi(preparation: ApiPreparation) {
@@ -249,25 +251,50 @@ class AiAdmission(private var installed: Boolean = true) {
     /** Сверка уже существующего процесса не запускает новую модель и допускается при несовпадении политики. */
     @Synchronized fun recover(owner: String, model: AiModelRef, target: ExecutionTargetId?, location: String? = null): Outcome<Unit> {
         if (!installed) return Outcome.success(Unit)
+        if (model.api) return Outcome.failure(DiagCode.VALUE_INVALID, "API-вызов нельзя подхватывать как внешний процесс")
         if (owner in preparations || owner in apiPreparations || owner in api) return busy()
         state.pending.firstOrNull { it.owner == owner }?.let {
-            return if (it.target == target && it.location == location) Outcome.success(Unit)
-            else Outcome.failure(DiagCode.STATE_CONFLICT, "адрес прежнего ИИ-запуска изменён; требуется сверка исходного target")
+            // При подхвате CLI точная модель может быть неизвестна, но backend,
+            // профиль, target и адрес обязаны соответствовать исходному запуску.
+            return if (it.target == target && it.location == location &&
+                it.model.backend == model.backend && it.model.profile == model.profile &&
+                (model.model == null || it.model.model == model.model)) Outcome.success(Unit)
+            else Outcome.failure(DiagCode.STATE_CONFLICT, "идентичность прежнего ИИ-запуска изменилась; требуется сверка исходного target")
         }
-        require(!model.api)
         if (state.pending.size >= 256) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "достигнут предел незавершённых ИИ-вызовов")
         return commit(state.copy(pending = state.pending + AiReservation(owner, model, target, location = location)))
     }
 
     /** Вызывает только код, получивший подтверждение завершения, либо человек после сверки облачного маршрута. */
     @Synchronized fun release(owner: String): Outcome<Unit> {
+        if (state.pending.any { it.owner == owner }) {
+            val saved = commit(state.copy(pending = state.pending.filterNot { it.owner == owner }))
+            if (saved is Outcome.Failure) return saved
+        }
         api.remove(owner)
-        if (state.pending.none { it.owner == owner }) return Outcome.success(Unit)
-        return commit(state.copy(pending = state.pending.filterNot { it.owner == owner }))
+        permits.remove(owner)
+        return Outcome.success(Unit)
     }
+
+    /** Сверка завершения относится только к наблюдавшемуся durable intent. */
+    @Synchronized fun release(expected: AiReservation): Outcome<Unit> {
+        val current = state.pending.firstOrNull { it.owner == expected.owner } ?: return Outcome.success(Unit)
+        if (current != expected) return Outcome.failure(DiagCode.STATE_CONFLICT, "резерв ИИ-хода изменился после сверки")
+        return release(expected.owner)
+    }
+
+    private fun issuePermit(owner: String): Permit = Permit(this, owner, true).also { permits[owner] = it }
+
+    @Synchronized private fun releasePermit(permit: Permit): Outcome<Unit> =
+        if (permits[permit.owner] !== permit) Outcome.success(Unit) else release(permit.owner)
 
     @Synchronized fun cloudReference(owner: String, reference: String): Outcome<Unit> {
         if (reference.length !in 1..500 || reference.any(Char::isISOControl)) return Outcome.failure(DiagCode.VALUE_INVALID, "неверная ссылка облачной сессии")
+        if (!installed) return Outcome.success(Unit)
+        val current = state.pending.firstOrNull { it.owner == owner && it.model.backend == AiBackend.CLOUD_ROUTINE }
+            ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет резерва облачного запуска")
+        if (current.reference == reference) return Outcome.success(Unit)
+        if (current.reference != null) return Outcome.failure(DiagCode.STATE_CONFLICT, "ссылка облачного запуска уже сохранена")
         return commit(state.copy(pending = state.pending.map { if (it.owner == owner) it.copy(reference = reference) else it }))
     }
 
@@ -281,7 +308,7 @@ class AiAdmission(private var installed: Boolean = true) {
     private fun <T> busy(): Outcome<T> = Outcome.failure(DiagCode.RUNNER_TURN_ACTIVE, "ИИ-вызов идёт или ожидает сверки; дождитесь завершения либо остановите его")
 
     class Permit internal constructor(private val gate: AiAdmission, val owner: String, private val tracked: Boolean) {
-        fun release(): Outcome<Unit> = if (tracked) gate.release(owner) else Outcome.success(Unit)
+        fun release(): Outcome<Unit> = if (tracked) gate.releasePermit(this) else Outcome.success(Unit)
     }
     companion object { val global: AiAdmission = AiAdmission(installed = false) }
 }
