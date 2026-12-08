@@ -86,7 +86,7 @@ class AdmittedRunner(
                 val survivors = exit.payload["survivors"]
                 if (survivors != null && survivors !is JsonArray)
                     return Outcome.failure(DiagCode.AGENT_REPLY_INVALID, "повреждён список оставшихся процессов; резерв сохранён")
-                if ((survivors as? JsonArray)?.items?.isNotEmpty() == true) {
+                if (survivors?.items?.isNotEmpty() == true) {
                     Outcome.failure(DiagCode.PROCESS_ORPHANS_LEFT, "после ИИ-хода остались процессы; резерв сохранён")
                 } else admission.release(pending)
             }
