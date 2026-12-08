@@ -167,6 +167,92 @@ class FollowingEventSourceTest {
         EventEnvelope(ids.next(IdKinds.EVENT), EventType.TARGET_PROCESS_OUTPUT, StreamRef.of(run), n, clock.now(), clock.now())
 
     @Test
+    fun conflictingDuplicateInBufferIsRecoveredByPolling() {
+        val run = startRun()
+        var send: (Outcome<AgentReply>) -> Unit = {}
+        val source = FollowingEventSource(agent, RunFollower { _, _, onReply ->
+            send = onReply
+            Outcome.success(FakeStream())
+        }, clock)
+        val channel = RunChannel(source, run)
+        channel.take()
+        mock.output(run, "a")
+        val page = agent.events(run, 0, 10).valueOrNull()!!.copy(command = "follow")
+        send(Outcome.success(page))
+        val conflicting = page.events.last().copy(id = ids.next(IdKinds.EVENT))
+        send(Outcome.success(page.copy(events = listOf(conflicting))))
+        val calls = mock.eventCalls
+        assertEquals(listOf(2L), channel.take().map { it.sequence })
+        assertEquals(calls + 1, mock.eventCalls)
+    }
+
+    @Test
+    fun incompleteFollowPageDoesNotUsePreviousStatus() {
+        val run = startRun()
+        var send: (Outcome<AgentReply>) -> Unit = {}
+        val source = FollowingEventSource(agent, RunFollower { _, _, onReply ->
+            send = onReply
+            Outcome.success(FakeStream())
+        }, clock)
+        val channel = RunChannel(source, run)
+        channel.take()
+        val initial = agent.events(run, 0, 10).valueOrNull()!!.copy(command = "follow")
+        send(Outcome.success(initial))
+        mock.output(run, "a")
+        mock.output(run, "b")
+        val next = agent.events(run, 1, 10).valueOrNull()!!.copy(command = "follow")
+        send(Outcome.success(next.copy(events = next.events.take(1), more = true)))
+        val calls = mock.eventCalls
+        assertEquals(listOf(2L, 3L), channel.take().map { it.sequence })
+        assertEquals(calls + 1, mock.eventCalls)
+    }
+
+    @Test
+    fun foreignStatusAndWrongCommandFallBackWithoutLosingEvents() {
+        for (wrongCommand in listOf(false, true)) {
+            val run = startRun()
+            var send: (Outcome<AgentReply>) -> Unit = {}
+            val source = FollowingEventSource(agent, RunFollower { _, _, onReply ->
+                send = onReply
+                Outcome.success(FakeStream())
+            }, clock)
+            val channel = RunChannel(source, run)
+            channel.take()
+            mock.output(run, "a")
+            val page = agent.events(run, 0, 10).valueOrNull()!!.copy(command = "follow")
+            val invalid = if (wrongCommand) page.copy(command = "status") else page.copy(
+                run = page.run!!.copy(id = ids.next(IdKinds.SESSION)))
+            send(Outcome.success(invalid))
+            val calls = mock.eventCalls
+            assertEquals(listOf(2L), channel.take().map { it.sequence })
+            assertEquals(calls + 1, mock.eventCalls)
+            source.close()
+        }
+    }
+
+    @Test
+    fun retiredStreamCannotInvalidateReplacement() {
+        val run = startRun()
+        val callbacks = mutableListOf<(Outcome<AgentReply>) -> Unit>()
+        val source = FollowingEventSource(agent, RunFollower { _, _, onReply ->
+            callbacks += onReply
+            Outcome.success(FakeStream())
+        }, clock)
+        val channel = RunChannel(source, run)
+        channel.take()
+        source.reset(run)
+        channel.take()
+        assertEquals(2, callbacks.size)
+        mock.output(run, "a")
+        callbacks.first()(Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.SSH_CONNECTION_FAILED, "старый поток"))
+        val page = agent.events(run, 1, 10).valueOrNull()!!.copy(command = "follow")
+        callbacks.last()(Outcome.success(page))
+        val calls = mock.eventCalls
+        assertEquals(listOf(2L), channel.take().map { it.sequence })
+        assertEquals(calls, mock.eventCalls)
+    }
+
+    @Test
     fun gapInTheStreamAndSilenceFallBackToPolling() {
         val run = startRun()
         mock.output(run, "a")
