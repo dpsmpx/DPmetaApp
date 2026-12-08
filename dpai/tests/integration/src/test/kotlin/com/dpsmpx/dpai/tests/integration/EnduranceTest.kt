@@ -49,7 +49,7 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
  * `build/audits/final-stability/endurance-<минуты>m.md` (ТЗ, §123).
  */
 class EnduranceTest {
-    private val minutes = System.getProperty("dpai.endurance.minutes")?.toLongOrNull()
+    private val duration = System.getProperty("dpai.endurance.minutes")
 
     private data class Sample(
         val minute: Long, val heapMiB: Long, val journalKiB: Long, val events: Long, val done: Int, val open: Int,
@@ -58,12 +58,13 @@ class EnduranceTest {
 
     @Test
     fun enduranceWithChaos() {
-        assumeTrue(minutes != null, "dpai.endurance.minutes не задан: выносливость — отдельным долгим прогоном")
-        val total = minutes!!
+        assumeTrue(duration != null, "dpai.endurance.minutes не задан: выносливость — отдельным долгим прогоном")
+        val total = requireNotNull(duration?.toLongOrNull()) { "неверная длительность выносливости" }
+        require(total in 1..2880) { "длительность выносливости — 1…2880 минут" }
         val clock = Clock.SYSTEM
         val random = RandomSource.seeded(116)
         val ids = IdGenerator(clock, RandomSource.seeded(117))
-        val root = File(System.getProperty("dpai.repoRoot"), "build/endurance/run-${clock.now().epochMillis}").apply { mkdirs() }
+        val root = File(System.getProperty("dpai.repoRoot"), "build/endurance/run-${clock.now().epochMillis}").apply { check(mkdirs()) }
         val host = MockAgentHost(clock, IdGenerator(clock, RandomSource.seeded(118)))
         val targets = List(4) { TargetSlot(ids.next(IdKinds.TARGET), emptySet(), maxSessions = 2) }
         val accounts = accounts(ids, clock, targets)
@@ -95,6 +96,9 @@ class EnduranceTest {
 
         var (o, runner) = boot()
         var restarts = 0
+        var disconnects = 0
+        var reconnects = 0
+        var ticks = 0
         var created = 0
         val samples = mutableListOf<Sample>()
         val os = ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean
@@ -105,44 +109,63 @@ class EnduranceTest {
         val pace = CountDownLatch(1)
 
         fun elapsedMin() = (clock.monotonicNanos() - begin) / 60_000_000_000L
-        while (elapsedMin() < total) {
-            val minute = elapsedMin()
-            // Поток работы: держим ~20 открытых задач.
-            // BLOCKED ждёт человека и не занимает места потока работы.
-            while (o.tasks.tasks.values.count { !it.terminal && it.state != TaskState.BLOCKED } < 20) o.addTask("задача ${created++}", "синтетическая работа")
-            for (s in host.runIds()) if (host.hasPending(s) && random.nextInt(4) == 0) runner.advance(s)
-            o.tick()
-            // Хаос (ТЗ, §117): перезапуск приложения ~раз в 20 мин, потеря target на 30 с ~раз в 15 мин.
-            if (random.nextInt(20 * 60) == 0) {
-                val (o2, r2) = boot()
-                o = o2
-                runner = r2
-                restarts++
+        report(total, samples, "RUNNING", ticks, disconnects, reconnects)
+        try {
+            while (elapsedMin() < total) {
+                val minute = elapsedMin()
+                // Поток работы: держим ~20 открытых задач.
+                // BLOCKED ждёт человека и не занимает места потока работы.
+                val missing = (20 - o.tasks.tasks.values.count { !it.terminal && it.state != TaskState.BLOCKED }).coerceAtLeast(0)
+                repeat(missing) {
+                    val added = o.addTask("задача ${created++}", "синтетическая работа")
+                    assertTrue(added is Outcome.Success, "отказ создания задачи: ${added.diagnostics}")
+                }
+                for (s in host.runIds()) if (host.hasPending(s) && random.nextInt(4) == 0) runner.advance(s)
+                o.tick()
+                ticks++
+                // Хаос (ТЗ, §117): перезапуск приложения ~раз в 20 мин, потеря target на 30 с ~раз в 15 мин.
+                if ((total == 1L && ticks == 8) || (total > 1 && random.nextInt(20 * 60) == 0)) {
+                    val (o2, r2) = boot()
+                    o = o2
+                    runner = r2
+                    restarts++
+                }
+                if (targetDownUntil < 0 && ((total == 1L && ticks == 3) || (total > 1 && random.nextInt(15 * 60) == 0))) {
+                    host.reachable = false
+                    disconnects++
+                    targetDownUntil = clock.monotonicNanos() + if (total == 1L) 3_000_000_000L else 30_000_000_000L
+                }
+                if (targetDownUntil >= 0 && clock.monotonicNanos() >= targetDownUntil) {
+                    host.reachable = true
+                    targetDownUntil = -1
+                    reconnects++
+                    o.recover { AgentClient(host, listOf("dpai"), null, "target mock") }
+                }
+                if (minute >= nextSample) {
+                    nextSample = minute + period
+                    samples += sample(o, host, root, minute, os, restarts)
+                    report(total, samples, "RUNNING", ticks, disconnects, reconnects)
+                }
+                pace.await(1, TimeUnit.SECONDS)
             }
-            if (targetDownUntil < 0 && random.nextInt(15 * 60) == 0) {
-                host.reachable = false
-                targetDownUntil = clock.monotonicNanos() + 30_000_000_000L
-            }
-            if (targetDownUntil >= 0 && clock.monotonicNanos() >= targetDownUntil) {
-                host.reachable = true
-                targetDownUntil = -1
-                o.recover { AgentClient(host, listOf("dpai"), null, "target mock") }
-            }
-            if (minute >= nextSample) {
-                nextSample = minute + period
-                samples += sample(o, host, root, minute, os, restarts)
-                report(total, samples)
-            }
-            pace.await(1, TimeUnit.SECONDS)
-        }
-        host.reachable = true
-        samples += sample(o, host, root, elapsedMin(), os, restarts)
-        report(total, samples)
+            host.reachable = true
+            samples += sample(o, host, root, elapsedMin(), os, restarts)
+            report(total, samples, "RUNNING", ticks, disconnects, reconnects)
 
-        assertEquals(0, samples.sumOf { it.violations }, "инварианты ТЗ, §118 нарушались: ${o.invariants()}")
-        assertEquals(0, samples.last().orphans, "сироты на target в конце прогона")
-        val doneSeries = samples.map { it.done }
-        assertTrue(doneSeries.zipWithNext().all { (a, b) -> b > a }, "планировщик не продвигался между замерами: $doneSeries")
+            assertEquals(0, samples.sumOf { it.violations }, "инварианты ТЗ, §118 нарушались: ${o.invariants()}")
+            assertEquals(0, samples.last().orphans, "сироты на target в конце прогона")
+            val doneSeries = samples.map { it.done }
+            assertTrue(doneSeries.zipWithNext().all { (a, b) -> b > a }, "планировщик не продвигался между замерами: $doneSeries")
+            if (total == 1L) {
+                assertTrue(restarts > 0 && disconnects > 0 && reconnects > 0, "короткий прогон не проверил все обязательные отказы")
+            }
+            report(total, samples, "PASS", ticks, disconnects, reconnects)
+        } catch (failure: Throwable) {
+            report(total, samples, "FAIL", ticks, disconnects, reconnects)
+            throw failure
+        } finally {
+            host.reachable = true
+        }
     }
 
     private fun accounts(ids: IdGenerator, clock: Clock, targets: List<TargetSlot>): AccountsState {
@@ -184,12 +207,14 @@ class EnduranceTest {
         )
     }
 
-    private fun report(total: Long, samples: List<Sample>) {
+    private fun report(total: Long, samples: List<Sample>, status: String, ticks: Int, disconnects: Int, reconnects: Int) {
         val f = File(System.getProperty("dpai.repoRoot"), "build/audits/final-stability/endurance-${total}m.md")
         f.parentFile.mkdirs()
         f.writeText(
             buildString {
                 appendLine("# Выносливость — $total мин (ТЗ, §116, §117)")
+                appendLine("Статус: $status")
+                appendLine("Тактов: $ticks; обрывов: $disconnects; восстановлений: $reconnects")
                 appendLine()
                 appendLine("| мин | куча, МиБ | журнал, КиБ | событий | DONE | открыто | STALE | уведомлений | CPU, с | потоков | перезапусков | нарушений | сирот |")
                 appendLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
