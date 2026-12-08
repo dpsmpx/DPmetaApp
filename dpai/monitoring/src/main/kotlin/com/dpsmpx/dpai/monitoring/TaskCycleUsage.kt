@@ -7,6 +7,11 @@ import com.dpsmpx.dpai.tasks.ReviewRole
 import com.dpsmpx.dpai.tasks.TaskRecord
 import com.dpsmpx.dpai.tasks.acceptance
 import java.math.BigDecimal
+import com.dpsmpx.dpai.core.serialization.JsonBool
+import com.dpsmpx.dpai.core.serialization.JsonNull
+import com.dpsmpx.dpai.core.serialization.JsonNumber
+import com.dpsmpx.dpai.core.serialization.JsonObject
+import com.dpsmpx.dpai.core.serialization.JsonString
 
 enum class UsagePhase { PLANNING, WORK, PRIMARY_AUDIT, EXPERT_AUDIT }
 
@@ -29,6 +34,28 @@ data class TaskCycleUsage(
     val reviewFindings: Int,
 ) {
     val calls: Long get() = phases.sumOf { it.calls }
+
+    /** Снимок для сопоставления экспериментов: только метрики, без текста задачи и профилей. */
+    fun experimentJson(): JsonObject {
+        val tokens = phases.fold(ChatTokens()) { total, phase ->
+            total + phase.tokens.copy(incomplete = phase.tokens.incomplete || phase.tokens.known == null)
+        }
+        fun money(value: BigDecimal?) = value?.toPlainString()?.let(::JsonString) ?: JsonNull
+        return JsonObject.of(
+            "format" to JsonString("dpai.experiment-usage"),
+            "version" to JsonNumber.of(1),
+            "calls" to JsonNumber.of(calls),
+            "tokens" to tokens.toJson(),
+            "durationMs" to JsonNumber.of(phases.sumOf { it.durationMs }),
+            "costUsd" to money(costUsd),
+            "observedUsd" to money(observedUsd),
+            "costPartial" to JsonBool(costPartial || costUsd == null),
+            "costEstimated" to JsonBool(costEstimated),
+            "acceptance" to JsonString(acceptance.name),
+            "retries" to JsonNumber.of(retries),
+            "reviewFindings" to JsonNumber.of(reviewFindings),
+        )
+    }
 
     companion object {
         fun build(task: TaskRecord, records: List<SessionRecord>): TaskCycleUsage {
