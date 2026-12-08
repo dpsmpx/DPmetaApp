@@ -60,6 +60,32 @@ class ApiProfileCodecTest {
     }
 
     @Test
+    fun customEffortsAreBoundToOneEndpointAndModel() {
+        val base = form(ProviderKind.OPENAI_COMPATIBLE, "https://llm.example/v1", model = "local-model", custom = true).valueOrNull()!!
+        val configured = base.copy(customEfforts = CustomEfforts(ModelCapabilities.binding(base), listOf("low", "high")))
+        assertEquals(listOf(configured), ApiProfileBook.fromJson(ApiProfileBook.toJson(listOf(configured))).valueOrNull())
+        for (changed in listOf(configured.copy(model = "other"), configured.copy(baseUrl = "https://other.example/v1"),
+            configured.copy(id = id2), configured.copy(baseUrl = ApiPresets.OPENAI_BASE_URL))) {
+            assertFalse(configured.customEfforts!!.matches(changed))
+            assertIs<Outcome.Failure>(ApiProfileBook.fromJson(ApiProfileBook.toJson(listOf(changed))))
+        }
+        assertFalse(CustomEfforts.eligible(base.copy(baseUrl = ApiPresets.OPENAI_BASE_URL)))
+        assertFalse(CustomEfforts.eligible(form(ProviderKind.ANTHROPIC).valueOrNull()!!))
+    }
+
+    @Test
+    fun customEffortsRejectUnsupportedOrDuplicateLevels() {
+        val base = form(ProviderKind.OPENAI_COMPATIBLE, "https://llm.example/v1", custom = true).valueOrNull()!!
+        val binding = ModelCapabilities.binding(base)
+        for (levels in listOf(emptyList(), listOf("turbo"), listOf("high", "high"), listOf("high", "low"))) {
+            kotlin.test.assertFailsWith<IllegalArgumentException> { CustomEfforts(binding, levels) }
+        }
+        val configured = base.copy(customEfforts = CustomEfforts(binding, listOf("low")))
+        val json = ApiProfileBook.toJson(listOf(configured)).toString().replace("\"low\"", "\"turbo\"")
+        assertIs<Outcome.Failure>(ApiProfileBook.fromJson(JsonParser().parse(json).valueOrNull()!!))
+    }
+
+    @Test
     fun strictReading() {
         val good = ApiProfileBook.toJson(listOf(form(ProviderKind.ANTHROPIC).valueOrNull()!!)).toString()
         for (bad in listOf(
