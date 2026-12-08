@@ -57,6 +57,15 @@ jobs:
           "$RUNNER_TEMP/sdktools/cmdline-tools/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
             --install 'platforms;android-37.0' 'build-tools;36.1.0' \
             'ndk;28.2.13676358' 'cmake;3.22.1'
+      - name: Configure CI Gradle memory budget
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$gradle_home"
+          # AGP packaging loads large APK assets into heap. Restrict competing
+          # workers while leaving the low-memory local project defaults intact.
+          printf '\n%s\n' 'org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' 'org.gradle.workers.max=2' 'org.gradle.parallel=false' >> "$gradle_home/gradle.properties"
       - name: Full repository verification
         id: strict
         continue-on-error: true
