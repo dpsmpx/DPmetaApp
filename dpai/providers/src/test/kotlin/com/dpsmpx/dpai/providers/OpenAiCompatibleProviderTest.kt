@@ -142,6 +142,25 @@ class OpenAiCompatibleProviderTest {
     }
 
     @Test
+    fun customReasoningIsOptInForExactModelAndEndpoint() {
+        val base = profile(ProviderKind.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1", model = request.model)
+        val configured = base.copy(customEfforts = com.dpsmpx.dpai.accounts.CustomEfforts(
+            com.dpsmpx.dpai.accounts.ModelCapabilities.binding(base), listOf("low", "high")))
+        val t = FakeTransport { FakeReply(200, stream) }
+        val p = Providers.of(configured, Secret(keyText), t)
+        assertEquals(listOf("low", "high"), ApiChatOptions.efforts(configured, request.model))
+        assertIs<Outcome.Success<*>>(p.chat(request.copy(effort = "high"), Cancel()) {})
+        assertEquals("high", JsonParser().parse(t.bodyOf()).valueOrNull().obj()?.get("reasoning_effort").str())
+        assertIs<Outcome.Success<*>>(p.chat(request, Cancel()) {})
+        assertFalse("reasoning_effort" in t.bodyOf())
+        assertIs<Outcome.Failure>(p.chat(request.copy(effort = "medium"), Cancel()) {})
+        assertIs<Outcome.Failure>(p.chat(request.copy(model = "other", effort = "high"), Cancel()) {})
+        val changed = configured.copy(baseUrl = "https://api.mistral.ai/v1")
+        assertIs<Outcome.Failure>(Providers.of(changed, Secret(keyText), t).chat(request.copy(effort = "high"), Cancel()) {})
+        assertEquals(2, t.calls.size)
+    }
+
+    @Test
     fun grokUsesItsOwnEffortLevelsAndReportsStreamUsage() {
         val preset = com.dpsmpx.dpai.accounts.ApiPresets.OPENAI_COMPATIBLE.single { it.name == "xAI (Grok)" }
         val account = profile(ProviderKind.OPENAI_COMPATIBLE, preset.baseUrl, model = "grok-4.7-latest")
