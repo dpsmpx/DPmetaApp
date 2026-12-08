@@ -351,10 +351,10 @@ D-40 (разделы prompt и выжимка проверки в отчёте �
 (исходный commit), environment (одинаковые условия, кроме режима), repeat
 (номер повтора) и mode (A, B, C или D по ТЗ). В поле usage вложите весь
 скопированный объект, без замены неизвестных значений нулями. Объедините
-записи в JSON-массив. Из корня репозитория запустите:
+записи в JSON-массив. Из каталога `dpai` запустите:
 
 ```sh
-python3 tools/compare-experiments.py runs.json > comparison.json
+python3 ../tools/compare-experiments.py runs.json > comparison.json
 ```
 
 Сравнение выполняется отдельно для B, C и D против A. В отчёте — число
