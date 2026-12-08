@@ -6,6 +6,7 @@ usage — неизменённый JSON из карточки расхода з�
 Выход: JSON с качеством всех прогонов и парными сравнениями A с B/C/D.
 """
 import argparse
+import hashlib
 import json
 from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
@@ -108,6 +109,11 @@ def read_plan(plan):
         if key in seen or row["repeat"] == 0:
             raise ValueError("повторный или неверный слот плана")
         seen.add(key)
+    groups = {}
+    for key, mode in seen:
+        groups.setdefault(key, set()).add(mode)
+    if any("A" not in modes for modes in groups.values()):
+        raise ValueError("в группе плана отсутствует базовый режим A")
     return slots
 
 
@@ -125,7 +131,8 @@ def coverage(plan, rows):
     if actual - planned:
         raise ValueError("результаты содержат незапланированные прогоны")
     missing = [row for row in slots if identity(row) not in actual]
-    return {"planned": len(slots), "recorded": len(actual), "complete": not missing, "missing": missing}
+    digest = hashlib.sha256(json.dumps(plan, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")).hexdigest()
+    return {"planSha256": digest, "planned": len(slots), "recorded": len(actual), "complete": not missing, "missing": missing}
 
 
 def unique_object(pairs):
