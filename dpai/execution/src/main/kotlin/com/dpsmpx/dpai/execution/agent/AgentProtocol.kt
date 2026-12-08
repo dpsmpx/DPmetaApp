@@ -251,10 +251,12 @@ data class AgentReply(
 
     /** Ответ как `Outcome`: неудача агента — его диагностика. */
     fun toOutcome(): Outcome<AgentReply> =
-        if (ok || diagnostics.none { it.isError }) {
-            Outcome.success(this, diagnostics.filterNot { it.isError })
-        } else {
+        if (diagnostics.any { it.isError }) {
             Outcome.Failure(diagnostics)
+        } else if (!ok) {
+            Outcome.failure(DiagCode.AGENT_REPLY_INVALID, "агент сообщил отказ без причины")
+        } else {
+            Outcome.success(this, diagnostics)
         }
 
     companion object {
@@ -284,7 +286,10 @@ data class AgentReply(
             val ok = f.boolean("ok")
             val diagnostics = f.array("diagnostics")?.let { DiagnosticJson.readAll(it, "$.diagnostics", d) }.orEmpty()
             val run = f.optObj("run")?.let(RunStatus::read)
-            val events = (f.raw("events", required = false) as? JsonArray)?.items.orEmpty().mapIndexedNotNull { i, e ->
+            val rawEvents = f.raw("events", required = false)
+            if (rawEvents != null && rawEvents !is JsonArray) d.error(DiagCode.FIELD_TYPE, "ожидался массив", "$.events")
+            val events = if (rawEvents is JsonArray) rawEvents.items else emptyList()
+            val decoded = events.mapIndexedNotNull { i, e ->
                 when (val r = EventEnvelope.fromJson(e)) {
                     is Outcome.Success -> r.value
                     is Outcome.Failure -> null.also { r.errors.forEach { x -> d.error(x.code, x.message, "$.events[$i]" + (x.subject?.removePrefix("$") ?: "")) } }
@@ -292,11 +297,13 @@ data class AgentReply(
             }
             val stop = f.optObj("stop")?.let(StopResult::read)
             val doctor = f.optObj("doctor")?.let(DoctorReport::read)
-            val more = (f.raw("more", required = false) as? JsonBool)?.value ?: false
+            val rawMore = f.raw("more", required = false)
+            if (rawMore != null && rawMore !is JsonBool) d.error(DiagCode.FIELD_TYPE, "ожидалось логическое значение", "$.more")
+            val more = if (rawMore is JsonBool) rawMore.value else false
             val service = f.optObj("service")?.let(ServiceStatus::read)
             f.finish()
             if (d.hasErrors || command == null || ok == null) return Outcome.Failure(d.all.ifEmpty { listOf(Diagnostic.error(DiagCode.AGENT_REPLY_INVALID, "ответ неполон")) })
-            return Outcome.success(AgentReply(command, ok, diagnostics, run, events, stop, doctor, more, service))
+            return Outcome.success(AgentReply(command, ok, diagnostics, run, decoded, stop, doctor, more, service))
         }
     }
 }
