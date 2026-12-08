@@ -156,6 +156,78 @@ class AiAdmissionTest {
         assertIs<Outcome.Failure>(AiAdmission().prepareApi("task", api))
     }
 
+    @Test fun repeatedOldApiPermitReleaseCannotReleaseNewCallOfSameOwner() {
+        val g = gate()
+        val old = g.acquire("chat", api).valueOrNull()!!
+        assertIs<Outcome.Success<*>>(old.release())
+        val next = g.acquire("chat", api).valueOrNull()!!
+        assertIs<Outcome.Success<*>>(old.release())
+        assertEquals(1, g.active())
+        assertIs<Outcome.Failure>(g.acquire("other", api))
+        assertIs<Outcome.Success<*>>(next.release())
+        assertEquals(0, g.active())
+    }
+
+    @Test fun oldCliPermitAndOldReconciliationCannotReleaseLaterTurn() {
+        val g = gate(AiMode.SINGLE, listOf(cli))
+        val target = IdKinds.TARGET.trusted("tgt_01J9ZQ3K8M7N6P5R4S3T2V1W0X")
+        val location = "a".repeat(64)
+        val old = g.acquireNativeTurn("session", cli, target, 1, location).valueOrNull()!!
+        val observed = g.snapshot().pending.single()
+        assertIs<Outcome.Success<*>>(g.release(observed))
+        val next = g.acquireNativeTurn("session", cli, target, 2, location).valueOrNull()!!
+        assertIs<Outcome.Failure>(g.release(observed))
+        assertIs<Outcome.Success<*>>(old.release())
+        assertEquals(2, g.snapshot().pending.single().turn)
+        assertIs<Outcome.Success<*>>(next.release())
+        assertEquals(0, g.active())
+    }
+
+    @Test fun failedDurableReleaseCanBeRetriedBySamePermit() {
+        val g = AiAdmission()
+        var fail = false
+        g.install(Outcome.success(AiRoutingState(AiModePolicy(AiMode.SINGLE, listOf(cli))))) {
+            if (fail) Outcome.failure(DiagCode.STORAGE_IO_FAILED, "disk") else Outcome.success(Unit)
+        }
+        val permit = g.acquire("session", cli).valueOrNull()!!
+        fail = true
+        assertIs<Outcome.Failure>(permit.release())
+        assertEquals(1, g.active())
+        fail = false
+        assertIs<Outcome.Success<*>>(permit.release())
+        assertEquals(0, g.active())
+    }
+
+    @Test fun recoveryChecksBackendAndKnownModelButAllowsUnknownCliModel() {
+        val target = IdKinds.TARGET.trusted("tgt_01J9ZQ3K8M7N6P5R4S3T2V1W0X")
+        val location = "a".repeat(64)
+        val g = gate(AiMode.SINGLE, listOf(cli))
+        g.acquireNativeTurn("session", cli, target, 1, location).valueOrNull()!!
+        val before = g.snapshot()
+        assertIs<Outcome.Success<*>>(g.recover("session", cli.copy(model = null), target, location))
+        assertIs<Outcome.Failure>(g.recover("session", cli.copy(model = "other"), target, location))
+        assertIs<Outcome.Failure>(g.recover("session", AiModelRef.native(Executor.CODEX, null), target, location))
+        assertIs<Outcome.Failure>(g.recover("session", api, target, location))
+        assertIs<Outcome.Failure>(g.recover("session", cli, target, "b".repeat(64)))
+        assertEquals(before, g.snapshot())
+    }
+
+    @Test fun cloudReferenceIsWriteOnceAndOnlyForExistingCloudIntent() {
+        val g = AiAdmission()
+        val cloud = AiModelRef(AiBackend.CLOUD_ROUTINE, null, id)
+        assertIs<Outcome.Failure>(g.cloudReference("missing", "https://claude.ai/code/one"))
+        g.acquire("native", cli).valueOrNull()!!
+        assertIs<Outcome.Failure>(g.cloudReference("native", "https://claude.ai/code/one"))
+        g.acquire("cloud", cloud).valueOrNull()!!
+        val reference = "https://claude.ai/code/one"
+        assertIs<Outcome.Success<*>>(g.cloudReference("cloud", reference))
+        assertIs<Outcome.Success<*>>(g.cloudReference("cloud", reference))
+        val before = g.snapshot()
+        assertIs<Outcome.Failure>(g.cloudReference("cloud", "https://claude.ai/code/two"))
+        assertEquals(before, g.snapshot())
+        assertEquals(reference, g.snapshot().pending.last().reference)
+    }
+
     @Test fun legacyCallsRemainVisibleForLaterActivation() {
         val g = AiAdmission()
         val permit = g.acquire("chat", api).valueOrNull()!!
