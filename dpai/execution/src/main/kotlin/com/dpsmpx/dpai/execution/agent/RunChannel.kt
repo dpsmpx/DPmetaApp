@@ -58,6 +58,15 @@ class RunChannel(private val source: RunEventSource, val run: SessionId, private
                 is Outcome.Failure -> return stopped(accepted, notes, r.diagnostics)
                 is Outcome.Success -> r.value
             }
+            // Сначала проверяем метаданные всей страницы: чужой или повреждённый
+            // ответ не должен продвинуть курсор даже на одно событие.
+            val status = reply.run
+            if (!reply.ok || reply.command != "events" || status == null || status.id != run ||
+                status.lastSequence < lastAccepted || reply.events.any { it.sequence > status.lastSequence } ||
+                reply.events.size > pageSize) {
+                return stopped(accepted, notes, listOf(Diagnostic.error(
+                    DiagCode.AGENT_REPLY_INVALID, "несогласованная страница событий запуска", stream.toString())))
+            }
             var gap: Diagnostic? = null
             for (e in reply.events) {
                 if (e.stream != stream) {
@@ -78,7 +87,7 @@ class RunChannel(private val source: RunEventSource, val run: SessionId, private
                 }
             }
             val fullPage = reply.events.size >= pageSize
-            val reported = reply.run?.lastSequence ?: 0
+            val reported = status.lastSequence
             // Агент делит страницу и по объёму (ответ — одна строка ограниченной длины) и
             // тогда говорит `more`: дочитать, а не объявлять пропуск. Без `more` короткая
             // страница при отставании — пропуск и сверка, как прежде (критерий этапа 3).
@@ -117,7 +126,7 @@ class RunChannel(private val source: RunEventSource, val run: SessionId, private
             // Промежуточный статус не применяем: выход процесса может опередить его события.
             if (more) return Outcome.success(Batch(accepted, null, notes), notes)
             // Закрытый сверкой пропуск остаётся предупреждением: он был, и это видно.
-            return Outcome.success(Batch(accepted, reply.run, notes), notes)
+            return Outcome.success(Batch(accepted, status, notes), notes)
         }
     }
 
