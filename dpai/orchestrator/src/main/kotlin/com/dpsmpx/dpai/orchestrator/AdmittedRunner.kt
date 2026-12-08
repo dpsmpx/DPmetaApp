@@ -72,6 +72,9 @@ class AdmittedRunner(
                 when (val fenced = agent.fenceStop(session)) { is Outcome.Failure -> fenced; is Outcome.Success -> admission.release(pending) }
             } else r
             is Outcome.Success -> {
+                val expectedTurn = pending.turn
+                if (expectedTurn != null && r.value.turn > expectedTurn)
+                    return Outcome.failure(DiagCode.STATE_CONFLICT, "агент сообщает более поздний ход; требуется сверка исходного резерва")
                 if (r.value.state != RunState.EXITED || r.value.turn < (pending.turn ?: 1)) return Outcome.success(Unit)
                 val page = when (val read = agent.events(session, (r.value.lastSequence - 16).coerceAtLeast(0), 32)) {
                     is Outcome.Failure -> return read
@@ -80,7 +83,10 @@ class AdmittedRunner(
                 val exit = page.events.lastOrNull { it.type == EventType.TARGET_PROCESS_EXITED &&
                     (it.payload["turn"] as? JsonNumber)?.toLongExact() == r.value.turn.toLong() }
                     ?: return Outcome.failure(DiagCode.AGENT_STOP_PENDING, "нет подтверждённого события выхода ИИ-хода")
-                if ((exit.payload["survivors"] as? JsonArray)?.items?.isNotEmpty() == true) {
+                val survivors = exit.payload["survivors"]
+                if (survivors != null && survivors !is JsonArray)
+                    return Outcome.failure(DiagCode.AGENT_REPLY_INVALID, "повреждён список оставшихся процессов; резерв сохранён")
+                if ((survivors as? JsonArray)?.items?.isNotEmpty() == true) {
                     Outcome.failure(DiagCode.PROCESS_ORPHANS_LEFT, "после ИИ-хода остались процессы; резерв сохранён")
                 } else admission.release(pending)
             }
