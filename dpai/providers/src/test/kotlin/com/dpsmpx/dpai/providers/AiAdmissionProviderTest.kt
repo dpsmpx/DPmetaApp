@@ -106,6 +106,25 @@ class AiAdmissionProviderTest {
         assertEquals(0, g.active())
     }
 
+    @Test fun transportFailureLeavesDurableUnknownCloudOutcome() {
+        val routine = Routines.form(IdKinds.ACCOUNT.trusted("acc_01J9ZQ3K8M7N6P5R4S3T2V1W0X"), "Маршрут", "trig_example", null, null, null).valueOrNull()!!
+        val g = AiAdmission()
+        var calls = 0
+        val t = Transport { _, _ ->
+            calls++
+            Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.NETWORK_UNREACHABLE, "обрыв")
+        }
+        val result = RoutineClient(t, g).fire(routine, Secret(sampleKey("sk-ant-oat01")), "x")
+        assertIs<Outcome.Failure>(result)
+        assertTrue("исход запуска неизвестен" in result.errors.single().message)
+        assertEquals(1, g.active())
+        assertEquals(1, calls)
+        val restored = AiAdmission()
+        restored.install(Outcome.success(g.snapshot())) { Outcome.success(Unit) }
+        assertEquals(g.snapshot(), restored.snapshot())
+        assertEquals(1, restored.active())
+    }
+
     @Test fun cloudLaunchAcknowledgementSurvivesFailedReferencePersistence() {
         val routine = Routines.form(IdKinds.ACCOUNT.trusted("acc_01J9ZQ3K8M7N6P5R4S3T2V1W0X"), "Маршрут", "trig_example", null, null, null).valueOrNull()!!
         val g = AiAdmission()
