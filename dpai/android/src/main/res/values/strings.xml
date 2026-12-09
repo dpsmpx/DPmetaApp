@@ -533,4 +533,8 @@
     <string name="task_economy_export_metrics">Копировать метрики JSON</string>
     <string name="custom_effort_title">Уровни рассуждения стороннего API</string>
     <string name="custom_effort_detail">Отметьте только уровни, которые поддерживает эта модель на этом сервере (параметр reasoning_effort). Без отметок используется настройка сервера.</string>
+    <string name="custom_attachments_title">Вложения стороннего API</string>
+    <string name="custom_attachments_detail">Укажите резерв токенов только для поддерживаемого сервером формата Chat Completions. Пустое поле запрещает формат. Это оценка, а не измеренный расход.</string>
+    <string name="custom_image_reserve">Токенов на изображение PNG/JPEG</string>
+    <string name="custom_pdf_reserve">Токенов на страницу PDF</string>
 </resources>
