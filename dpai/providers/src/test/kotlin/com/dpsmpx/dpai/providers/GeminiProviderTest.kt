@@ -92,6 +92,20 @@ class GeminiProviderTest {
     }
 
     @Test
+    fun multipleAttachmentsStayInLatestGeminiMessage() {
+        val t = FakeTransport { FakeReply(200, stream) }
+        val visual = request.copy(model = "gemini-3.8-flash", image = sampleChatImage(), pdf = sampleChatPdf(2),
+            additionalImages = listOf(sampleChatImage(bytes = 10)), additionalPdfs = listOf(sampleChatPdf(3)))
+        assertIs<Outcome.Success<*>>(provider(t).chat(visual, Cancel()) {})
+        val messages = JsonParser().parse(t.bodyOf()).valueOrNull().obj()?.get("contents").arr()
+        val parts = messages.last().obj()?.get("parts").arr()
+        assertEquals(5, parts.size)
+        assertEquals(listOf("application/pdf", "application/pdf", null, "image/png", "image/png"),
+            parts.map { it.obj()?.get("inlineData").obj()?.get("mimeType").str() })
+        assertEquals(1, messages.first().obj()?.get("parts").arr().size)
+    }
+
+    @Test
     fun pdfAndImageAreInTheLatestGeminiUserMessageOnly() {
         val pdf = sampleChatPdf()
         val image = sampleChatImage(5000)
