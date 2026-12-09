@@ -185,8 +185,14 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                             type !in imageTypes -> errors += imageNotSupported
                             pickedImage -> errors += oneImage
                             else -> {
-                                pickedImage = true
-                                state.addImage(withContext(Dispatchers.IO) { readChatImage(file) })
+                                val decoded = withContext(Dispatchers.IO) {
+                                    readChatImage(file).then { image ->
+                                        if (image.mediaType == type && image.mediaType in imageTypes) Outcome.success(image)
+                                        else Outcome.failure(DiagCode.VALUE_INVALID, imageNotSupported)
+                                    }
+                                }
+                                state.addImage(decoded)
+                                pickedImage = decoded is Outcome.Success
                                 state.error?.let(errors::add)
                             }
                         }
@@ -195,8 +201,9 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                             !allowPdf -> errors += pdfNotSupported
                             pickedPdf -> errors += onePdf
                             else -> {
-                                pickedPdf = true
-                                state.addPdf(withContext(Dispatchers.IO) { inspectChatPdf(context, file) })
+                                val decoded = withContext(Dispatchers.IO) { inspectChatPdf(context, file) }
+                                state.addPdf(decoded)
+                                pickedPdf = decoded is Outcome.Success
                                 state.error?.let(errors::add)
                             }
                         }
