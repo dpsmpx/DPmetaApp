@@ -118,7 +118,7 @@ class OpenAiCompatibleProviderTest {
         assertIs<Outcome.Success<*>>(p.chat(visual, Cancel()) {})
         val parts = JsonParser().parse(t.bodyOf()).valueOrNull().obj()?.get("messages").arr().last().obj()?.get("content").arr()
         assertEquals(listOf("file", "file", "text", "image_url", "image_url"), parts.map { it.obj()?.get("type").str() })
-        assertEquals(DiagCode.CONTEXT_BUDGET_EXCEEDED, p.chat(visual.copy(inputBudget = ContextInputBudget(2000, expected.toInt())), Cancel()) {}.errors.single().code)
+        assertEquals(DiagCode.CONTEXT_BUDGET_EXCEEDED, p.chat(visual.copy(inputBudget = ContextInputBudget(2000, expected)), Cancel()) {}.errors.single().code)
         val large = sampleChatImage(bytes = ChatImage.MAX_BYTES)
         for (invalid in listOf(
             visual.copy(additionalImages = listOf(image, image)),
