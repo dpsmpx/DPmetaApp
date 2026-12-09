@@ -86,6 +86,35 @@ class ApiProfileCodecTest {
     }
 
     @Test
+    fun customAttachmentsRoundTripAndCannotFollowModelChange() {
+        val base = form(ProviderKind.OPENAI_COMPATIBLE, "https://llm.example/v1", model = "vision", custom = true).valueOrNull()!!
+        val configured = base.copy(customAttachments = CustomAttachments(ModelCapabilities.binding(base), 800, 1500))
+        assertEquals(listOf(configured), ApiProfileBook.fromJson(ApiProfileBook.toJson(listOf(configured))).valueOrNull())
+        for (changed in listOf(configured.copy(model = "other"), configured.copy(baseUrl = "https://other.example/v1"),
+            configured.copy(id = id2), configured.copy(baseUrl = ApiPresets.OPENAI_BASE_URL))) {
+            assertIs<Outcome.Failure>(ApiProfileBook.fromJson(ApiProfileBook.toJson(listOf(changed))))
+        }
+        val old = ApiProfileBook.toJson(listOf(base)).toString().replace("\"version\":4", "\"version\":3")
+        assertNull(ApiProfileBook.fromJson(JsonParser().parse(old).valueOrNull()!!).valueOrNull()!!.single().customAttachments)
+    }
+
+    @Test
+    fun invalidAttachmentReservesAreRejected() {
+        val base = form(ProviderKind.OPENAI_COMPATIBLE, "https://llm.example/v1", custom = true).valueOrNull()!!
+        val binding = ModelCapabilities.binding(base)
+        for ((image, page) in listOf(null to null, 0 to null, null to -1, 1_000_001 to 1)) {
+            kotlin.test.assertFailsWith<IllegalArgumentException> { CustomAttachments(binding, image, page) }
+        }
+        val configured = base.copy(customAttachments = CustomAttachments(binding, 800, null))
+        val json = ApiProfileBook.toJson(listOf(configured)).toString()
+        for (bad in listOf(json.replace("\"imageTokens\":800", "\"imageTokens\":0"),
+            json.replace("\"imageTokens\":800", "\"imageTokens\":null"),
+            json.replace("\"imageTokens\":800", "\"imageTokens\":800.5"))) {
+            assertIs<Outcome.Failure>(ApiProfileBook.fromJson(JsonParser().parse(bad).valueOrNull()!!))
+        }
+    }
+
+    @Test
     fun strictReading() {
         val good = ApiProfileBook.toJson(listOf(form(ProviderKind.ANTHROPIC).valueOrNull()!!)).toString()
         for (bad in listOf(
