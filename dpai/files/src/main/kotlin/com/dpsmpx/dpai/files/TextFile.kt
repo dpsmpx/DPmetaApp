@@ -47,6 +47,30 @@ object ChatAttachments {
     const val MAX_BYTES: Long = 256L * 1024
     const val MAX_FILES = 16
 
+    /** Сигнатуры для смешанного выбора Android; это маршрутизация, а не проверка содержимого. */
+    fun binaryMediaType(bytes: ByteArray): String? {
+        fun starts(vararg signature: Int) = bytes.size >= signature.size &&
+            signature.indices.all { (bytes[it].toInt() and 255) == signature[it] }
+        fun tag(at: Int, value: String) = bytes.size >= at + value.length &&
+            value.indices.all { bytes[at + it].toInt() == value[it].code }
+        return when {
+            starts(137, 80, 78, 71, 13, 10, 26, 10) -> "image/png"
+            starts(255, 216, 255) -> "image/jpeg"
+            tag(0, "RIFF") && tag(8, "WEBP") -> "image/webp"
+            tag(0, "%PDF-") -> "application/pdf"
+            else -> null
+        }
+    }
+
+    /** Не доверяем метаданным провайдера файлов вместо байтов. */
+    fun attachmentMediaType(declared: String?, bytes: ByteArray): Outcome<String?> {
+        val actual = binaryMediaType(bytes)
+        val type = declared?.substringBefore(';')?.trim()?.lowercase()
+        if (type != null && (type.startsWith("image/") || type == "application/pdf") && type != actual)
+            return Outcome.failure(DiagCode.VALUE_INVALID, "формат файла не совпадает с заявленным или не поддерживается")
+        return Outcome.success(actual)
+    }
+
     /** Только импорт в чат: UTF-16/32 с явным BOM, без угадывания кодировки и изменения исходного файла. */
     fun decode(bytes: ByteArray): Outcome<String> {
         if (bytes.size > MAX_BYTES) return Outcome.failure(DiagCode.VALUE_INVALID, "вложение больше 256 КиБ")
