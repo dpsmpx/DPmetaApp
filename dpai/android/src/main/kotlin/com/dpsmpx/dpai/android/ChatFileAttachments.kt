@@ -35,7 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dpsmpx.dpai.chatui.ChatAttachmentSource
 import com.dpsmpx.dpai.chatui.readChatDocument
-import com.dpsmpx.dpai.chatui.readChatTextDocument
+import com.dpsmpx.dpai.chatui.ChatDocument
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.result.map
@@ -170,14 +170,23 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                 var pickedPdf = false
                 val limit = ChatAttachments.MAX_FILES + 2
                 for (uri in uris.take(limit)) {
-                    val type = withContext(Dispatchers.IO) { runCatching { context.contentResolver.getType(uri) }.getOrNull() }
+                    val picked = withContext(Dispatchers.IO) {
+                        val declared = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                        readChatDocument(context, uri, maxOf(ChatImage.MAX_BYTES, ChatPdf.MAX_BYTES).toLong()).then { file ->
+                            ChatAttachments.attachmentMediaType(declared, file.bytes).map { type -> file to type }
+                        }
+                    }
+                    val (file, type) = when (picked) {
+                        is Outcome.Failure -> { errors += picked.diagnostics.first().message; continue }
+                        is Outcome.Success -> picked.value
+                    }
                     if (type in ChatImage.mediaTypes) {
                         when {
                             type !in imageTypes -> errors += imageNotSupported
                             pickedImage -> errors += oneImage
                             else -> {
                                 pickedImage = true
-                                state.addImage(withContext(Dispatchers.IO) { readChatImage(context, uri) })
+                                state.addImage(withContext(Dispatchers.IO) { readChatImage(file) })
                                 state.error?.let(errors::add)
                             }
                         }
@@ -187,7 +196,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                             pickedPdf -> errors += onePdf
                             else -> {
                                 pickedPdf = true
-                                state.addPdf(withContext(Dispatchers.IO) { readChatPdf(context, uri) })
+                                state.addPdf(withContext(Dispatchers.IO) { inspectChatPdf(context, file) })
                                 state.error?.let(errors::add)
                             }
                         }
@@ -195,7 +204,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                         errors += maxFiles
                     } else {
                         state.add(withContext(Dispatchers.IO) {
-                            readChatTextDocument(context, uri).map { ChatFileAttachments.Entry(it.name, it.text) }
+                            ChatAttachments.decode(file.bytes).map { ChatFileAttachments.Entry(file.name, it) }
                         })
                         state.error?.let(errors::add)
                     }
@@ -210,7 +219,12 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
         if (uri != null && !state.reading) scope.launch {
             state.reading = true
             try {
-                state.addImage(withContext(Dispatchers.IO) { readChatImage(context, uri) })
+                state.addImage(withContext(Dispatchers.IO) {
+                    readChatImage(context, uri).then { image ->
+                        if (image.mediaType in imageTypes) Outcome.success(image)
+                        else Outcome.failure(DiagCode.UNSUPPORTED, imageNotSupported)
+                    }
+                })
             } finally { state.reading = false }
         }
     } else null
@@ -266,11 +280,13 @@ private suspend fun readChatPdf(context: Context, uri: Uri): Outcome<ChatPdf> =
     }
 
 private fun readChatImage(context: Context, uri: Uri): Outcome<ChatImage> =
-    readChatDocument(context, uri, ChatImage.MAX_BYTES.toLong()).then { file ->
-        val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(file.bytes, 0, file.bytes.size, dimensions)
-        ChatImage.fromBytes(file.name, dimensions.outMimeType, dimensions.outWidth, dimensions.outHeight, file.bytes)
-    }
+    readChatDocument(context, uri, ChatImage.MAX_BYTES.toLong()).then(::readChatImage)
+
+private fun readChatImage(file: ChatDocument): Outcome<ChatImage> {
+    val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(file.bytes, 0, file.bytes.size, dimensions)
+    return ChatImage.fromBytes(file.name, dimensions.outMimeType, dimensions.outWidth, dimensions.outHeight, file.bytes)
+}
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
