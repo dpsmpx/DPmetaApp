@@ -90,6 +90,51 @@ class FileLinkBookTest {
     }
 
     @Test
+    fun utf32AttachmentsRequireBomAndUnicodeScalars() {
+        val little = byteArrayOf(0xff.toByte(), 0xfe.toByte(), 0, 0)
+        val big = byteArrayOf(0, 0, 0xfe.toByte(), 0xff.toByte())
+        val le = byteArrayOf(0x1f, 4, 0, 0, 0x80.toByte(), 0xf6.toByte(), 1, 0)
+        val be = byteArrayOf(0, 0, 4, 0x1f, 0, 1, 0xf6.toByte(), 0x80.toByte())
+        assertEquals("П🚀", ChatAttachments.decode(little + le).valueOrNull())
+        assertEquals("П🚀", ChatAttachments.decode(big + be).valueOrNull())
+        assertEquals("", ChatAttachments.decode(little).valueOrNull())
+        for (bad in listOf(le, be, little + byteArrayOf(1), big + byteArrayOf(0, 0, 0, 0),
+            big + byteArrayOf(0, 0, 0xd8.toByte(), 0), big + byteArrayOf(0, 0x11, 0, 0))) {
+            assertIs<Outcome.Failure>(ChatAttachments.decode(bad))
+        }
+        assertIs<Outcome.Failure>(TextFile.decode(little + le))
+    }
+
+    @Test
+    fun mixedPickerRoutesRecognizedSignaturesInsteadOfGenericMime() {
+        val png = byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10)
+        val jpeg = byteArrayOf(255.toByte(), 216.toByte(), 255.toByte())
+        val webp = "RIFF0000WEBP".toByteArray()
+        val pdf = "%PDF-1.7".toByteArray()
+        for ((bytes, type) in listOf(png to "image/png", jpeg to "image/jpeg", webp to "image/webp", pdf to "application/pdf")) {
+            for (declared in listOf(null, "application/octet-stream", type)) {
+                assertEquals(type, ChatAttachments.attachmentMediaType(declared, bytes).valueOrNull())
+            }
+        }
+        assertIs<Outcome.Success<*>>(ChatAttachments.attachmentMediaType("text/plain", "text".toByteArray()))
+        assertEquals(null, ChatAttachments.attachmentMediaType(null, "text".toByteArray()).valueOrNull())
+        assertIs<Outcome.Failure>(ChatAttachments.attachmentMediaType("image/jpeg", png))
+        assertIs<Outcome.Failure>(ChatAttachments.attachmentMediaType("application/pdf", jpeg))
+        assertIs<Outcome.Failure>(ChatAttachments.attachmentMediaType("image/gif", "GIF89a".toByteArray()))
+    }
+
+    @Test
+    fun attachmentBudgetRejectsUnsafeNamesAndHugeInputs() {
+        assertIs<Outcome.Failure>(ChatAttachments.checkedMessage("q", listOf("bad\nname" to "body"), 1000))
+        assertIs<Outcome.Failure>(ChatAttachments.checkedMessage("q", listOf("" to "body"), 1000))
+        assertIs<Outcome.Failure>(ChatAttachments.checkedMessage("q", listOf("a" to "x".repeat(100_000)), 100))
+        val ticks = "`".repeat(100)
+        val text = ChatAttachments.render("test", ticks)
+        assertTrue(text.endsWith("\n" + "`".repeat(101)))
+        assertIs<Outcome.Failure>(ChatAttachments.checkedMessage("", listOf("test" to ticks), 200))
+    }
+
+    @Test
     fun messageLimitIncludesFileLabelsAndFencesWithoutTruncation() {
         val files = listOf("src/a.kt" to "val x = 1", "notes/b.txt" to "```\nописание\n```")
         val complete = ChatAttachments.message("Проверь", files)
