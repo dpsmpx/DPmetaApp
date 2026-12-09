@@ -97,7 +97,8 @@ class FileLinkBookTest {
         val be = byteArrayOf(0, 0, 4, 0x1f, 0, 1, 0xf6.toByte(), 0x80.toByte())
         assertEquals("П🚀", ChatAttachments.decode(little + le).valueOrNull())
         assertEquals("П🚀", ChatAttachments.decode(big + be).valueOrNull())
-        assertEquals("", ChatAttachments.decode(little).valueOrNull())
+        assertIs<Outcome.Failure>(ChatAttachments.decode(little))
+        assertIs<Outcome.Failure>(ChatAttachments.decode(big))
         for (bad in listOf(le, be, little + byteArrayOf(1), big + byteArrayOf(0, 0, 0, 0),
             big + byteArrayOf(0, 0, 0xd8.toByte(), 0), big + byteArrayOf(0, 0x11, 0, 0))) {
             assertIs<Outcome.Failure>(ChatAttachments.decode(bad))
