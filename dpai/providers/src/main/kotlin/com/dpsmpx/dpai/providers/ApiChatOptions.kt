@@ -44,13 +44,13 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
             ProviderKind.ANTHROPIC -> anthropicSupportsAttachments(profile, model)
             ProviderKind.GEMINI -> geminiSupportsAttachments(profile, model)
             ProviderKind.OPENAI_COMPATIBLE -> if (profile.baseUrl == ApiPresets.XAI_BASE_URL) model in grokImageModels
-                else openAiImagePatchLimit(profile, model) != null
+                else openAiImagePatchLimit(profile, model) != null || customAttachments(profile, model)?.imageTokens != null
         }
 
         /** Дополнительные форматы только по документированному контракту официального API. */
         fun imageTypes(profile: ApiProfile, model: String): Set<String> =
             if (!supportsImage(profile, model)) emptySet()
-            else if (profile.baseUrl == ApiPresets.XAI_BASE_URL) ChatImage.basicTypes
+            else if (profile.baseUrl == ApiPresets.XAI_BASE_URL || customAttachments(profile, model) != null) ChatImage.basicTypes
             else ChatImage.mediaTypes
 
         fun supportsPdf(profile: ApiProfile, model: String): Boolean =
@@ -61,6 +61,9 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
 
         private fun geminiSupportsAttachments(profile: ApiProfile, model: String): Boolean =
             profile.baseUrl == ProviderKind.GEMINI.fixedBaseUrl && model.removePrefix("models/") in geminiMultimodalModels
+
+        private fun customAttachments(profile: ApiProfile, model: String) =
+            profile.customAttachments?.takeIf { model == profile.model && it.matches(profile) }
 
         private fun estimatedPdfPageTokens(profile: ApiProfile, model: String): Long? = when (profile.kind) {
             // Верх типичного диапазона текста + максимум изображения страницы:
@@ -73,6 +76,7 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
             // Локальный резерв на извлечённый текст и изображение страницы с detail=high.
             // https://developers.openai.com/api/docs/guides/file-inputs#pdf-detail-levels
             ProviderKind.OPENAI_COMPATIBLE -> openAiImagePatchLimit(profile, model)?.let { 3000L + openAiPatchTokens(it) }
+                ?: customAttachments(profile, model)?.pdfPageTokens?.toLong()
         }
 
         /** Бюджет всех двоичных вложений до получения фактического расхода. */
@@ -90,7 +94,7 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
                 // Резерв приложения до первого ответа xAI. Реальный расход есть в image_tokens.
                 ProviderKind.OPENAI_COMPATIBLE -> if (profile.baseUrl == ApiPresets.XAI_BASE_URL) {
                     ((image.width + 15) / 16L) * ((image.height + 15) / 16L)
-                } else openAiImageTokens(model, image)
+                } else customAttachments(profile, model)?.imageTokens?.toLong() ?: openAiImageTokens(model, image)
             }
         }
 
