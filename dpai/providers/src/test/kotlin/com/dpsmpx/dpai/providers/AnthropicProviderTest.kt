@@ -108,6 +108,18 @@ class AnthropicProviderTest {
     }
 
     @Test
+    fun multipleAttachmentsStayInLatestClaudeMessage() {
+        val t = FakeTransport { FakeReply(200, okStream) }
+        val visual = request.copy(image = sampleChatImage(), pdf = sampleChatPdf(2),
+            additionalImages = listOf(sampleChatImage(bytes = 10)), additionalPdfs = listOf(sampleChatPdf(3)))
+        assertIs<Outcome.Success<*>>(provider(t).chat(visual, Cancel()) {})
+        val messages = JsonParser().parse(t.bodyOf()).valueOrNull().obj()?.get("messages").arr()
+        val parts = messages.last().obj()?.get("content").arr()
+        assertEquals(listOf("document", "document", "image", "image", "text"), parts.map { it.obj()?.get("type").str() })
+        assertEquals("Привет", messages.first().obj()?.get("content").str())
+    }
+
+    @Test
     fun pdfAndImageAreSentAsSeparateBlocksInTheLatestUserMessage() {
         val pdf = sampleChatPdf()
         val image = sampleChatImage()
