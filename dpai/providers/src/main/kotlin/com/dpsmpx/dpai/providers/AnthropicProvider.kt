@@ -141,16 +141,16 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
         JsonObject.of("role" to jstr(if (role == ChatRole.USER) "user" else "assistant"), "content" to content)
 
     private fun messages(request: ChatRequest): List<JsonValue> = request.messages.mapIndexed { index, m ->
-        val content = if (index == request.messages.lastIndex && (request.image != null || request.pdf != null)) {
-            attachmentContent(m.text, request.image, request.pdf)
+        val content = if (index == request.messages.lastIndex && request.hasAttachments) {
+            attachmentContent(m.text, request.images, request.pdfs)
         } else jstr(m.text)
         message(m.role, content)
     }
 
-    private fun attachmentContent(text: String, image: ChatImage?, pdf: ChatPdf?, includeBytes: Boolean = true) =
+    private fun attachmentContent(text: String, images: List<ChatImage>, pdfs: List<ChatPdf>, includeBytes: Boolean = true) =
         JsonArray(buildList {
-            pdf?.let { add(base64Block("document", ChatPdf.MEDIA_TYPE, if (includeBytes) it.base64 else "")) }
-            image?.let { add(base64Block("image", it.mediaType, if (includeBytes) it.base64 else "")) }
+            pdfs.forEach { add(base64Block("document", ChatPdf.MEDIA_TYPE, if (includeBytes) it.base64 else "")) }
+            images.forEach { add(base64Block("image", it.mediaType, if (includeBytes) it.base64 else "")) }
             if (text.isNotBlank()) add(JsonObject.of("type" to jstr("text"), "text" to jstr(text)))
         })
 
@@ -215,13 +215,13 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
         }
         body["messages"] = messages
         // Размер Base64 ограничен отдельно. Бюджет контекста считает текст и токены вложений.
-        val contextBody = if (request.inputBudget != null && (request.image != null || request.pdf != null)) {
+        val contextBody = if (request.inputBudget != null && request.hasAttachments) {
             val normalized = messages.items.toMutableList()
             normalized[request.messages.lastIndex] = message(ChatRole.USER,
-                attachmentContent(request.messages.last().text, request.image, request.pdf, includeBytes = false))
+                attachmentContent(request.messages.last().text, request.images, request.pdfs, includeBytes = false))
             JsonObject(body + ("messages" to JsonArray(normalized)))
         } else JsonObject(body)
-        val attachmentTokens = ApiChatOptions.estimatedAttachmentTokens(profile, request.model, request.image, request.pdf)
+        val attachmentTokens = ApiChatOptions.estimatedAttachmentTokens(profile, request)
         (request.checkContext(contextBody, attachmentTokens) as? Outcome.Failure)?.let { return it }
         val call = HttpCall("POST", url("/messages"), headers(true), CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret())
         val blocks = sortedMapOf<Long, Block>()
