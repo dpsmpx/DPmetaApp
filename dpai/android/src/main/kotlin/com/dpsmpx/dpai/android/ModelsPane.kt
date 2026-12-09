@@ -322,10 +322,28 @@ internal fun ProfileDialog(
         mutableStateOf(existing?.customEfforts?.takeIf { it.binding == effortBinding }?.levels.orEmpty())
     }
 
-    fun form(): Outcome<ApiProfile> = when (val result = baseForm()) {
-        is Outcome.Failure -> result
-        is Outcome.Success -> Outcome.success(result.value.copy(customEfforts =
-            effortBinding?.takeIf { effortLevels.isNotEmpty() }?.let { com.dpsmpx.dpai.accounts.CustomEfforts(it, effortLevels) }))
+    var imageReserve by remember(effortBinding) {
+        mutableStateOf(existing?.customAttachments?.takeIf { it.binding == effortBinding }?.imageTokens?.toString().orEmpty())
+    }
+    var pdfReserve by remember(effortBinding) {
+        mutableStateOf(existing?.customAttachments?.takeIf { it.binding == effortBinding }?.pdfPageTokens?.toString().orEmpty())
+    }
+
+    fun form(): Outcome<ApiProfile> {
+        val result = baseForm()
+        if (result is Outcome.Failure) return result
+        val base = result.valueOrNull()!!
+        val image = imageReserve.toIntOrNull()
+        val pdf = pdfReserve.toIntOrNull()
+        val limit = com.dpsmpx.dpai.accounts.CustomAttachments.MAX_TOKENS
+        if (effortBinding != null && (imageReserve.isNotBlank() && (image == null || image !in 1..limit) ||
+                pdfReserve.isNotBlank() && (pdf == null || pdf !in 1..limit))) {
+            return Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.VALUE_INVALID, "резерв вложения — 1…$limit токенов")
+        }
+        return Outcome.success(base.copy(
+            customEfforts = effortBinding?.takeIf { effortLevels.isNotEmpty() }?.let { com.dpsmpx.dpai.accounts.CustomEfforts(it, effortLevels) },
+            customAttachments = effortBinding?.takeIf { image != null || pdf != null }?.let { com.dpsmpx.dpai.accounts.CustomAttachments(it, image, pdf) },
+        ))
     }
 
     AlertDialog(
@@ -419,6 +437,16 @@ internal fun ProfileDialog(
                             }, label = { Text(level) })
                         }
                     }
+                }
+                if (effortProfile != null) {
+                    Text(androidx.compose.ui.res.stringResource(R.string.custom_attachments_title), style = MaterialTheme.typography.labelLarge)
+                    Text(androidx.compose.ui.res.stringResource(R.string.custom_attachments_detail), style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(imageReserve, { imageReserve = it.filter(Char::isDigit).take(7) },
+                        label = { Text(androidx.compose.ui.res.stringResource(R.string.custom_image_reserve)) },
+                        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(pdfReserve, { pdfReserve = it.filter(Char::isDigit).take(7) },
+                        label = { Text(androidx.compose.ui.res.stringResource(R.string.custom_pdf_reserve)) },
+                        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
                 }
                 OutlinedTextField(
                     max, { max = it.filter(Char::isDigit) },
