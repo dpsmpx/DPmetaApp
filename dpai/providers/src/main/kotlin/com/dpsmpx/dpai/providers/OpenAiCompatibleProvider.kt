@@ -130,7 +130,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
         } else messages(request, MessageFormat.CHAT)
         val messages = history.toMutableList()
         var terminal: JsonObject? = null
-        var visualTokens = ApiChatOptions.estimatedImageTokens(profile, request.model, request.image)
+        var visualTokens = ApiChatOptions.estimatedAttachmentTokens(profile, request.model, request.image, request.pdf)
         // OpenAI требует отдельное сообщение tool на каждый вызов, поэтому они разворачиваются перед HTTP.
         return ToolLoop.run(messages, tools, cancel, onText, turn = turn@{ roundHistory ->
             val flattened = roundHistory.flatMap { if (it is JsonArray) it.items else listOf(it) }
@@ -160,7 +160,10 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             }
             val usage = reply["usage"].obj()
             if (request.image != null) {
-                usage?.get("prompt_tokens_details").obj()?.get("image_tokens").long()?.let { visualTokens = maxOf(visualTokens, it) }
+                usage?.get("prompt_tokens_details").obj()?.get("image_tokens").long()?.let {
+                    val pdfReserve = ApiChatOptions.estimatedAttachmentTokens(profile, request.model, null, request.pdf)
+                    if (it in 0..(Long.MAX_VALUE - pdfReserve)) visualTokens = maxOf(visualTokens, it + pdfReserve)
+                }
             }
             val echo = if (deepSeek) {
                 val fields = message.fields.filterKeys { it in DEEPSEEK_ASSISTANT_FIELDS && (deepSeekThinking || it != "reasoning_content") }
