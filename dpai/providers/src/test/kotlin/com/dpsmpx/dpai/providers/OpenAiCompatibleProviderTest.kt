@@ -104,6 +104,32 @@ class OpenAiCompatibleProviderTest {
     }
 
     @Test
+    fun multipleAttachmentsAreBoundedAndCountedTogether() {
+        val account = profile(ProviderKind.OPENAI_COMPATIBLE, ApiPresets.OPENAI_BASE_URL, "gpt-5.4")
+        val t = FakeTransport { FakeReply(200, stream) }
+        val p = Providers.of(account, Secret(keyText), t)
+        val image = sampleChatImage()
+        val pdf = sampleChatPdf(2)
+        val visual = request.copy(model = account.model, image = image, pdf = pdf,
+            additionalImages = listOf(sampleChatImage(bytes = 10)), additionalPdfs = listOf(sampleChatPdf(3)))
+        val expected = visual.images.sumOf { ApiChatOptions.estimatedImageTokens(account, account.model, it) } +
+            visual.pdfs.sumOf { ApiChatOptions.estimatedAttachmentTokens(account, account.model, null, it) }
+        assertEquals(expected, ApiChatOptions.estimatedAttachmentTokens(account, visual))
+        assertIs<Outcome.Success<*>>(p.chat(visual, Cancel()) {})
+        val parts = JsonParser().parse(t.bodyOf()).valueOrNull().obj()?.get("messages").arr().last().obj()?.get("content").arr()
+        assertEquals(listOf("file", "file", "text", "image_url", "image_url"), parts.map { it.obj()?.get("type").str() })
+        assertEquals(DiagCode.CONTEXT_BUDGET_EXCEEDED, p.chat(visual.copy(inputBudget = ContextInputBudget(2000, expected.toInt())), Cancel()) {}.errors.single().code)
+        val large = sampleChatImage(bytes = ChatImage.MAX_BYTES)
+        for (invalid in listOf(
+            visual.copy(additionalImages = listOf(image, image)),
+            visual.copy(pdf = sampleChatPdf(16)),
+            visual.copy(image = large, additionalImages = listOf(large)),
+            visual.copy(messages = request.messages + ChatMessage(ChatRole.ASSISTANT, "ответ")),
+        )) assertEquals(DiagCode.VALUE_INVALID, p.chat(invalid, Cancel()) {}.errors.single().code)
+        assertEquals(1, t.calls.size)
+    }
+
+    @Test
     fun customAttachmentsUseExplicitFormatsAndCombinedBudget() {
         val base = profile(ProviderKind.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1", model = request.model)
         val configured = base.copy(customAttachments = com.dpsmpx.dpai.accounts.CustomAttachments(
