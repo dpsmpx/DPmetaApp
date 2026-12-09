@@ -104,6 +104,44 @@ class OpenAiCompatibleProviderTest {
     }
 
     @Test
+    fun customAttachmentsUseExplicitFormatsAndCombinedBudget() {
+        val base = profile(ProviderKind.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1", model = request.model)
+        val configured = base.copy(customAttachments = com.dpsmpx.dpai.accounts.CustomAttachments(
+            com.dpsmpx.dpai.accounts.ModelCapabilities.binding(base), 800, 1500))
+        val image = sampleChatImage()
+        val pdf = sampleChatPdf(pages = 2)
+        val visual = request.copy(image = image, pdf = pdf)
+        val t = FakeTransport { FakeReply(200, stream) }
+        assertEquals(3800L, ApiChatOptions.estimatedAttachmentTokens(configured, request.model, image, pdf))
+        assertEquals(ChatImage.basicTypes, ApiChatOptions.imageTypes(configured, request.model))
+        val provider = Providers.of(configured, Secret(keyText), t)
+        assertIs<Outcome.Success<*>>(provider.chat(visual.copy(inputBudget = ContextInputBudget(2000, 8000)), Cancel()) {})
+        val parts = JsonParser().parse(t.bodyOf()).valueOrNull().obj()?.get("messages").arr().last().obj()?.get("content").arr()
+        assertEquals(listOf("file", "text", "image_url"), parts.map { it.obj()?.get("type").str() })
+        assertEquals("data:application/pdf;base64,${pdf.base64}", parts.first().obj()?.get("file").obj()?.get("file_data").str())
+        assertFalse(pdf.name in t.bodyOf())
+        assertEquals(DiagCode.CONTEXT_BUDGET_EXCEEDED, provider.chat(visual.copy(inputBudget = ContextInputBudget(2000, 3800)), Cancel()) {}.errors.single().code)
+        assertEquals(DiagCode.UNSUPPORTED, provider.chat(visual.copy(model = "other"), Cancel()) {}.errors.single().code)
+        for (profile in listOf(base, configured.copy(baseUrl = "https://api.mistral.ai/v1"))) {
+            assertEquals(DiagCode.UNSUPPORTED, Providers.of(profile, Secret(keyText), t).chat(visual, Cancel()) {}.errors.single().code)
+        }
+        assertEquals(1, t.calls.size)
+    }
+
+    @Test
+    fun customImageAndPdfCanBeEnabledIndependently() {
+        val base = profile(ProviderKind.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1", model = request.model)
+        val binding = com.dpsmpx.dpai.accounts.ModelCapabilities.binding(base)
+        val imageOnly = base.copy(customAttachments = com.dpsmpx.dpai.accounts.CustomAttachments(binding, 800, null))
+        val pdfOnly = base.copy(customAttachments = com.dpsmpx.dpai.accounts.CustomAttachments(binding, null, 1500))
+        assertTrue(ApiChatOptions.supportsImage(imageOnly, request.model))
+        assertFalse(ApiChatOptions.supportsPdf(imageOnly, request.model))
+        assertFalse(ApiChatOptions.supportsImage(pdfOnly, request.model))
+        assertTrue(ApiChatOptions.supportsPdf(pdfOnly, request.model))
+        assertTrue(ApiChatOptions.imageTypes(pdfOnly, request.model).isEmpty())
+    }
+
+    @Test
     fun openAiImageBudgetAndEndpointAreCheckedBeforeTheNetwork() {
         val account = profile(ProviderKind.OPENAI_COMPATIBLE, ApiPresets.OPENAI_BASE_URL)
         val image = sampleChatImage(width = 1024, height = 1024)
