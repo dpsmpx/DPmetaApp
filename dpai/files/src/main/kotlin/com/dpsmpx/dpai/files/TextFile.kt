@@ -98,7 +98,8 @@ object ChatAttachments {
 
     private fun decodeUtf32(bytes: ByteArray, littleEndian: Boolean): Outcome<String> {
         fun invalid() = Outcome.failure(DiagCode.VALUE_INVALID, "неверный UTF-32 во вложении")
-        if ((bytes.size - 4) % 4 != 0) return invalid()
+        // Один BOM UTF-32LE неоднозначен: это также UTF-16LE с нулевым символом.
+        if (bytes.size == 4 || (bytes.size - 4) % 4 != 0) return invalid()
         val out = StringBuilder((bytes.size - 4) / 4)
         for (at in 4 until bytes.size step 4) {
             var code = 0L
