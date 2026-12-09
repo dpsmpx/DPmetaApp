@@ -52,6 +52,7 @@ data class ApiProfile(
     val customHostAllowed: Boolean,
     val capabilities: ModelCapabilities? = null,
     val customEfforts: CustomEfforts? = null,
+    val customAttachments: CustomAttachments? = null,
 ) {
     /** Хост [baseUrl] в нижнем регистре, IPv6 — без скобок (как сверяет список адресов); адрес проверен при создании. */
     val host: String get() = URI(baseUrl).host.lowercase().removeSurrounding("[", "]")
@@ -82,6 +83,42 @@ data class CustomEfforts(val binding: String, val levels: List<String>) {
             val items = (obj["levels"] as? JsonArray)?.items ?: return null
             val levels = items.map { (it as? JsonString)?.value ?: return null }
             return runCatching { CustomEfforts(binding, levels) }.getOrNull()
+        }
+    }
+}
+
+/** Явное согласие на wire-формат вложений и локальный резерв токенов, не измерение провайдера. */
+data class CustomAttachments(val binding: String, val imageTokens: Int?, val pdfPageTokens: Int?) {
+    init {
+        require(binding.matches(Regex("[0-9a-f]{64}")))
+        require(imageTokens != null || pdfPageTokens != null)
+        require(imageTokens == null || imageTokens in 1..MAX_TOKENS)
+        require(pdfPageTokens == null || pdfPageTokens in 1..MAX_TOKENS)
+    }
+
+    fun matches(profile: ApiProfile): Boolean = CustomEfforts.eligible(profile) && binding == ModelCapabilities.binding(profile)
+
+    fun json(): JsonObject = JsonObject.of("binding" to JsonString(binding)).let { base ->
+        JsonObject(base.fields + listOfNotNull(
+            imageTokens?.let { "imageTokens" to JsonNumber.of(it) },
+            pdfPageTokens?.let { "pdfPageTokens" to JsonNumber.of(it) },
+        ).toMap())
+    }
+
+    companion object {
+        const val MAX_TOKENS = 1_000_000
+
+        fun read(raw: JsonValue): CustomAttachments? {
+            val obj = raw as? JsonObject ?: return null
+            if (obj.fields.keys.any { it !in setOf("binding", "imageTokens", "pdfPageTokens") }) return null
+            val binding = (obj["binding"] as? JsonString)?.value ?: return null
+            fun count(key: String): Int? {
+                if (key !in obj.fields) return null
+                val n = (obj[key] as? JsonNumber)?.toLongExact()
+                require(n != null && n in 1L..MAX_TOKENS.toLong())
+                return n.toInt()
+            }
+            return runCatching { CustomAttachments(binding, count("imageTokens"), count("pdfPageTokens")) }.getOrNull()
         }
     }
 }
@@ -186,7 +223,7 @@ object ApiProfiles {
 /** Профили приложения — документ `dpai.api-profiles` (`docs/DATA_MODEL.md`); ключей в нём нет. */
 object ApiProfileBook {
     const val FORMAT = "dpai.api-profiles"
-    const val VERSION = 3
+    const val VERSION = 4
     const val MAX_PROFILES = 64
 
     fun toJson(profiles: List<ApiProfile>): JsonObject = JsonObject(
@@ -206,6 +243,7 @@ object ApiProfileBook {
                             p.maxOutputTokens?.let { m["maxOutputTokens"] = JsonNumber.of(it) }
                             p.capabilities?.let { m["capabilities"] = it.json() }
                             p.customEfforts?.let { m["customEfforts"] = it.json() }
+                            p.customAttachments?.let { m["customAttachments"] = it.json() }
                         },
                     )
                 },
@@ -245,6 +283,9 @@ object ApiProfileBook {
             val customEfforts = if (version >= 3) p.raw("customEfforts", required = false)?.let { raw ->
                 CustomEfforts.read(raw) ?: null.also { d.error(DiagCode.VALUE_INVALID, "неверные уровни усилия", "$at.customEfforts") }
             } else null
+            val customAttachments = if (version >= 4) p.raw("customAttachments", required = false)?.let { raw ->
+                CustomAttachments.read(raw) ?: null.also { d.error(DiagCode.VALUE_INVALID, "неверный резерв вложений", "$at.customAttachments") }
+            } else null
             p.finish()
             if (id == null || name == null || kind == null || baseUrl == null || model == null || custom == null) {
                 d.error(DiagCode.VALUE_INVALID, "профиль неполон, id не аккаунта или провайдер неизвестен", at)
@@ -257,8 +298,11 @@ object ApiProfileBook {
             val maxInt = max?.let { if (it in 1..ApiProfiles.MAX_OUTPUT_TOKENS.toLong()) it.toInt() else -1 }
             when (val r = ApiProfiles.form(id, name, kind, baseUrl, model, maxInt, custom)) {
                 is Outcome.Success -> if (capabilities == null || capabilities.binding == ModelCapabilities.binding(r.value)) {
-                    if (customEfforts == null || customEfforts.matches(r.value)) r.value.copy(capabilities = capabilities, customEfforts = customEfforts)
-                    else null.also { d.error(DiagCode.STATE_CONFLICT, "уровни усилия относятся к другой модели или адресу", "$at.customEfforts") }
+                    if (customEfforts != null && !customEfforts.matches(r.value)) {
+                        null.also { d.error(DiagCode.STATE_CONFLICT, "уровни усилия относятся к другой модели или адресу", "$at.customEfforts") }
+                    } else if (customAttachments != null && !customAttachments.matches(r.value)) {
+                        null.also { d.error(DiagCode.STATE_CONFLICT, "вложения относятся к другой модели или адресу", "$at.customAttachments") }
+                    } else r.value.copy(capabilities = capabilities, customEfforts = customEfforts, customAttachments = customAttachments)
                 } else null.also { d.error(DiagCode.STATE_CONFLICT, "сведения относятся к другой модели или адресу", "$at.capabilities.binding") }
                 is Outcome.Failure -> null.also { r.errors.forEach { e -> d.error(e.code, e.message, at) } }
             }
