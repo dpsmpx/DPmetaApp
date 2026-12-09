@@ -153,16 +153,16 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
     }
 
     private fun contents(request: ChatRequest): List<JsonValue> = request.messages.mapIndexed { index, message ->
-        if (index == request.messages.lastIndex) content(message, request.image, request.pdf)
-        else content(message, null, null)
+        if (index == request.messages.lastIndex) content(message, request.images, request.pdfs)
+        else content(message, emptyList(), emptyList())
     }
 
-    private fun content(message: ChatMessage, image: ChatImage?, pdf: ChatPdf?, includeBytes: Boolean = true): JsonObject = JsonObject.of(
+    private fun content(message: ChatMessage, images: List<ChatImage>, pdfs: List<ChatPdf>, includeBytes: Boolean = true): JsonObject = JsonObject.of(
         "role" to jstr(if (message.role == ChatRole.USER) "user" else "model"),
         "parts" to JsonArray(buildList {
-            pdf?.let { add(inlineData(ChatPdf.MEDIA_TYPE, if (includeBytes) it.base64 else "")) }
-            if (image == null && pdf == null || message.text.isNotBlank()) add(JsonObject.of("text" to jstr(message.text)))
-            image?.let {
+            pdfs.forEach { add(inlineData(ChatPdf.MEDIA_TYPE, if (includeBytes) it.base64 else "")) }
+            if (images.isEmpty() && pdfs.isEmpty() || message.text.isNotBlank()) add(JsonObject.of("text" to jstr(message.text)))
+            images.forEach {
                 add(inlineData(it.mediaType, if (includeBytes) it.base64 else ""))
             }
         }),
@@ -172,10 +172,10 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
         JsonObject.of("inlineData" to JsonObject.of("mimeType" to jstr(mimeType), "data" to jstr(bytes)))
 
     private fun checkContext(request: ChatRequest, body: Map<String, JsonValue>, messages: List<JsonValue>): Outcome<Unit> {
-        if (request.inputBudget == null || request.image == null && request.pdf == null) return request.checkContext(JsonObject(body))
+        if (request.inputBudget == null || !request.hasAttachments) return request.checkContext(JsonObject(body))
         val normalized = messages.toMutableList()
-        normalized[request.messages.lastIndex] = content(request.messages.last(), request.image, request.pdf, includeBytes = false)
-        val visualTokens = ApiChatOptions.estimatedAttachmentTokens(profile, request.model, request.image, request.pdf)
+        normalized[request.messages.lastIndex] = content(request.messages.last(), request.images, request.pdfs, includeBytes = false)
+        val visualTokens = ApiChatOptions.estimatedAttachmentTokens(profile, request)
         return request.checkContext(JsonObject(body + ("contents" to JsonArray(normalized))), visualTokens)
     }
 
