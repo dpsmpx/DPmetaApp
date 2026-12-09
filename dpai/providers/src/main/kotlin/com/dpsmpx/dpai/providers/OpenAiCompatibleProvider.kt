@@ -130,7 +130,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
         } else messages(request, MessageFormat.CHAT)
         val messages = history.toMutableList()
         var terminal: JsonObject? = null
-        var visualTokens = ApiChatOptions.estimatedAttachmentTokens(profile, request.model, request.image, request.pdf)
+        var visualTokens = ApiChatOptions.estimatedAttachmentTokens(profile, request)
         // OpenAI требует отдельное сообщение tool на каждый вызов, поэтому они разворачиваются перед HTTP.
         return ToolLoop.run(messages, tools, cancel, onText, turn = turn@{ roundHistory ->
             val flattened = roundHistory.flatMap { if (it is JsonArray) it.items else listOf(it) }
@@ -159,9 +159,9 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
                 calls += ToolCall(id, name, args)
             }
             val usage = reply["usage"].obj()
-            if (request.image != null) {
+            if (request.images.isNotEmpty()) {
                 usage?.get("prompt_tokens_details").obj()?.get("image_tokens").long()?.let {
-                    val pdfReserve = ApiChatOptions.estimatedAttachmentTokens(profile, request.model, null, request.pdf)
+                    val pdfReserve = ApiChatOptions.estimatedPdfTokens(profile, request)
                     if (it in 0..(Long.MAX_VALUE - pdfReserve)) visualTokens = maxOf(visualTokens, it + pdfReserve)
                 }
             }
@@ -193,8 +193,8 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
     private fun messages(request: ChatRequest, format: MessageFormat): List<JsonValue> = buildList {
         systemMessage(request, format)?.let(::add)
         request.messages.forEachIndexed { index, entry ->
-            if (index == request.messages.lastIndex) add(message(entry, format, request.image, request.pdf))
-            else add(message(entry, format, null, null))
+            if (index == request.messages.lastIndex) add(message(entry, format, request.images, request.pdfs))
+            else add(message(entry, format, emptyList(), emptyList()))
         }
     }
 
@@ -202,12 +202,12 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
         request.system?.takeIf { format == MessageFormat.CHAT && it.isNotBlank() }
             ?.let { JsonObject.of("role" to jstr("system"), "content" to jstr(it)) }
 
-    private fun message(message: ChatMessage, format: MessageFormat, image: ChatImage?, pdf: ChatPdf?,
+    private fun message(message: ChatMessage, format: MessageFormat, images: List<ChatImage>, pdfs: List<ChatPdf>,
                         includeBytes: Boolean = true): JsonObject {
-        val content = if (image == null && pdf == null) jstr(message.text) else JsonArray(buildList {
-            pdf?.let { add(pdfBlock(format, dataUrl(ChatPdf.MEDIA_TYPE, if (includeBytes) it.base64 else ""))) }
+        val content = if (images.isEmpty() && pdfs.isEmpty()) jstr(message.text) else JsonArray(buildList {
+            pdfs.forEach { add(pdfBlock(format, dataUrl(ChatPdf.MEDIA_TYPE, if (includeBytes) it.base64 else ""))) }
             if (message.text.isNotBlank()) add(JsonObject.of("type" to jstr(format.textBlock), "text" to jstr(message.text)))
-            image?.let { add(imageBlock(format, dataUrl(it.mediaType, if (includeBytes) it.base64 else ""))) }
+            images.forEach { add(imageBlock(format, dataUrl(it.mediaType, if (includeBytes) it.base64 else ""))) }
         })
         return JsonObject.of("role" to jstr(if (message.role == ChatRole.USER) "user" else "assistant"), "content" to content)
     }
@@ -229,11 +229,11 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
     }
 
     private fun checkContext(request: ChatRequest, body: Map<String, JsonValue>, messages: List<JsonValue>, format: MessageFormat,
-                             attachmentTokens: Long = ApiChatOptions.estimatedAttachmentTokens(profile, request.model, request.image, request.pdf)): Outcome<Unit> {
-        if (request.inputBudget == null || request.image == null && request.pdf == null) return request.checkContext(JsonObject(body))
+                             attachmentTokens: Long = ApiChatOptions.estimatedAttachmentTokens(profile, request)): Outcome<Unit> {
+        if (request.inputBudget == null || !request.hasAttachments) return request.checkContext(JsonObject(body))
         val normalized = messages.toMutableList()
         val offset = if (systemMessage(request, format) == null) 0 else 1
-        normalized[request.messages.lastIndex + offset] = message(request.messages.last(), format, request.image, request.pdf, includeBytes = false)
+        normalized[request.messages.lastIndex + offset] = message(request.messages.last(), format, request.images, request.pdfs, includeBytes = false)
         return request.checkContext(JsonObject(body + (format.field to JsonArray(normalized))), attachmentTokens)
     }
 
@@ -267,7 +267,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
     }
 
     private fun streamResponses(request: ChatRequest, cancel: Cancel, onText: (String) -> Unit): Outcome<ChatReply> {
-        val tokens = ApiChatOptions.estimatedAttachmentTokens(profile, request.model, request.image, request.pdf)
+        val tokens = ApiChatOptions.estimatedAttachmentTokens(profile, request)
         val call = when (val built = responseCall(request, messages(request, MessageFormat.RESPONSES), emptyList(), true, tokens)) {
             is Outcome.Failure -> return built
             is Outcome.Success -> built.value
@@ -305,7 +305,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
     /** Stateless Responses для проектных раундов OpenAI и Grok. */
     private fun responses(request: ChatRequest, tools: List<ToolSpec>, cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply> {
         val messages = messages(request, MessageFormat.RESPONSES).toMutableList()
-        var attachmentTokens = ApiChatOptions.estimatedAttachmentTokens(profile, request.model, request.image, request.pdf)
+        var attachmentTokens = ApiChatOptions.estimatedAttachmentTokens(profile, request)
         return ToolLoop.run(messages, tools, cancel, onText, turn = turn@{ history ->
             val input = history.flatMap { if (it is JsonArray) it.items else listOf(it) }
             val call = when (val built = responseCall(request, input, tools, false, attachmentTokens)) {
@@ -316,7 +316,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
                 is Outcome.Failure -> return@turn r
                 is Outcome.Success -> r.value
             }
-            if (xaiResponses && request.image != null) {
+            if (xaiResponses && request.images.isNotEmpty()) {
                 reply["usage"].obj()?.get("input_tokens_details").obj()?.get("image_tokens").long()?.let {
                     attachmentTokens = maxOf(attachmentTokens, it)
                 }
