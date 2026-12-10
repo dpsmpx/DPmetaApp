@@ -797,7 +797,10 @@ def gradle_with_marker_retry(cmd, cwd, run, enabled, notes):
         # заголовков, произвольных URL и полного --info журнала.
         pattern = re.compile(
             r"(?:https://(?:plugins\.gradle\.org|repo\.maven\.apache\.org|plugins-artifacts\.gradle\.org))"
-            r"/[A-Za-z0-9._/-]*gradle-kotlin-dsl[A-Za-z0-9._/-]*")
+            r"/m2/org/gradle/kotlin/[A-Za-z0-9._/-]*"
+            r"(?:gradle-kotlin-dsl-plugins|org\.gradle\.kotlin\.kotlin-dsl\.gradle\.plugin)[A-Za-z0-9._/-]*"
+            r"|https://repo\.maven\.apache\.org/maven2/org/gradle/kotlin/[A-Za-z0-9._/-]*"
+            r"(?:gradle-kotlin-dsl-plugins|org\.gradle\.kotlin\.kotlin-dsl\.gradle\.plugin)[A-Za-z0-9._/-]*")
         seen = set()
         for line in out.splitlines():
             if not any(marker in line for marker in ("Resource missing", "Failed to get resource", "Could not GET", "Could not HEAD")):
