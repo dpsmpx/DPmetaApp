@@ -26,7 +26,10 @@ internal fun DevelopmentReportView(report: JsonObject) {
             "warnings" to R.string.development_count_warnings, "passed" to R.string.development_count_passed,
             "failed" to R.string.development_count_failed, "skipped" to R.string.development_count_skipped,
             "flakyReported" to R.string.development_count_flaky,
-            "findings" to R.string.development_count_findings, "bytes" to R.string.development_count_bytes)) {
+            "findings" to R.string.development_count_findings, "bytes" to R.string.development_count_bytes,
+            "targets" to R.string.development_count_targets, "dependencies" to R.string.development_count_dependencies,
+            "addedFiles" to R.string.development_count_added_files, "removedFiles" to R.string.development_count_removed_files,
+            "addedEdges" to R.string.development_count_added_edges, "removedEdges" to R.string.development_count_removed_edges)) {
             (report[key] as? JsonNumber)?.let { Text(stringResource(label, it.literal)) }
         }
         val items = (report["items"] as? JsonArray)?.items.orEmpty().filterIsInstance<JsonObject>().take(8)
@@ -53,11 +56,15 @@ internal fun developmentTitle(id: String): Int = when (id.removePrefix("developm
     "quality" -> R.string.development_quality
     "measurements" -> R.string.development_measurements
     "artifact" -> R.string.development_artifact
+    "compile_database" -> R.string.development_compile_database
+    "android_manifest" -> R.string.development_android_manifest
+    "cpp_dependencies" -> R.string.development_cpp_dependencies
     "duplicates" -> R.string.development_duplicates
     else -> R.string.development_symbol
 }
 
 internal fun developmentParameter(name: String): Int = when (name) {
+    "directory" -> R.string.development_directory
     "query" -> R.string.development_query
     "path" -> R.string.development_path
     "baseline" -> R.string.development_baseline

@@ -141,6 +141,7 @@ private fun AutomationDetails(d: AutomationDefinition, running: Boolean, onRun: 
     var values by remember(d.revision) { mutableStateOf(d.parameters.associate { it.name to (it.defaultValue ?: it.choices.firstOrNull().orEmpty()) }) }
     Text(stringResource(R.string.automation_level, d.level.code), style = MaterialTheme.typography.bodySmall)
     Text(stringResource(if (d.invocation == AutomationInvocation.DIRECT) R.string.automation_direct else R.string.automation_existing_ui), style = MaterialTheme.typography.bodySmall)
+    if (d.id == "development.cpp_dependencies") Text(stringResource(R.string.development_cpp_dependencies_help), style = MaterialTheme.typography.bodySmall)
     d.reason?.let { DiagnosticText(it, style = MaterialTheme.typography.bodySmall) }
     if (d.source == AutomationSource.PULT) Text(d.purpose, style = MaterialTheme.typography.bodySmall)
     if (d.source == AutomationSource.DEVELOPMENT) Text(stringResource(R.string.development_intro), style = MaterialTheme.typography.bodySmall)

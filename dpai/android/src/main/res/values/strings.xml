@@ -537,4 +537,15 @@
     <string name="custom_attachments_detail">Укажите резерв токенов только для поддерживаемого сервером формата Chat Completions. Пустое поле запрещает формат. Это оценка, а не измеренный расход.</string>
     <string name="custom_image_reserve">Токенов на изображение PNG/JPEG</string>
     <string name="custom_pdf_reserve">Токенов на страницу PDF</string>
+    <string name="development_compile_database">База команд C/C++</string>
+    <string name="development_android_manifest">Android-манифест</string>
+    <string name="development_cpp_dependencies">Зависимости компиляции C/C++</string>
+    <string name="development_directory">Рабочий каталог компилятора; пусто — корень проекта</string>
+    <string name="development_count_targets">Целей: %1$s</string>
+    <string name="development_count_dependencies">Связей зависимостей: %1$s</string>
+    <string name="development_count_added_files">Добавлено зависимых файлов: %1$s</string>
+    <string name="development_count_removed_files">Убрано зависимых файлов: %1$s</string>
+    <string name="development_count_added_edges">Добавлено связей: %1$s</string>
+    <string name="development_count_removed_edges">Убрано связей: %1$s</string>
+    <string name="development_cpp_dependencies_help">Выберите файл .d от GCC/Clang и каталог, из которого запускался компилятор (например, build). Сравниваются зависимости целей; свежесть сборки и прямые связи include отдельно не подтверждаются.</string>
 </resources>

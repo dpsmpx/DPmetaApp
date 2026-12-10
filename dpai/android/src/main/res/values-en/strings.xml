@@ -544,4 +544,15 @@
     <string name="custom_attachments_detail">Enter a token reserve only for a Chat Completions format supported by the server. An empty field disables the format. This is an estimate, not measured usage.</string>
     <string name="custom_image_reserve">Tokens per PNG/JPEG image</string>
     <string name="custom_pdf_reserve">Tokens per PDF page</string>
+    <string name="development_compile_database">C/C++ compilation database</string>
+    <string name="development_android_manifest">Android manifest</string>
+    <string name="development_cpp_dependencies">C/C++ compilation dependencies</string>
+    <string name="development_directory">Compiler working directory; empty means project root</string>
+    <string name="development_count_targets">Targets: %1$s</string>
+    <string name="development_count_dependencies">Dependency edges: %1$s</string>
+    <string name="development_count_added_files">Added prerequisite files: %1$s</string>
+    <string name="development_count_removed_files">Removed prerequisite files: %1$s</string>
+    <string name="development_count_added_edges">Added edges: %1$s</string>
+    <string name="development_count_removed_edges">Removed edges: %1$s</string>
+    <string name="development_cpp_dependencies_help">Select a GCC/Clang .d file and the directory where the compiler ran (for example, build). This compares target prerequisites; build freshness and direct include relationships are not verified.</string>
 </resources>
