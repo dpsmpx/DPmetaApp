@@ -516,7 +516,7 @@ class GradleTest(unittest.TestCase):
         r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=run, retry_marker=True)
         self.assertEqual(0, quiet_report([r], strict=True))
         self.assertEqual(3, len(calls))
-        self.assertEqual(calls[0][0] + ["--refresh-dependencies"], calls[1][0])
+        self.assertEqual(calls[0][0] + ["--refresh-dependencies", "--info"], calls[1][0])
         self.assertEqual(calls[0][1], calls[1][1])
         self.assertIn(":tests:integration:performanceTest", calls[2][0])
         self.assertEqual(3, len(r.notes))
@@ -533,6 +533,24 @@ class GradleTest(unittest.TestCase):
         self.assertEqual(2, len(calls))
         self.assertIn("--refresh-dependencies", calls[-1])
         self.assertTrue(any("kotlin-dsl" in f for f in r.findings))
+
+    def test_direct_kotlin_dsl_artifact_is_retried_and_safe_diagnostics_retained(self):
+        missing = self.missing_kotlin_dsl().replace(
+            "org.gradle.kotlin.kotlin-dsl:org.gradle.kotlin.kotlin-dsl.gradle.plugin:",
+            "org.gradle.kotlin:gradle-kotlin-dsl-plugins:")
+        public = "https://plugins.gradle.org/m2/org/gradle/kotlin/gradle-kotlin-dsl-plugins/6.7.6/gradle-kotlin-dsl-plugins-6.7.6.pom"
+        out = missing + "\nResource missing. [HTTP GET: " + public + "?secret=hidden]"
+        out += "\nCould not GET 'https://other.example/gradle-kotlin-dsl-plugins/private'"
+        calls = []
+        def run(cmd, cwd):
+            calls.append(cmd)
+            return 1, out
+        r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=run, retry_marker=True)
+        self.assertEqual(2, len(calls))
+        self.assertEqual(calls[0] + ["--refresh-dependencies", "--info"], calls[1])
+        self.assertTrue(any(public in note for note in r.notes))
+        self.assertFalse(any("secret=" in note or "other.example" in note for note in r.notes))
+        self.assertNotEqual(0, quiet_report([r], strict=True))
 
     def test_marker_retry_never_masks_task_or_compiler_failure(self):
         for out in (self.missing_kotlin_dsl() + "\n> Task :core:test FAILED",
@@ -564,7 +582,7 @@ class GradleTest(unittest.TestCase):
         r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=run, retry_marker=True)
         self.assertEqual(1, quiet_report([r], strict=True))
         self.assertEqual(3, len(calls))
-        self.assertEqual(calls[1] + ["--refresh-dependencies"], calls[2])
+        self.assertEqual(calls[1] + ["--refresh-dependencies", "--info"], calls[2])
 
     def test_measurements_start_in_separate_call_after_root_build(self):
         calls = []
