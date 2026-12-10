@@ -299,10 +299,16 @@ class Accounts(val policy: AccountPolicy = AccountPolicy()) {
         }
         // Больше запаса — раньше (D-57): известная загрузка окон десятками процентов, неизвестная — после
         // известной (D-13: не ноль); внутри одного десятка — меньше сессий, как раньше.
-        val load = { slot: SlotState -> s1.subscriptions.getValue(slot.subscriptionId).let { sub -> LimitWindow.entries.mapNotNull { sub.window(it).utilization }.maxOrNull() } }
-        val chosen = pool.minWith(
-            compareBy<SlotState>({ load(it) == null }, { load(it)?.let { u -> (u * 10).toInt() } ?: 0 }, { active[it.subscriptionId.value] ?: 0 }, { it.sessions.size }, { it.id.value }),
-        )
+        // Нагрузка окна одинакова для всех слотов подписки. Считаем её
+        // один раз, включая неизвестный расход (не ноль).
+        val chosen = if (pool.size == 1) pool.single() else {
+            val loads = pool.map { it.subscriptionId }.distinct().associateWith { id ->
+                val sub = s1.subscriptions.getValue(id)
+                LimitWindow.entries.mapNotNull { sub.window(it).utilization }.maxOrNull()?.let { (it * 10).toInt() }
+            }
+            pool.minWith(compareBy<SlotState>({ loads[it.subscriptionId] == null }, { loads[it.subscriptionId] ?: 0 },
+                { active[it.subscriptionId.value] ?: 0 }, { it.sessions.size }, { it.id.value }))
+        }
         val facts = buildList {
             add(SessionLeased(chosen.id, session, task, now))
             if (switching) add(SubscriptionSwitched(task, previous, chosen.subscriptionId, now))

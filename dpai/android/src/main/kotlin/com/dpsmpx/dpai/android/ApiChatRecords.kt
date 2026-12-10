@@ -74,6 +74,7 @@ internal class ApiChatRecords(private val documents: DocumentStore, private val 
     }
 
     fun seal(id: CorrelationId, submission: ModelsStore.Submission): Outcome<String> {
+        com.dpsmpx.dpai.providers.ApiChatOptions.binaryAttachmentFailure(submission.images, submission.pdfs)?.let { return it }
         val data = linkedMapOf<String, JsonValue>(
             "question" to JsonString(submission.question),
             "profile" to ApiProfileBook.toJson(listOf(submission.profile)),
@@ -87,14 +88,14 @@ internal class ApiChatRecords(private val documents: DocumentStore, private val 
         submission.model?.let { data["model"] = JsonString(it) }
         submission.effort?.let { data["effort"] = JsonString(it) }
         submission.handoverRevision?.let { data["handoverRevision"] = JsonString(it) }
-        submission.image?.let {
-            data["image"] = JsonObject.of("name" to JsonString(it.name), "mediaType" to JsonString(it.mediaType),
-                "width" to JsonNumber.of(it.width), "height" to JsonNumber.of(it.height), "data" to JsonString(it.base64))
-        }
-        submission.pdf?.let {
-            data["pdf"] = JsonObject.of("name" to JsonString(it.name),
-                "pages" to JsonNumber.of(it.pages), "data" to JsonString(it.base64))
-        }
+        fun imageJson(it: ChatImage) = JsonObject.of("name" to JsonString(it.name), "mediaType" to JsonString(it.mediaType),
+            "width" to JsonNumber.of(it.width), "height" to JsonNumber.of(it.height), "data" to JsonString(it.base64))
+        fun pdfJson(it: ChatPdf) = JsonObject.of("name" to JsonString(it.name),
+            "pages" to JsonNumber.of(it.pages), "data" to JsonString(it.base64))
+        submission.image?.let { data["image"] = imageJson(it) }
+        submission.pdf?.let { data["pdf"] = pdfJson(it) }
+        if (submission.additionalImages.isNotEmpty()) data["additionalImages"] = JsonArray(submission.additionalImages.map(::imageJson))
+        if (submission.additionalPdfs.isNotEmpty()) data["additionalPdfs"] = JsonArray(submission.additionalPdfs.map(::pdfJson))
         return cipher.seal(record(id), CanonicalJson.write(JsonObject(data)).toByteArray(Charsets.UTF_8))
             .map { Base64.getEncoder().encodeToString(it) }
     }
@@ -113,22 +114,41 @@ internal class ApiChatRecords(private val documents: DocumentStore, private val 
         val model = fields.optString("model")
         val effort = fields.optString("effort")
         val handover = fields.optString("handoverRevision")
-        val image = fields.optObj("image")?.let { item ->
-            val name = item.string("name") ?: return invalid()
-            val media = item.string("mediaType") ?: return invalid()
-            val width = item.int("width") ?: return invalid()
-            val height = item.int("height") ?: return invalid()
-            val bytes = item.string("data") ?: return invalid()
+        fun readImage(item: JsonFields): ChatImage? {
+            val name = item.string("name") ?: return null
+            val media = item.string("mediaType") ?: return null
+            val width = item.int("width") ?: return null
+            val height = item.int("height") ?: return null
+            val bytes = item.string("data") ?: return null
             item.finish()
-            ChatImage.fromBase64(name, media, width, height, bytes).valueOrNull() ?: return invalid()
+            return ChatImage.fromBase64(name, media, width, height, bytes).valueOrNull()
         }
-        val pdf = fields.optObj("pdf")?.let { item ->
-            val name = item.string("name") ?: return invalid()
-            val pages = item.int("pages") ?: return invalid()
-            val bytes = item.string("data") ?: return invalid()
+        fun readPdf(item: JsonFields): ChatPdf? {
+            val name = item.string("name") ?: return null
+            val pages = item.int("pages") ?: return null
+            val bytes = item.string("data") ?: return null
             item.finish()
-            ChatPdf.fromBase64(name, pages, bytes).valueOrNull() ?: return invalid()
+            return ChatPdf.fromBase64(name, pages, bytes).valueOrNull()
         }
+        val image = fields.optObj("image")?.let { readImage(it) ?: return invalid() }
+        val pdf = fields.optObj("pdf")?.let { readPdf(it) ?: return invalid() }
+        fun extras(key: String): List<JsonValue>? {
+            val raw = fields.raw(key, required = false) ?: return emptyList()
+            return (raw as? JsonArray)?.items?.takeIf { it.size <= com.dpsmpx.dpai.providers.ApiChatOptions.MAX_BINARY_ATTACHMENTS }
+        }
+        val rawImages = extras("additionalImages") ?: return invalid()
+        val rawPdfs = extras("additionalPdfs") ?: return invalid()
+        if (rawImages.size + rawPdfs.size + (if (image == null) 0 else 1) + (if (pdf == null) 0 else 1) >
+            com.dpsmpx.dpai.providers.ApiChatOptions.MAX_BINARY_ATTACHMENTS) return invalid()
+        val additionalImages = rawImages.mapIndexed { i, raw ->
+            readImage(JsonFields(raw as? JsonObject ?: return invalid(), "$.additionalImages[$i]", diagnostics)) ?: return invalid()
+        }
+        val additionalPdfs = rawPdfs.mapIndexed { i, raw ->
+            readPdf(JsonFields(raw as? JsonObject ?: return invalid(), "$.additionalPdfs[$i]", diagnostics)) ?: return invalid()
+        }
+        val images = listOfNotNull(image) + additionalImages
+        val pdfs = listOfNotNull(pdf) + additionalPdfs
+        if (com.dpsmpx.dpai.providers.ApiChatOptions.binaryAttachmentFailure(images, pdfs) != null) return invalid()
         val items = fields.array("files")?.items ?: return Outcome.Failure(diagnostics.all)
         if (items.size > ChatAttachments.MAX_FILES) return invalid()
         val attachments = items.mapIndexed { index, item ->
@@ -142,8 +162,8 @@ internal class ApiChatRecords(private val documents: DocumentStore, private val 
         }
         fields.finish()
         if (diagnostics.hasErrors) return Outcome.Failure(diagnostics.all)
-        return ChatAttachments.checkedMessage(chatQuestion(question, image, pdf), attachments.map(ChatFileAttachments.Entry::part), ChatBook.MAX_TEXT)
-            .map { ModelsStore.Submission(question, it, attachments, profile, project, model, effort, handover, image, pdf) }
+        return ChatAttachments.checkedMessage(chatQuestion(question, images, pdfs), attachments.map(ChatFileAttachments.Entry::part), ChatBook.MAX_TEXT)
+            .map { ModelsStore.Submission(question, it, attachments, profile, project, model, effort, handover, image, pdf, additionalImages, additionalPdfs) }
     }
 
     private fun record(id: CorrelationId) = "$FORMAT:1:${id.value}"

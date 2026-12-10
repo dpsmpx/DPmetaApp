@@ -72,6 +72,29 @@ class SessionsTest {
     }
 
     @Test
+    fun targetCapacityCountsAllNonterminalSessionsAndReflectsNewSnapshots() {
+        val targetA = ids.next(IdKinds.TARGET)
+        val targetB = ids.next(IdKinds.TARGET)
+        val at = clock.now()
+        val records = SessionState.entries.mapIndexed { i, status ->
+            SessionRecord(ids.next(IdKinds.SESSION), "capacity-$i", ids.next(IdKinds.TASK),
+                ids.next(IdKinds.ACCOUNT), ids.next(IdKinds.SUBSCRIPTION),
+                if (i % 2 == 0) targetA else targetB, "/config",
+                ProviderSessionId.newUuid(RandomSource.seeded(i.toLong())), null,
+                status, createdAt = at, updatedAt = at)
+        }
+        val before = SessionsState(records.associateBy { it.id })
+        val expected = records.filterNot { it.terminal }.groupingBy { it.target }.eachCount()
+        assertEquals(expected, before.activeCountsByTarget())
+        val finished = records.first { !it.terminal }
+        val after = before.copy(sessions = before.sessions + (finished.id to finished.copy(state = SessionState.COMPLETED)))
+        assertEquals(records.filter { !it.terminal && it.id != finished.id }.groupingBy { it.target }.eachCount(),
+            after.activeCountsByTarget())
+        assertEquals(expected, before.activeCountsByTarget())
+        assertTrue(SessionsState.EMPTY.activeCountsByTarget().isEmpty())
+    }
+
+    @Test
     fun batchProjectionKeepsEarlierStatesAndRejectsPartialMutation() {
         val id = ids.next(IdKinds.SESSION)
         val at = clock.now()

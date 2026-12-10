@@ -85,6 +85,19 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
             return estimatedImageTokens(profile, model, image) + pdfTokens
         }
 
+        /** Суммарный резерв всех снимков запроса, без Base64 в текстовом контексте. */
+        fun estimatedAttachmentTokens(profile: ApiProfile, request: ChatRequest): Long =
+            request.images.sumOf { estimatedImageTokens(profile, request.model, it) } + estimatedPdfTokens(profile, request)
+
+        internal fun estimatedPdfTokens(profile: ApiProfile, request: ChatRequest): Long =
+            request.pdfs.sumOf { it.pages * (estimatedPdfPageTokens(profile, request.model) ?: 0L) }
+
+        const val MAX_BINARY_ATTACHMENTS = 4
+        const val MAX_BINARY_BYTES = 2L * 1024 * 1024
+
+        private fun decodedSize(base64: String): Long =
+            base64.length.toLong() / 4 * 3 - if (base64.endsWith("==")) 2 else if (base64.endsWith("=")) 1 else 0
+
         /** Резерв для контекста хода. Фактический расход сообщает API. */
         fun estimatedImageTokens(profile: ApiProfile, model: String, image: ChatImage?): Long {
             if (image == null || !supportsImage(profile, model)) return 0
@@ -136,12 +149,34 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
                 Outcome.failure(DiagCode.UNSUPPORTED, "выбранная модель не поддерживает отправку PDF")
             } else null
 
-        internal fun attachmentFailure(profile: ApiProfile, request: ChatRequest): Outcome.Failure? =
-            attachmentFailure(profile, request.model, request.image, request.pdf) ?: if (
-                (request.image != null || request.pdf != null) && request.messages.lastOrNull()?.role != ChatRole.USER
-            ) {
-                Outcome.failure(DiagCode.VALUE_INVALID, "вложение должно относиться к последнему сообщению человека")
-            } else null
+        /** Общие ограничения применяются и в черновике, и при восстановлении очереди. */
+        fun binaryAttachmentFailure(images: List<ChatImage>, pdfs: List<ChatPdf>): Outcome.Failure? {
+            if (images.size.toLong() + pdfs.size > MAX_BINARY_ATTACHMENTS)
+                return Outcome.failure(DiagCode.VALUE_INVALID, "до $MAX_BINARY_ATTACHMENTS двоичных вложений за ход")
+            if (images.sumOf { decodedSize(it.base64) } + pdfs.sumOf { decodedSize(it.base64) } > MAX_BINARY_BYTES)
+                return Outcome.failure(DiagCode.VALUE_INVALID, "суммарный размер вложений — до 2 МиБ")
+            if (pdfs.sumOf { it.pages } > ChatPdf.MAX_PAGES)
+                return Outcome.failure(DiagCode.VALUE_INVALID, "суммарно до ${ChatPdf.MAX_PAGES} страниц PDF")
+            return null
+        }
+
+        fun attachmentFailure(profile: ApiProfile, model: String, images: List<ChatImage>, pdfs: List<ChatPdf>): Outcome.Failure? {
+            binaryAttachmentFailure(images, pdfs)?.let { return it }
+            for (image in images) imageFailure(profile, model, image)?.let { return it }
+            if (pdfs.isNotEmpty() && !supportsPdf(profile, model))
+                return Outcome.failure(DiagCode.UNSUPPORTED, "выбранная модель не поддерживает отправку PDF")
+            return null
+        }
+
+        internal fun attachmentFailure(profile: ApiProfile, request: ChatRequest): Outcome.Failure? {
+            if (!request.hasAttachments) return null
+            val count = request.additionalImages.size.toLong() + request.additionalPdfs.size +
+                (if (request.image != null) 1 else 0) + (if (request.pdf != null) 1 else 0)
+            if (count > MAX_BINARY_ATTACHMENTS) return Outcome.failure(DiagCode.VALUE_INVALID, "до $MAX_BINARY_ATTACHMENTS двоичных вложений за ход")
+            if (request.messages.lastOrNull()?.role != ChatRole.USER)
+                return Outcome.failure(DiagCode.VALUE_INVALID, "вложение должно относиться к последнему сообщению человека")
+            return attachmentFailure(profile, request.model, request.images, request.pdfs)
+        }
 
         /** Google перенаправляет эти API-идентификаторы с 1 декабря 2026 и меняет тариф. */
         fun replacementModel(profile: ApiProfile, model: String): String? {

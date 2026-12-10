@@ -136,6 +136,28 @@ class ApiChatRecordsTest {
         assertFalse(pdf.base64 in disk)
     }
 
+    @Test fun multipleBinarySnapshotsRoundTripAndStayEncrypted() {
+        fun image(name: String) = ChatImage.fromBytes(name, "image/jpeg", 16, 32,
+            byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 1)).valueOrNull()!!
+        fun pdf(name: String, pages: Int) = ChatPdf.fromBytes(name, pages, "%PDF-1.7 private bytes".toByteArray()).valueOrNull()!!
+        val images = listOf(image("secret-one.jpg"), image("secret-two.jpg"))
+        val pdfs = listOf(pdf("secret-one.pdf", 6), pdf("secret-two.pdf", 10))
+        val visual = message.copy(question = "", text = chatQuestion("", images, pdfs), attachments = emptyList(),
+            image = images.first(), pdf = pdfs.first(), additionalImages = images.drop(1), additionalPdfs = pdfs.drop(1))
+        val encrypted = store().seal(chat.id, visual).valueOrNull()!!
+        assertIs<Outcome.Success<Unit>>(store().write(listOf(chat), mapOf(chat.id to encrypted)))
+        val restarted = store()
+        val restored = restarted.open(chat.id, restarted.read().valueOrNull()!!.queued.getValue(chat.id)).valueOrNull()!!
+        assertEquals(visual.text, restored.text)
+        assertEquals(images.map { it.name to it.base64 }, restored.images.map { it.name to it.base64 })
+        assertEquals(pdfs.map { Triple(it.name, it.pages, it.base64) }, restored.pdfs.map { Triple(it.name, it.pages, it.base64) })
+        val disk = dir.resolve("docs").resolve("api-chats").toFile().readText()
+        for (item in images) assertFalse(item.name in disk || item.base64 in disk)
+        for (item in pdfs) assertFalse(item.name in disk || item.base64 in disk)
+        assertIs<Outcome.Failure>(store().seal(chat.id, visual.copy(additionalImages = images)))
+        assertIs<Outcome.Failure>(store().seal(chat.id, visual.copy(pdf = pdf("too-many.pdf", 7))))
+    }
+
     @Test fun historyWritesDoNotDiscardAnUnreadableEncryptedQuestion() {
         val encrypted = store().seal(chat.id, message).valueOrNull()!!
         assertIs<Outcome.Success<Unit>>(store().write(listOf(chat), mapOf(chat.id to encrypted)))

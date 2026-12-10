@@ -499,6 +499,113 @@ class GradleTest(unittest.TestCase):
         self.assertEqual([], r.findings)
         self.assertEqual(3, quiet_report([r]))
 
+    def test_direct_kotlin_dsl_implementation_is_verified_in_both_builds(self):
+        import xml.etree.ElementTree as ET
+        path = os.path.join(ROOT, "dpai", "build-logic", "settings.gradle.kts")
+        with open(path, encoding="utf-8") as stream:
+            settings = stream.read()
+        self.assertIn('requested.version == "6.7.6"', settings)
+        self.assertIn('useModule("org.gradle.kotlin:gradle-kotlin-dsl-plugins:${requested.version}")', settings)
+        hashes = []
+        for prefix in ("", "dpai"):
+            metadata = ET.parse(os.path.join(ROOT, prefix, "gradle", "verification-metadata.xml")).getroot()
+            self.assertEqual("true", metadata.findtext("{*}configuration/{*}verify-metadata"))
+            component = next(c for c in metadata.findall("{*}components/{*}component")
+                             if c.get("group") == "org.gradle.kotlin" and c.get("name") == "gradle-kotlin-dsl-plugins"
+                             and c.get("version") == "6.7.6")
+            artifacts = {a.get("name"): a.find("{*}sha256").get("value") for a in component.findall("{*}artifact")}
+            for suffix in (".jar", ".module"):
+                self.assertRegex(artifacts["gradle-kotlin-dsl-plugins-6.7.6" + suffix], r"^[0-9a-f]{64}$")
+            hashes.append(artifacts)
+        self.assertEqual(hashes[0], hashes[1])
+
+    @staticmethod
+    def missing_kotlin_dsl():
+        return ("Plugin [id: 'org.gradle.kotlin.kotlin-dsl', version: '6.7.6'] was not found\n"
+                "- Plugin Repositories (could not resolve plugin artifact "
+                "'org.gradle.kotlin.kotlin-dsl:org.gradle.kotlin.kotlin-dsl.gradle.plugin:6.7.6')")
+
+    def test_known_marker_failure_retries_once_then_runs_measurements(self):
+        calls = []
+        answers = iter([(1, self.missing_kotlin_dsl()), (0, "12 actionable tasks\n"), (0, "BUILD SUCCESSFUL")])
+
+        def run(cmd, cwd):
+            calls.append((cmd, cwd))
+            return next(answers)
+
+        r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=run, retry_marker=True)
+        self.assertEqual(0, quiet_report([r], strict=True))
+        self.assertEqual(3, len(calls))
+        self.assertEqual(calls[0][0] + ["--refresh-dependencies", "--info"], calls[1][0])
+        self.assertEqual(calls[0][1], calls[1][1])
+        self.assertIn(":tests:integration:performanceTest", calls[2][0])
+        self.assertEqual(3, len(r.notes))
+
+    def test_persistent_marker_failure_is_not_green_or_retried_forever(self):
+        calls = []
+
+        def run(cmd, cwd):
+            calls.append(cmd)
+            return 1, self.missing_kotlin_dsl()
+
+        r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=run, retry_marker=True)
+        self.assertEqual(1, quiet_report([r], strict=True))
+        self.assertEqual(2, len(calls))
+        self.assertIn("--refresh-dependencies", calls[-1])
+        self.assertTrue(any("kotlin-dsl" in f for f in r.findings))
+
+    def test_direct_kotlin_dsl_artifact_is_retried_and_safe_diagnostics_retained(self):
+        missing = self.missing_kotlin_dsl().replace(
+            "org.gradle.kotlin.kotlin-dsl:org.gradle.kotlin.kotlin-dsl.gradle.plugin:",
+            "org.gradle.kotlin:gradle-kotlin-dsl-plugins:")
+        public = "https://plugins.gradle.org/m2/org/gradle/kotlin/gradle-kotlin-dsl-plugins/6.7.6/gradle-kotlin-dsl-plugins-6.7.6.pom"
+        out = missing + "\nResource missing. [HTTP GET: " + public + "?secret=hidden]"
+        out += "\nCould not GET 'https://other.example/gradle-kotlin-dsl-plugins/private'"
+        calls = []
+        def run(cmd, cwd):
+            calls.append(cmd)
+            return 1, out
+        r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=run, retry_marker=True)
+        self.assertEqual(2, len(calls))
+        self.assertEqual(calls[0] + ["--refresh-dependencies", "--info"], calls[1])
+        self.assertTrue(any(public in note for note in r.notes))
+        self.assertFalse(any("secret=" in note or "other.example" in note for note in r.notes))
+        self.assertNotEqual(0, quiet_report([r], strict=True))
+
+    def test_marker_retry_never_masks_task_or_compiler_failure(self):
+        for out in (self.missing_kotlin_dsl() + "\n> Task :core:test FAILED",
+                    self.missing_kotlin_dsl() + "\ne: file:///src/Main.kt:1:1 error",
+                    self.missing_kotlin_dsl() + "\nDependency verification failed for configuration ':classpath'",
+                    self.missing_kotlin_dsl() + "\nChecksum mismatch",
+                    self.missing_kotlin_dsl().replace("could not resolve plugin artifact", "other failure"),
+                    self.missing_kotlin_dsl().replace("org.gradle.kotlin.kotlin-dsl", "example.plugin")):
+            calls = []
+            def run(cmd, cwd):
+                calls.append(cmd)
+                return 1, out
+            r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=run, retry_marker=True)
+            self.assertEqual(1, quiet_report([r], strict=True))
+            self.assertEqual(1, len(calls))
+
+    def test_marker_retry_is_optional_and_measurement_retry_is_bounded(self):
+        calls = []
+        def fail(cmd, cwd):
+            calls.append(cmd)
+            return 1, self.missing_kotlin_dsl()
+        r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=fail, retry_marker=False)
+        self.assertEqual(1, quiet_report([r], strict=True))
+        self.assertEqual(1, len(calls))
+
+        calls.clear()
+        answers = iter([(0, "12 actionable tasks"), (1, self.missing_kotlin_dsl()), (1, self.missing_kotlin_dsl())])
+        def run(cmd, cwd):
+            calls.append(cmd)
+            return next(answers)
+        r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=run, retry_marker=True)
+        self.assertEqual(1, quiet_report([r], strict=True))
+        self.assertEqual(3, len(calls))
+        self.assertEqual(calls[1] + ["--refresh-dependencies", "--info"], calls[2])
+
     def test_measurements_start_in_separate_call_after_root_build(self):
         calls = []
 

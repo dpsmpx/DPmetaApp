@@ -132,6 +132,7 @@ class Result:
         self.seconds = 0.0
         # Чего проверка не сделала и почему (нет JDK, нет SDK): в --strict — находка (ТЗ, §14).
         self.skipped = []
+        self.notes = []
 
     def add(self, where, msg):
         self.findings.append(f"{where}: {msg}")
@@ -771,7 +772,56 @@ def gradle_failure_summary(out):
     return list(dict.fromkeys(compiler[:SHOW * 2] + sections[:SHOW * 4] + anchors[:SHOW] + anchors[-SHOW:] + lines[-SHOW:]))
 
 
-def check_gradle(root, java=None, sdk=None, run=gradle_run):
+# Известный повторяющийся отказ разрешения маркера convention-сборки.
+# Не считаем его доказанной сетевой ошибкой и не повторяем компиляцию/тесты.
+KOTLIN_DSL_MARKER = re.compile(
+    r"Plugin \[id: 'org\.gradle\.kotlin\.kotlin-dsl', version: '[0-9.]+'] was not found")
+KOTLIN_DSL_ARTIFACTS = (
+    "could not resolve plugin artifact 'org.gradle.kotlin.kotlin-dsl:org.gradle.kotlin.kotlin-dsl.gradle.plugin:",
+    "could not resolve plugin artifact 'org.gradle.kotlin:gradle-kotlin-dsl-plugins:",
+)
+GRADLE_TASK_FAILURE = re.compile(r"^\s*(?:> Task .* FAILED|Execution failed for task|e: file:|.*tests completed, .*failed)", re.M)
+GRADLE_INTEGRITY_FAILURE = re.compile(
+    r"dependency verification failed|checksum verification failed|checksum mismatch|verification of gradle distribution failed",
+    re.I,
+)
+
+
+def gradle_with_marker_retry(cmd, cwd, run, enabled, notes):
+    rc, out = run(cmd, cwd)
+    if (rc == 0 or not enabled or not KOTLIN_DSL_MARKER.search(out)
+            or not any(artifact in out for artifact in KOTLIN_DSL_ARTIFACTS)
+            or GRADLE_TASK_FAILURE.search(out) or GRADLE_INTEGRITY_FAILURE.search(out)):
+        return rc, out
+    notes.append("Первый запуск: " + KOTLIN_DSL_MARKER.search(out).group(0))
+    notes.append("Один повтор с --refresh-dependencies; версии и проверка SHA-256 не изменены.")
+    rc, out = run(cmd + ["--refresh-dependencies", "--info"], cwd)
+    notes.append(f"Повтор разрешения зависимостей: код {rc}")
+    if rc != 0:
+        # Только факты о публичных адресах Gradle/Maven, без query, userinfo,
+        # заголовков, произвольных URL и полного --info журнала.
+        pattern = re.compile(
+            r"(?:https://(?:plugins\.gradle\.org|repo\.maven\.apache\.org|plugins-artifacts\.gradle\.org))"
+            r"/m2/org/gradle/kotlin/[A-Za-z0-9._/-]*"
+            r"(?:gradle-kotlin-dsl-plugins|org\.gradle\.kotlin\.kotlin-dsl\.gradle\.plugin)[A-Za-z0-9._/-]*"
+            r"|https://repo\.maven\.apache\.org/maven2/org/gradle/kotlin/[A-Za-z0-9._/-]*"
+            r"(?:gradle-kotlin-dsl-plugins|org\.gradle\.kotlin\.kotlin-dsl\.gradle\.plugin)[A-Za-z0-9._/-]*")
+        seen = set()
+        for line in out.splitlines():
+            if not any(marker in line for marker in ("Resource missing", "Failed to get resource", "Could not GET", "Could not HEAD")):
+                continue
+            for match in pattern.finditer(line):
+                url = match.group(0)
+                status = re.search(r"(?:HTTP |status code )(\d{3})\b", line)
+                detail = "HTTP " + status.group(1) if status else "ресурс не получен"
+                entry = f"{detail}: {url}"
+                if entry not in seen and len(seen) < 8:
+                    notes.append(entry)
+                    seen.add(entry)
+    return rc, out
+
+
+def check_gradle(root, java=None, sdk=None, run=gradle_run, retry_marker=None):
     """build.gradle — `./gradlew build` из корня: ядро, подсистема dpai/ и, при Android SDK, приложение (ТЗ, §14).
 
     Нет JDK — сборка не выполнена, и это **находка**, а не зелёный: без Kotlin-компиляции
@@ -793,15 +843,21 @@ def check_gradle(root, java=None, sdk=None, run=gradle_run):
         # Корень и включённая сборка dpai/ ищут SDK каждая в своём local.properties: один SDK — обеим
         # (иначе :shell ждёт библиотеку dpai/android, которой во включённой сборке нет).
         os.environ["ANDROID_HOME"] = found
-    rc, out = run([os.path.join(root, "gradlew"), "build", "--console=plain", "--stacktrace"], root)
+    if retry_marker is None:
+        retry_marker = os.environ.get("DPMETA_GRADLE_MARKER_RETRY") == "1"
+    rc, out = gradle_with_marker_retry(
+        [os.path.join(root, "gradlew"), "build", "--console=plain", "--stacktrace"],
+        root, run, retry_marker, r.notes)
     m = TASKS_DONE.search(out)
     r.scanned = int(m.group(1)) if m else 0
     if rc == 0:
         # Замеры после всей включающей сборки: mustRunAfter внутри dpai
         # не упорядочивает задачи корня (DP_AI_Orcestrator:D-121).
         dpai = os.path.join(root, "dpai")
-        rc, out = run([os.path.join(dpai, "gradlew"), ":tests:integration:performanceTest",
-                       "--no-parallel", "--max-workers=1", "--console=plain", "--stacktrace"], dpai)
+        rc, out = gradle_with_marker_retry(
+            [os.path.join(dpai, "gradlew"), ":tests:integration:performanceTest",
+             "--no-parallel", "--max-workers=1", "--console=plain", "--stacktrace"],
+            dpai, run, retry_marker, r.notes)
         if rc != 0:
             out = "Замеры производительности dpai после сборки:\n" + out
     if rc != 0:
@@ -1113,6 +1169,8 @@ def report(results, level, verbose, seconds, strict=False):
     failed = 0
     errors = 0
     for r in results:
+        for note in r.notes:
+            print(f"    {r.id}: {note}")
         if r.error:
             errors += 1
             print(f"! {r.id} — сбой проверки")

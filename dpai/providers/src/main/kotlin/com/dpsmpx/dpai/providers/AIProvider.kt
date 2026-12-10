@@ -48,7 +48,14 @@ data class ChatRequest(
     val failedToolRoundLimit: Int? = null,
     /** Идентификатор разговора вместе с областью проектного контекста. */
     val continuationScope: String? = null,
-)
+    /** Дополнительные снимки того же хода; первый image/pdf остаётся для совместимости. */
+    val additionalImages: List<ChatImage> = emptyList(),
+    val additionalPdfs: List<ChatPdf> = emptyList(),
+) {
+    val images: List<ChatImage> get() = listOfNotNull(image) + additionalImages
+    val pdfs: List<ChatPdf> get() = listOfNotNull(pdf) + additionalPdfs
+    val hasAttachments: Boolean get() = image != null || pdf != null || additionalImages.isNotEmpty() || additionalPdfs.isNotEmpty()
+}
 
 /** Инструмент для модели (D-118): имя, когда его звать, схема входа (JSON Schema). */
 data class ToolSpec(val name: String, val description: String, val inputSchema: JsonObject)

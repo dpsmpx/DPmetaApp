@@ -47,9 +47,39 @@ object ChatAttachments {
     const val MAX_BYTES: Long = 256L * 1024
     const val MAX_FILES = 16
 
-    /** Только импорт в чат: UTF-16 с явным BOM, без угадывания кодировки и изменения исходного файла. */
+    /** Сигнатуры для смешанного выбора Android; это маршрутизация, а не проверка содержимого. */
+    fun binaryMediaType(bytes: ByteArray): String? {
+        fun starts(vararg signature: Int) = bytes.size >= signature.size &&
+            signature.indices.all { (bytes[it].toInt() and 255) == signature[it] }
+        fun tag(at: Int, value: String) = bytes.size >= at + value.length &&
+            value.indices.all { bytes[at + it].toInt() == value[it].code }
+        return when {
+            starts(137, 80, 78, 71, 13, 10, 26, 10) -> "image/png"
+            starts(255, 216, 255) -> "image/jpeg"
+            tag(0, "RIFF") && tag(8, "WEBP") -> "image/webp"
+            tag(0, "%PDF-") -> "application/pdf"
+            else -> null
+        }
+    }
+
+    /** Не доверяем метаданным провайдера файлов вместо байтов. */
+    fun attachmentMediaType(declared: String?, bytes: ByteArray): Outcome<String?> {
+        val actual = binaryMediaType(bytes)
+        val type = declared?.substringBefore(';')?.trim()?.lowercase()
+        if (type != null && (type.startsWith("image/") || type == "application/pdf") && type != actual)
+            return Outcome.failure(DiagCode.VALUE_INVALID, "формат файла не совпадает с заявленным или не поддерживается")
+        return Outcome.success(actual)
+    }
+
+    /** Только импорт в чат: UTF-16/32 с явным BOM, без угадывания кодировки и изменения исходного файла. */
     fun decode(bytes: ByteArray): Outcome<String> {
         if (bytes.size > MAX_BYTES) return Outcome.failure(DiagCode.VALUE_INVALID, "вложение больше 256 КиБ")
+        // UTF-32LE начинается с того же префикса, что UTF-16LE: длинный BOM проверяется первым.
+        if (bytes.size >= 4) {
+            val prefix = bytes.take(4).map { it.toInt() and 255 }
+            if (prefix == listOf(255, 254, 0, 0)) return decodeUtf32(bytes, littleEndian = true)
+            if (prefix == listOf(0, 0, 254, 255)) return decodeUtf32(bytes, littleEndian = false)
+        }
         val charset = when {
             bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() -> Charsets.UTF_16LE
             bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() -> Charsets.UTF_16BE
@@ -66,8 +96,30 @@ object ChatAttachments {
         }
     }
 
+    private fun decodeUtf32(bytes: ByteArray, littleEndian: Boolean): Outcome<String> {
+        fun invalid() = Outcome.failure(DiagCode.VALUE_INVALID, "неверный UTF-32 во вложении")
+        // Один BOM UTF-32LE неоднозначен: это также UTF-16LE с нулевым символом.
+        if (bytes.size == 4 || (bytes.size - 4) % 4 != 0) return invalid()
+        val out = StringBuilder((bytes.size - 4) / 4)
+        for (at in 4 until bytes.size step 4) {
+            var code = 0L
+            for (i in 0..3) {
+                val shift = if (littleEndian) i * 8 else (3 - i) * 8
+                code = code or ((bytes[at + i].toLong() and 255L) shl shift)
+            }
+            if (code !in 1L..0x10FFFFL || code in 0xD800L..0xDFFFL) return invalid()
+            out.appendCodePoint(code.toInt())
+        }
+        return Outcome.success(out.toString())
+    }
+
     fun render(name: String, text: String): String {
-        val longest = Regex("`+").findAll(text).maxOfOrNull { it.value.length } ?: 0
+        var longest = 0
+        var run = 0
+        for (c in text) {
+            run = if (c == '`') run + 1 else 0
+            longest = maxOf(longest, run)
+        }
         val fence = "`".repeat(maxOf(3, longest + 1))
         return "Файл «$name»:\n$fence\n$text\n$fence"
     }
@@ -80,6 +132,11 @@ object ChatAttachments {
     fun checkedMessage(question: String, files: List<Pair<String, String>>, limit: Int): Outcome<String> {
         if (files.size > MAX_FILES) return Outcome.failure(DiagCode.VALUE_INVALID, "можно приложить до $MAX_FILES файлов")
         if (question.trim().length > limit) return Outcome.failure(DiagCode.VALUE_INVALID, "сообщение длиннее $limit знаков")
+        // Проверяем нижнюю границу до построения больших строк и ограждений.
+        if (files.sumOf { (name, body) -> name.length.toLong() + body.length } + question.trim().length > limit)
+            return Outcome.failure(DiagCode.VALUE_INVALID, "сообщение с вложениями длиннее $limit знаков")
+        if (files.any { (name, _) -> name.isBlank() || name.any(Char::isISOControl) })
+            return Outcome.failure(DiagCode.VALUE_INVALID, "недопустимое имя вложения")
         val text = message(question, files)
         return if (text.length <= limit) Outcome.success(text)
         else Outcome.failure(DiagCode.VALUE_INVALID, "сообщение с вложениями длиннее $limit знаков")

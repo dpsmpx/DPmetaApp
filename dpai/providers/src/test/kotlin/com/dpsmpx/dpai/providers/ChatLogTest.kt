@@ -51,6 +51,24 @@ class ChatLogTest {
         assertEquals(listOf(ChatMessage(ChatRole.USER, "Посмотри")), restored.context())
     }
 
+    @Test fun historyV8RetainsAllImageReceiptsAndReadsV7() {
+        val first = ChatImageReceipt(IdKinds.OPERATION.parse("op_01J9ZQ3K8M7N6P5R4S3T2V1W0X").valueOrNull()!!, "first.png")
+        val second = ChatImageReceipt(IdKinds.OPERATION.parse("op_01J9ZQ3K8M7N6P5R4S3T2V1W0Y").valueOrNull()!!, "second.jpg")
+        val entry = ChatEntry(ChatRole.USER, "Сравни", image = first, additionalImages = listOf(second))
+        val chat = conversation.copy(entries = listOf(entry))
+        val restored = ChatBook.fromJson(ChatBook.toJson(listOf(chat))).valueOrNull()!!.single()
+        assertEquals(chat, restored)
+        assertEquals(listOf(first, second), restored.entries.single().images)
+        assertEquals(listOf(ChatMessage(ChatRole.USER, "Сравни")), restored.context())
+        val oldChat = chat.copy(entries = listOf(entry.copy(additionalImages = emptyList())))
+        val oldJson = ChatBook.toJson(listOf(oldChat)).toString().replace("\"version\":8", "\"version\":7")
+        assertEquals(listOf(oldChat), ChatBook.fromJson(JsonParser().parse(oldJson).valueOrNull()!!).valueOrNull())
+        for (invalid in listOf(entry.copy(additionalImages = listOf(first)),
+            entry.copy(additionalImages = List(4) { second }), entry.copy(role = ChatRole.ASSISTANT))) {
+            assertIs<Outcome.Failure>(ChatBook.fromJson(ChatBook.toJson(listOf(chat.copy(entries = listOf(invalid))))))
+        }
+    }
+
     @Test
     fun roundTrip() {
         assertEquals("Привет, как дела?", conversation.title)

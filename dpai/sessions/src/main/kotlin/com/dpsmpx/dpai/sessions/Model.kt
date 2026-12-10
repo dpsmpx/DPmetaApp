@@ -62,6 +62,15 @@ internal fun validSessionBinding(slot: AccountId?, subscription: SubscriptionId?
 
 /** Все сессии: производное от событий (D-12). */
 data class SessionsState(val sessions: Map<SessionId, SessionRecord> = emptyMap()) {
+    /** Занятость targets за один проход; ждущие сверки и блокированные также держат место. */
+    fun activeCountsByTarget(): Map<ExecutionTargetId, Int> {
+        val active = HashMap<ExecutionTargetId, Int>()
+        for (session in sessions.values) if (!session.terminal) {
+            active[session.target] = (active[session.target] ?: 0) + 1
+        }
+        return active
+    }
+
     fun byKey(key: String): SessionRecord? = sessions.values.firstOrNull { it.key == key }
 
     /** Живое продолжение сессии [prev], если оно есть. */
