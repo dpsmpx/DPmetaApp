@@ -210,7 +210,43 @@ class DocumentStoreTest {
         }) { vfs, point ->
             val doc = DocumentStore(vfs, "data").read("queue").valueOrNull()!!
             assertTrue((doc.content == v1 && doc.fromLastKnownGood) || doc.content == v2, "сбой $point")
+            if (doc.content == v2) {
+                val expected = SimulatedVfs().also(::damagedQueue)
+                val revision = DocumentStore(expected, "data").reviewLastKnownGood("queue").valueOrNull()!!.revision
+                for ((suffix, name) in listOf("" to "main", ".tmp" to "tmp", ".prev" to "prev")) {
+                    assertTrue(expected.read("data/queue$suffix")!!.contentEquals(vfs.read("data/queue.recovery-$revision/$name")!!))
+                }
+            }
         }
+    }
+
+    @Test
+    fun manualRecoveryIoFailureNeverPromotesPreviousVersion() {
+        val probe = SimulatedVfs().also(::damagedQueue)
+        val store = DocumentStore(probe, "data")
+        val revision = store.reviewLastKnownGood("queue").valueOrNull()!!.revision
+        val start = probe.ops
+        assertTrue(store.replaceLastKnownGood("queue", revision, v2).isSuccess)
+        for (point in 0 until probe.ops - start) {
+            val vfs = SimulatedVfs().also(::damagedQueue)
+            val actual = DocumentStore(vfs, "data")
+            vfs.failAtOp = vfs.ops + point
+            assertIs<Outcome.Failure>(actual.replaceLastKnownGood("queue", revision, v2))
+            vfs.crash()
+            val doc = actual.read("queue").valueOrNull()!!
+            assertTrue((doc.content == v1 && doc.fromLastKnownGood) || doc.content == v2, "отказ $point")
+        }
+    }
+
+    @Test
+    fun recoveryRefusesOversizedRawVersionWithoutReplacingIt() {
+        val vfs = SimulatedVfs().also(::damagedQueue)
+        val store = DocumentStore(vfs, "data")
+        val oversized = ByteArray(2 * 1024 * 1024 + 1)
+        vfs.write("data/queue", oversized)
+        assertEquals(DiagCode.JSON_TOO_LARGE, assertIs<Outcome.Failure>(store.reviewLastKnownGood("queue")).errors.single().code)
+        assertEquals(DiagCode.JSON_TOO_LARGE, assertIs<Outcome.Failure>(store.replaceLastKnownGood("queue", "0".repeat(64), v2)).errors.single().code)
+        assertTrue(oversized.contentEquals(vfs.read("data/queue")!!))
     }
 
     @Test

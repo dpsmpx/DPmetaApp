@@ -147,7 +147,7 @@ class DocumentStore(private val vfs: Vfs, private val dir: String) {
         val main = Vfs.join(dir, key)
         return try {
             val versions = listOf(main, "$main$TMP", "$main$PREV").map { path ->
-                if ((vfs.size(path) ?: 0) > MAX_RECOVERY_BYTES)
+                if ((vfs.size(path) ?: 0L) > MAX_RECOVERY_BYTES.toLong())
                     return Outcome.failure(DiagCode.JSON_TOO_LARGE, "версия слишком велика для ручной сверки", key)
                 val bytes = vfs.read(path)
                 if (bytes != null && bytes.size > MAX_RECOVERY_BYTES)

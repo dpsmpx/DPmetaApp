@@ -254,6 +254,7 @@ class SessionCommandsTest {
         val result = restored.run(Command.SendToSession(session, "не заменять очередь", afterCurrent = true))
         assertEquals(DiagCode.FORMAT_VERSION_NEWER, result.diagnostics.single().code)
         assertEquals(future, store.read(key).valueOrNull()!!.content)
+        assertEquals(null, restored.queueRecoveryFor(session))
     }
 
     @Test
