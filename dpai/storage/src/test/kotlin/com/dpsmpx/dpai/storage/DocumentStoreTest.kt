@@ -3,6 +3,9 @@ package com.dpsmpx.dpai.storage
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.JsonObject
+import com.dpsmpx.dpai.core.serialization.JsonArray
+import com.dpsmpx.dpai.core.serialization.JsonValue
+import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.core.serialization.json
 import com.dpsmpx.dpai.storage.document.DocumentStore
 import kotlin.test.Test
@@ -188,5 +191,166 @@ class DocumentStoreTest {
             val doc = store.read("settings").valueOrNull()?.content
             assertTrue(doc == v1 || doc == v2, "отказ на операции $k: $doc")
         }
+    }
+
+    private val v3 = JsonObject.of("name" to json("третья"), "n" to json(3))
+
+    /** Состояние после отказа: единственная читаемая версия под временным именем. */
+    private fun tmpOnly(vfs: SimulatedVfs) {
+        assertTrue(DocumentStore(vfs, "data").write("settings", v2).isSuccess)
+        vfs.rename("data/settings", "data/settings.tmp")
+        vfs.fsyncDir("data")
+    }
+
+    private fun prevOnly(vfs: SimulatedVfs) {
+        assertTrue(DocumentStore(vfs, "data").write("settings", v2).isSuccess)
+        vfs.rename("data/settings", "data/settings.prev")
+        vfs.fsyncDir("data")
+    }
+
+    private fun tmpAndPrev(vfs: SimulatedVfs) {
+        val store = DocumentStore(vfs, "data")
+        assertTrue(store.write("settings", v1).isSuccess)
+        assertTrue(store.write("settings", v2).isSuccess)
+        vfs.rename("data/settings", "data/settings.tmp")
+        vfs.fsyncDir("data")
+    }
+
+    private fun assertOldOrNew(vfs: SimulatedVfs, k: Int) {
+        val doc = DocumentStore(vfs, "data").read("settings").valueOrNull()?.content
+        assertTrue(doc == v2 || doc == v3, "сбой на операции $k: $doc")
+    }
+
+    @Test fun replacementOfRecoveredTmpSurvivesEveryCrashPoint() {
+        crashEverywhere(::tmpOnly, { DocumentStore(it, "data").write("settings", v3) }, ::assertOldOrNew)
+    }
+
+    @Test fun replacementOfRecoveredPrevSurvivesEveryCrashPoint() {
+        crashEverywhere(::prevOnly, { DocumentStore(it, "data").write("settings", v3) }, ::assertOldOrNew)
+    }
+
+    @Test fun replacementWithBothFallbacksNeverRevertsToOlderPrev() {
+        crashEverywhere(::tmpAndPrev, { DocumentStore(it, "data").write("settings", v3) }, ::assertOldOrNew)
+    }
+
+    @Test fun failedReplacementNeverDestroysRecoveredTmp() {
+        val probe = SimulatedVfs()
+        tmpOnly(probe)
+        val start = probe.ops
+        assertTrue(DocumentStore(probe, "data").write("settings", v3).isSuccess)
+        for (k in 0 until probe.ops - start) {
+            val vfs = SimulatedVfs()
+            tmpOnly(vfs)
+            vfs.failAtOp = vfs.ops + k
+            assertIs<Outcome.Failure>(DocumentStore(vfs, "data").write("settings", v3))
+            assertOldOrNew(vfs, k)
+            vfs.crash()
+            assertOldOrNew(vfs, k)
+        }
+    }
+
+    @Test fun recoveredTmpBecomesLastKnownGoodAfterReplacement() {
+        val vfs = SimulatedVfs()
+        tmpAndPrev(vfs)
+        val store = DocumentStore(vfs, "data")
+        assertTrue(store.write("settings", v3).isSuccess)
+        vfs.corrupt("data/settings", 20)
+        assertEquals(v2, store.read("settings").valueOrNull()?.content)
+    }
+
+    @Test fun validMainTakesPriorityOverStaleTmp() {
+        val vfs = SimulatedVfs()
+        val store = DocumentStore(vfs, "data")
+        assertTrue(store.write("settings", v2).isSuccess)
+        vfs.write("data/settings.tmp", DocumentStore.encode(v1).first)
+        vfs.fsync("data/settings.tmp")
+        vfs.fsyncDir("data")
+        assertTrue(store.write("settings", v3).isSuccess)
+        vfs.corrupt("data/settings", 20)
+        assertEquals(v2, store.read("settings").valueOrNull()?.content)
+    }
+
+    private fun assertDeletedOrLatest(vfs: SimulatedVfs, k: Int) {
+        val read = assertIs<Outcome.Success<*>>(DocumentStore(vfs, "data").read("settings"))
+        val doc = (read.value as? com.dpsmpx.dpai.storage.document.StoredDocument)?.content
+        assertTrue(doc == null || doc == v2, "удаление на операции $k: $doc")
+    }
+
+    @Test fun deletionOfRecoveredTmpNeverResurrectsPreviousVersion() {
+        crashEverywhere(::tmpAndPrev, { DocumentStore(it, "data").delete("settings") }, ::assertDeletedOrLatest)
+    }
+
+    @Test fun deletionOfRecoveredPrevSurvivesEveryCrashPoint() {
+        crashEverywhere(::prevOnly, { DocumentStore(it, "data").delete("settings") }, ::assertDeletedOrLatest)
+    }
+
+    @Test fun failedDeletionLeavesLatestOrNothingEvenWithCorruptMain() {
+        fun setup(vfs: SimulatedVfs) {
+            tmpAndPrev(vfs)
+            vfs.write("data/settings", byteArrayOf(1, 2, 3))
+            vfs.fsync("data/settings")
+            vfs.fsyncDir("data")
+        }
+        val probe = SimulatedVfs()
+        setup(probe)
+        val start = probe.ops
+        assertTrue(DocumentStore(probe, "data").delete("settings").isSuccess)
+        for (k in 0 until probe.ops - start) {
+            val vfs = SimulatedVfs()
+            setup(vfs)
+            vfs.failAtOp = vfs.ops + k
+            assertIs<Outcome.Failure>(DocumentStore(vfs, "data").delete("settings"))
+            assertDeletedOrLatest(vfs, k)
+            vfs.crash()
+            assertDeletedOrLatest(vfs, k)
+        }
+    }
+
+    @Test fun depthLimitIncludesDocumentEnvelope() {
+        val store = DocumentStore(SimulatedVfs(), "data")
+        fun nested(depth: Int): JsonObject {
+            var value: JsonValue = JsonString("leaf")
+            repeat(depth - 1) { value = JsonArray(listOf(value)) }
+            return JsonObject.of("value" to value)
+        }
+        val atLimit = nested(63)
+        assertTrue(store.write("settings", atLimit).isSuccess)
+        assertEquals(atLimit, store.read("settings").valueOrNull()?.content)
+        val failure = assertIs<Outcome.Failure>(store.write("settings", nested(64)))
+        assertEquals(DiagCode.JSON_TOO_DEEP, failure.errors.single().code)
+        assertEquals(atLimit, store.read("settings").valueOrNull()?.content)
+    }
+
+    @Test fun unpairedSurrogateInValueOrKeyDoesNotReplaceDocument() {
+        val store = DocumentStore(SimulatedVfs(), "data")
+        assertTrue(store.write("settings", v1).isSuccess)
+        for (bad in listOf("\uD800", "\uDC00")) {
+            for (value in listOf(JsonObject.of("value" to json(bad)), JsonObject.of(bad to json("value")))) {
+                val failure = assertIs<Outcome.Failure>(store.write("settings", value))
+                assertEquals(DiagCode.JSON_SYNTAX, failure.errors.single().code)
+                assertEquals(v1, store.read("settings").valueOrNull()?.content)
+            }
+        }
+    }
+
+    @Test fun unicodeSupplementaryCharactersAndReplacementCharacterRoundTrip() {
+        val store = DocumentStore(SimulatedVfs(), "data")
+        val value = JsonObject.of("имя😀" to json("текст😀\uFFFD"))
+        assertTrue(store.write("settings", value).isSuccess)
+        assertEquals(value, store.read("settings").valueOrNull()?.content)
+    }
+
+    @Test fun invalidUtf8CannotMasqueradeAsHashedReplacementCharacter() {
+        val vfs = SimulatedVfs()
+        val store = DocumentStore(vfs, "data")
+        val value = JsonObject.of("value" to json("\uFFFD"))
+        assertTrue(store.write("settings", v1).isSuccess)
+        assertTrue(store.write("settings", value).isSuccess)
+        val raw = vfs.read("data/settings")!!
+        val at = raw.indices.first { i -> i + 2 < raw.size &&
+            raw[i] == 0xEF.toByte() && raw[i + 1] == 0xBF.toByte() && raw[i + 2] == 0xBD.toByte() }
+        val corrupt = raw.copyOfRange(0, at) + byteArrayOf(0xFF.toByte()) + raw.copyOfRange(at + 3, raw.size)
+        vfs.write("data/settings", corrupt)
+        assertEquals(v1, store.read("settings").valueOrNull()?.content)
     }
 }
