@@ -217,4 +217,124 @@ class BuildProblemsTest {
         assertEquals("src/main.cpp", BuildProblems.relative("c:\\users\\me\\game\\src\\main.cpp", "C:\\Users\\Me\\Game"))
         assertEquals("src/render.cpp", BuildProblems.relative("src\\render.cpp", "C:/Users/Me/Game"))
     }
+
+    @Test
+    fun kotlinRelativeAndWindowsFileUri() {
+        val out = """
+            e: src/main.kt:3:7 Unresolved reference
+            w: file:///C:/Work/My%20Project/build.gradle.kts:9:2 Deprecated API
+        """.trimIndent()
+        assertEquals(listOf(
+            p("src/main.kt", 3, 7, ProblemSeverity.ERROR, "Unresolved reference"),
+            p("C:/Work/My Project/build.gradle.kts", 9, 2, ProblemSeverity.WARNING, "Deprecated API"),
+        ), BuildProblems.parse(out).items)
+    }
+
+    @Test
+    fun kotlinRawWindowsAndUnixPathsRemainReadable() {
+        val out = """
+            e: C:\Work\Main.kt:2:4 bad
+            w: /work/Name With Space.kt:5:6 warning
+        """.trimIndent()
+        assertEquals(listOf(
+            p("C:\\Work\\Main.kt", 2, 4, ProblemSeverity.ERROR, "bad"),
+            p("/work/Name With Space.kt", 5, 6, ProblemSeverity.WARNING, "warning"),
+        ), BuildProblems.parse(out).items)
+    }
+
+    @Test
+    fun unicodeAndPlusInFileUriArePreserved() {
+        assertEquals("тест+😀.kt", BuildProblems.relative("file:///p/%D1%82%D0%B5%D1%81%D1%82+%F0%9F%98%80.kt", "/p"))
+        assertEquals("тест+😀.kt", BuildProblems.relative("file:///p/тест+😀.kt", "/p"))
+    }
+
+    @Test
+    fun encodedPercentIsNotDecodedTwice() {
+        assertEquals("a%20b.kt", BuildProblems.relative("file:///p/a%2520b.kt", "/p"))
+        val issue = BuildProblems.parse("e: file:///p/a%2520b.kt:1:2 bad").items.single()
+        assertEquals("/p/a%20b.kt", issue.path)
+        assertEquals("a%20b.kt", BuildProblems.relative(issue.path, "/p"))
+    }
+
+    @Test
+    fun windowsUriResolvesInsideCaseInsensitiveRoot() {
+        assertEquals("src/a.kt", BuildProblems.relative("file:///c:/WORK/src/a.kt", "C:/Work"))
+        assertNull(BuildProblems.relative("file:///d:/WORK/src/a.kt", "C:/Work"))
+    }
+
+    @Test
+    fun filesystemRootsAreHandledWithoutCrossingVolumes() {
+        assertEquals("a.kt", BuildProblems.relative("/a.kt", "/"))
+        assertEquals("a.kt", BuildProblems.relative("c:/a.kt", "C:/"))
+        assertNull(BuildProblems.relative("D:/a.kt", "C:/"))
+        assertNull(BuildProblems.relative("C:/a.kt", "/"))
+    }
+
+    @Test
+    fun invalidRemoteOrMalformedUriDoesNotBecomeLocalFinding() {
+        for (uri in listOf("file://host/p/a.kt", "https://host/p/a.kt", "file:///p/a%ZZ.kt",
+            "file:///p/%FF.kt", "file:///p/a.kt?x=1", "file:///p/a.kt#fragment")) {
+            assertNull(BuildProblems.relative(uri, "/p"))
+        }
+        assertEquals(emptyList(), BuildProblems.parse("e: file://host/p/a.kt:1:2 bad").items)
+        assertEquals(emptyList(), BuildProblems.parse("e: file:///p/%FF.kt:1:2 bad").items)
+    }
+
+    @Test
+    fun encodedTraversalAndControlCharactersAreRejected() {
+        assertNull(BuildProblems.relative("file:///p/%2e%2e/a.kt", "/p"))
+        assertNull(BuildProblems.relative("file:///p/a%00.kt", "/p"))
+        assertNull(BuildProblems.relative("file:///p/a%0A.kt", "/p"))
+    }
+
+    @Test
+    fun unknownRootAndBlankPathAreNotLocations() {
+        assertNull(BuildProblems.relative("a.kt", ""))
+        assertNull(BuildProblems.relative("a.kt", "relative"))
+        assertNull(BuildProblems.relative("", "/p", "/p/src"))
+    }
+
+    @Test
+    fun invalidColumnDoesNotCreateNavigableFinding() {
+        val out = """
+            src/a.cpp:1:999999999999999999: error: invalid
+            src/a.cpp:1:0: error: invalid
+            src/a.cpp(1,0): error C1000: invalid
+            e: src/a.kt:1:0 invalid
+            src/a.cpp:2: error: valid
+        """.trimIndent()
+        assertEquals(listOf(p("src/a.cpp", 2, null, ProblemSeverity.ERROR, "valid")), BuildProblems.parse(out).items)
+    }
+
+    @Test
+    fun barePythonExceptionAndValidFrameAreRecognized() {
+        val out = """
+              File "app.py", line 7, in main
+                raise Exception("oops")
+            Exception: oops
+        """.trimIndent()
+        assertEquals(listOf(p("app.py", 7, null, ProblemSeverity.ERROR, "Exception: oops")), BuildProblems.parse(out).items)
+    }
+
+    @Test
+    fun pythonTracebackKeepsOnlyLastTenValidFrames() {
+        val out = (1..25).joinToString("\n") { "  File \"app.py\", line $it, in main" } +
+            "\n  File \"bad.py\", line 99999999999999999999, in main\nException: failed"
+        val findings = BuildProblems.parse(out).items
+        assertEquals((25 downTo 16).toList(), findings.map { it.line })
+        assertEquals(ProblemSeverity.ERROR, findings.first().severity)
+        assertTrue(findings.drop(1).all { it.severity == ProblemSeverity.NOTE })
+    }
+
+    @Test
+    fun staleRustHeaderIsNotAttachedToUnrelatedLocation() {
+        val out = """
+            error: older
+            other build output
+             --> src/other.rs:3:5
+            warning: current
+             --> src/main.rs:4:2
+        """.trimIndent()
+        assertEquals(listOf(p("src/main.rs", 4, 2, ProblemSeverity.WARNING, "current")), BuildProblems.parse(out).items)
+    }
 }
