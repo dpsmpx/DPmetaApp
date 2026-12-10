@@ -149,6 +149,25 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
                 Outcome.failure(DiagCode.UNSUPPORTED, "выбранная модель не поддерживает отправку PDF")
             } else null
 
+        /** Общие ограничения применяются и в черновике, и при восстановлении очереди. */
+        fun binaryAttachmentFailure(images: List<ChatImage>, pdfs: List<ChatPdf>): Outcome.Failure? {
+            if (images.size.toLong() + pdfs.size > MAX_BINARY_ATTACHMENTS)
+                return Outcome.failure(DiagCode.VALUE_INVALID, "до $MAX_BINARY_ATTACHMENTS двоичных вложений за ход")
+            if (images.sumOf { decodedSize(it.base64) } + pdfs.sumOf { decodedSize(it.base64) } > MAX_BINARY_BYTES)
+                return Outcome.failure(DiagCode.VALUE_INVALID, "суммарный размер вложений — до 2 МиБ")
+            if (pdfs.sumOf { it.pages } > ChatPdf.MAX_PAGES)
+                return Outcome.failure(DiagCode.VALUE_INVALID, "суммарно до ${ChatPdf.MAX_PAGES} страниц PDF")
+            return null
+        }
+
+        fun attachmentFailure(profile: ApiProfile, model: String, images: List<ChatImage>, pdfs: List<ChatPdf>): Outcome.Failure? {
+            binaryAttachmentFailure(images, pdfs)?.let { return it }
+            for (image in images) imageFailure(profile, model, image)?.let { return it }
+            if (pdfs.isNotEmpty() && !supportsPdf(profile, model))
+                return Outcome.failure(DiagCode.UNSUPPORTED, "выбранная модель не поддерживает отправку PDF")
+            return null
+        }
+
         internal fun attachmentFailure(profile: ApiProfile, request: ChatRequest): Outcome.Failure? {
             if (!request.hasAttachments) return null
             val count = request.additionalImages.size.toLong() + request.additionalPdfs.size +
@@ -156,14 +175,7 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
             if (count > MAX_BINARY_ATTACHMENTS) return Outcome.failure(DiagCode.VALUE_INVALID, "до $MAX_BINARY_ATTACHMENTS двоичных вложений за ход")
             if (request.messages.lastOrNull()?.role != ChatRole.USER)
                 return Outcome.failure(DiagCode.VALUE_INVALID, "вложение должно относиться к последнему сообщению человека")
-            if (request.images.sumOf { decodedSize(it.base64) } + request.pdfs.sumOf { decodedSize(it.base64) } > MAX_BINARY_BYTES)
-                return Outcome.failure(DiagCode.VALUE_INVALID, "суммарный размер вложений — до 2 МиБ")
-            if (request.pdfs.sumOf { it.pages } > ChatPdf.MAX_PAGES)
-                return Outcome.failure(DiagCode.VALUE_INVALID, "суммарно до ${ChatPdf.MAX_PAGES} страниц PDF")
-            for (image in request.images) imageFailure(profile, request.model, image)?.let { return it }
-            if (request.pdfs.isNotEmpty() && !supportsPdf(profile, request.model))
-                return Outcome.failure(DiagCode.UNSUPPORTED, "выбранная модель не поддерживает отправку PDF")
-            return null
+            return attachmentFailure(profile, request.model, request.images, request.pdfs)
         }
 
         /** Google перенаправляет эти API-идентификаторы с 1 декабря 2026 и меняет тариф. */
