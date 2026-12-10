@@ -1,9 +1,19 @@
 // Сборка convention-плагинов DP_AI_Orcestrator: общие правила модулей в одном месте.
 pluginManagement {
+    resolutionStrategy {
+        eachPlugin {
+            // Gradle 9.8 запрашивает 6.7.6. Маркер периодически недоступен
+            // на hosted runner (CI #278), но реализация уже закреплена
+            // в обоих verification-metadata.xml. Не меняем версию,
+            // не отключаем проверку и не подменяем другие плагины.
+            if (requested.id.id == "org.gradle.kotlin.kotlin-dsl" && requested.version == "6.7.6") {
+                useModule("org.gradle.kotlin:gradle-kotlin-dsl-plugins:${requested.version}")
+            }
+        }
+    }
     repositories {
-        // Маркер kotlin-dsl — в Plugin Portal, его транзитивные Kotlin 2.4.x
-        // публикуются в Maven Central. Plugin Portal не всегда отдаёт их
-        // на чистом runner; порядок оставляет версии и SHA-256 неизменными.
+        // Реализация kotlin-dsl — в Plugin Portal, транзитивные Kotlin
+        // 2.4.x — в Maven Central; используются прежние официальные репозитории.
         mavenCentral()
         gradlePluginPortal()
     }
