@@ -183,7 +183,8 @@ internal fun chatQuestion(text: String, images: List<ChatImage>, pdfs: List<Chat
 @Composable
 internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: (() -> Outcome<ChatProjectFiles>)? = null,
                                     imageTypes: Set<String> = emptySet(), allowPdf: Boolean = false,
-                                    allowProjectReferences: Boolean = false): ChatFileAttachments {
+                                    allowProjectReferences: Boolean = false,
+                                    copyDevice: ((ChatProjectFiles, ChatDocument, List<ChatFileAttachments.Entry>) -> Outcome<ChatFileAttachments.Entry>)? = null): ChatFileAttachments {
     val state = remember(key, limit) { ChatFileAttachments(limit) }
     state.resolve = resolveProject
     val context = LocalContext.current.applicationContext
@@ -249,6 +250,36 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
         }
     }
     val device = { launcher.launch(arrayOf("*/*")) }
+    var importPlace by remember(key) { mutableStateOf<ChatProjectFiles?>(null) }
+    val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val expected = importPlace
+        importPlace = null
+        if (uri != null && expected != null && copyDevice != null && !state.reading) scope.launch {
+            state.reading = true
+            try {
+                val existing = state.files
+                state.add(withContext(Dispatchers.IO) {
+                    readChatDocument(context, uri, CLI_DEVICE_IMPORT_BYTES).then { file -> copyDevice(expected, file, existing) }
+                })
+            } finally { state.reading = false }
+        }
+    }
+    fun pickImport() {
+        if (state.reading || copyDevice == null) return
+        scope.launch {
+            state.reading = true
+            try {
+                when (val result = withContext(Dispatchers.IO) { state.resolve?.invoke() }) {
+                    is Outcome.Success -> {
+                        importPlace = result.value
+                        importPicker.launch(arrayOf("*/*"))
+                    }
+                    is Outcome.Failure -> state.error = result.diagnostics.first().message
+                    null -> state.error = "рабочее дерево недоступно"
+                }
+            } finally { state.reading = false }
+        }
+    }
     state.pick = { if (resolveProject == null && imageTypes.isEmpty() && !allowPdf) device() else chooseSource = true }
     if (chooseSource) ChatAttachmentSource(
         onProject = resolveProject?.let { { chooseSource = false; chooseProject = true } },
@@ -256,6 +287,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
         onDismiss = { chooseSource = false },
         onImage = if (imageTypes.isNotEmpty()) ({ chooseSource = false; launcher.launch(imageTypes.toTypedArray()) }) else null,
         onPdf = if (allowPdf) ({ chooseSource = false; launcher.launch(arrayOf(ChatPdf.MEDIA_TYPE)) }) else null,
+        onCopyDevice = copyDevice?.let { { chooseSource = false; pickImport() } },
     )
     if (chooseProject) ChatProjectPicker(state, allowProjectReferences, onClose = { chooseProject = false })
     return state
@@ -267,12 +299,16 @@ internal fun projectFileReference(place: ChatProjectFiles, tree: com.dpsmpx.dpai
     return tree.list(FileNames.parent(path)).then { entries ->
         val entry = entries.firstOrNull { !it.dir && it.name == FileNames.name(path) }
             ?: return@then Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "файл недоступен в рабочем дереве", path)
-        val root = com.dpsmpx.dpai.core.serialization.CanonicalJson.write(com.dpsmpx.dpai.core.serialization.JsonString(place.root))
-        val name = com.dpsmpx.dpai.core.serialization.CanonicalJson.write(com.dpsmpx.dpai.core.serialization.JsonString(path))
-        Outcome.success(ChatFileAttachments.Entry(path,
-            "Ссылка на существующий файл, не снимок содержимого. Корень рабочего дерева: $root. Относительный путь: $name. Размер при выборе: ${entry.size} байт. Прочитай нужные части штатными инструментами CLI только в этом дереве; если дерево или файл недоступны, сообщи об этом, не подменяй другим файлом.",
-            place.revision, reference = true))
+        Outcome.success(cliFileReference(place, path, entry.size))
     }
+}
+
+internal fun cliFileReference(place: ChatProjectFiles, path: String, size: Long): ChatFileAttachments.Entry {
+    val root = com.dpsmpx.dpai.core.serialization.CanonicalJson.write(com.dpsmpx.dpai.core.serialization.JsonString(place.root))
+    val name = com.dpsmpx.dpai.core.serialization.CanonicalJson.write(com.dpsmpx.dpai.core.serialization.JsonString(path))
+    return ChatFileAttachments.Entry(path,
+        "Ссылка на существующий файл, не снимок содержимого. Корень рабочего дерева: $root. Относительный путь: $name. Размер при выборе: $size байт. Прочитай нужные части штатными инструментами CLI только в этом дереве; если дерево или файл недоступны, сообщи об этом, не подменяй другим файлом.",
+        place.revision, reference = true)
 }
 
 internal fun verifyBoundChatReferences(context: Context, place: ChatProjectFiles,

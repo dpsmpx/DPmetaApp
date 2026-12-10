@@ -94,6 +94,37 @@ class ChatFileAttachmentsTest {
         for (invalid in listOf("src/folder", "src/missing", "src/.env", "../src/large.txt", "/src/large.txt", "other/large.txt")) {
             assertIs<Outcome.Failure>(projectFileReference(scoped, tree, invalid))
         }
+        // Импорт создаёт отдельную копию только в разрешённой области.
+        val imported = linkedMapOf<String, ByteArray>()
+        val destination = object : com.dpsmpx.dpai.files.FileTree {
+            override fun list(dir: String): Outcome<List<com.dpsmpx.dpai.files.FileEntry>> =
+                Outcome.success(imported.keys.map { it.substringBefore('/') }.distinct().map {
+                    com.dpsmpx.dpai.files.FileEntry(it, true, 0, 1)
+                })
+            override fun read(path: String, maxBytes: Long): Outcome<ByteArray> = error("импорт не читает старый файл")
+            override fun write(path: String, bytes: ByteArray): Outcome<com.dpsmpx.dpai.files.FileMeta> {
+                imported[path] = bytes.copyOf()
+                return Outcome.success(com.dpsmpx.dpai.files.FileMeta(bytes.size.toLong(), 1))
+            }
+            override fun delete(path: String): Outcome<Unit> = error("импорт не удаляет файлы")
+        }
+        val binary = com.dpsmpx.dpai.chatui.ChatDocument("data.bin", byteArrayOf(0, 1, -1))
+        val folder = "dpai-chat-import-test"
+        val copied = copyCliDeviceFile(place, destination, binary, folder, emptyList()).valueOrNull()!!
+        assertEquals("$folder/data.bin", copied.name)
+        assertTrue(copied.reference)
+        assertEquals(place.revision, copied.projectRevision)
+        assertTrue(imported.getValue(copied.name).contentEquals(binary.bytes))
+        assertIs<Outcome.Failure>(copyCliDeviceFile(place, destination, binary, folder, emptyList()))
+        assertIs<Outcome.Failure>(copyCliDeviceFile(scoped, destination, binary, "dpai-chat-import-other", emptyList()))
+        for (invalid in listOf("../bad", ".env", "private.key", "a/b")) {
+            assertIs<Outcome.Failure>(copyCliDeviceFile(place, destination, binary.copy(name = invalid), "dpai-chat-import-other", emptyList()))
+        }
+        assertIs<Outcome.Failure>(copyCliDeviceFile(place, destination, binary.copy(bytes = ByteArray(CLI_DEVICE_IMPORT_BYTES.toInt() + 1)), "dpai-chat-import-other", emptyList()))
+        assertIs<Outcome.Failure>(copyCliDeviceFile(place, destination, binary, "dpai-chat-import-other",
+            listOf(ChatFileAttachments.Entry("old.txt", "a".repeat(2000)))))
+        assertEquals(1, imported.size)
+
         val staged = ChatFileAttachments(2000)
         val fromProject = ChatFileAttachments.Entry("a.kt", "val a = 1", place.revision)
         staged.add(Outcome.success(fromProject))

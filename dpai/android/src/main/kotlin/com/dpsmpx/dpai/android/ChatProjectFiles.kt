@@ -43,12 +43,26 @@ internal data class ChatProjectFiles(val project: ProjectEntry, val target: Targ
         }
     }
 
-    private fun <T> open(context: Context, use: (FileTree) -> Outcome<T>): Outcome<T> {
+    /** Явный перенос только под блокировкой записи исходной сессии. */
+    fun importDevice(context: Context, model: DemoModel, session: SessionId, task: TaskId,
+                     file: com.dpsmpx.dpai.chatui.ChatDocument, existing: List<ChatFileAttachments.Entry>): Outcome<ChatFileAttachments.Entry> =
+        model.workspaceAccess(project, location, true) {
+            when (val current = Companion.session(context, model, session, task)) {
+                is Outcome.Failure -> current
+                is Outcome.Success -> if (current.value.revision != revision) {
+                    Outcome.failure(DiagCode.STATE_CONFLICT, "проект, target или профиль изменились; выберите файл заново")
+                } else open(context, writable = true) { tree ->
+                    copyCliDeviceFile(this, tree, file, "dpai-chat-import-" + java.util.UUID.randomUUID(), existing)
+                }
+            }
+        }
+
+    private fun <T> open(context: Context, writable: Boolean = false, use: (FileTree) -> Outcome<T>): Outcome<T> {
         val tree: FileTree = if (target.inApp) {
             val relative = WorkspacePaths.homeRelative(target, root)
                 ?: return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "папка вне домашнего дерева Linux")
             SubTree(GuestPaths.homeTree(context), relative)
-        } else when (val result = Controller.get(context.filesDir).pcFiles(target, root, writable = false)) {
+        } else when (val result = Controller.get(context.filesDir).pcFiles(target, root, writable = writable)) {
             is Outcome.Failure -> return result
             is Outcome.Success -> result.value
         }
