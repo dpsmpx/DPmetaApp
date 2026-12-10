@@ -23,6 +23,9 @@ import java.nio.charset.CharacterCodingException
 /** Прочитанный документ; [fromLastKnownGood] — основная версия была испорчена или недописана. */
 data class StoredDocument(val content: JsonObject, val hash: ContentHash, val fromLastKnownGood: Boolean)
 
+/** Ревизия включает исходные байты всех трёх версий, не только читаемый JSON. */
+data class RecoveryReview(val revision: String, val content: JsonObject)
+
 /**
  * Документы «ключ → JSON» с атомарной заменой и last known good (D-24;
  * ТЗ, §5.1, §71).
@@ -129,6 +132,100 @@ class DocumentStore(private val vfs: Vfs, private val dir: String) {
         }
     }
 
+    private data class RecoverySource(val review: RecoveryReview, val versions: List<ByteArray?>)
+
+    /** Только чтение: возвращаем старую версию для сверки человеком, не продвигаем её. */
+    fun reviewLastKnownGood(key: String): Outcome<RecoveryReview> = synchronized(lock) {
+        when (val source = recoverySource(key)) {
+            is Outcome.Failure -> source
+            is Outcome.Success -> Outcome.success(source.value.review)
+        }
+    }
+
+    private fun recoverySource(key: String): Outcome<RecoverySource> {
+        checkKey(key)?.let { return it }
+        val main = Vfs.join(dir, key)
+        return try {
+            val versions = listOf(main, "$main$TMP", "$main$PREV").map { path ->
+                if ((vfs.size(path) ?: 0L) > MAX_RECOVERY_BYTES.toLong())
+                    return Outcome.failure(DiagCode.JSON_TOO_LARGE, "версия слишком велика для ручной сверки", key)
+                val bytes = vfs.read(path)
+                if (bytes != null && bytes.size > MAX_RECOVERY_BYTES)
+                    return Outcome.failure(DiagCode.JSON_TOO_LARGE, "версия слишком велика для ручной сверки", key)
+                bytes
+            }
+            val previous = decode(versions[2])
+            if (decode(versions[0]) != null || decode(versions[1]) != null || previous == null) {
+                Outcome.failure(DiagCode.STATE_CONFLICT, "нет однозначной прежней читаемой версии", key)
+            } else {
+                val revision = Hashing.sha256(key + "\n" + versions.joinToString("\n") {
+                    it?.let { bytes -> Hashing.sha256(bytes).hex } ?: "-"
+                }).hex
+                Outcome.success(RecoverySource(RecoveryReview(revision, previous.first), versions))
+            }
+        } catch (e: IOException) {
+            Outcome.failure(Diagnostic.fromThrowable(DiagCode.STORAGE_IO_FAILED, "сверка версий не удалась", e, key))
+        }
+    }
+
+    /**
+     * Явное завершение сверки: сначала неизменяемая копия всех исходных байтов,
+     * затем новая версия. Не вызываем promoteReadable: прежняя версия ни в
+     * одной промежуточной точке не должна стать текущей.
+     * Ревизия защищает от смены даже нечитаемой основной версии после просмотра.
+     */
+    fun replaceLastKnownGood(key: String, revision: String, replacement: JsonObject): Outcome<ContentHash> = synchronized(lock) {
+        val source = when (val read = recoverySource(key)) {
+            is Outcome.Failure -> return@synchronized read
+            is Outcome.Success -> read.value
+        }
+        if (revision != source.review.revision)
+            return@synchronized Outcome.failure(DiagCode.STATE_CONFLICT, "версии изменились; повторите сверку", key)
+        if (!withinDepth(replacement, JsonParser.Limits().maxDepth - 1))
+            return@synchronized Outcome.failure(DiagCode.JSON_TOO_DEEP, "документ глубже предела чтения", key)
+        val (bytes, hash) = try {
+            encode(replacement)
+        } catch (_: CharacterCodingException) {
+            return@synchronized Outcome.failure(DiagCode.JSON_SYNTAX, "некорректная строка Unicode", key)
+        }
+        if (bytes.size > MAX_RECOVERY_BYTES)
+            return@synchronized Outcome.failure(DiagCode.JSON_TOO_LARGE, "замена слишком велика для ручной сверки", key)
+        val main = Vfs.join(dir, key)
+        val archive = "$main.recovery-$revision"
+        try {
+            vfs.mkdirs(archive)
+            vfs.fsyncDir(dir)
+            for ((index, name) in listOf("main", "tmp", "prev").withIndex()) {
+                val original = source.versions[index] ?: continue
+                val path = Vfs.join(archive, name)
+                val saved = vfs.read(path)
+                if (saved != null && !saved.contentEquals(original))
+                    return@synchronized Outcome.failure(DiagCode.STATE_CONFLICT, "архив сверки не совпадает; исходник не изменён", key)
+                if (saved == null) {
+                    vfs.write("$path.part", original)
+                    vfs.fsync("$path.part")
+                    vfs.rename("$path.part", path)
+                }
+                vfs.fsync(path)
+            }
+            vfs.fsyncDir(archive)
+            // Повторная сверка непосредственно перед заменой; не трогаем .prev.
+            val current = when (val read = recoverySource(key)) {
+                is Outcome.Failure -> return@synchronized read
+                is Outcome.Success -> read.value
+            }
+            if (current.review.revision != revision)
+                return@synchronized Outcome.failure(DiagCode.STATE_CONFLICT, "версии изменились; исходник не заменён", key)
+            vfs.write("$main$TMP", bytes)
+            vfs.fsync("$main$TMP")
+            vfs.rename("$main$TMP", main)
+            vfs.fsyncDir(dir)
+            Outcome.success(hash)
+        } catch (e: IOException) {
+            Outcome.failure(Diagnostic.fromThrowable(DiagCode.STORAGE_IO_FAILED, "сверка не завершена", e, key))
+        }
+    }
+
     /**
      * Удалить документ со всеми версиями. Сначала прежняя и недописанная,
      * основная — последней: прерванное удаление оставляет документ
@@ -196,6 +293,7 @@ class DocumentStore(private val vfs: Vfs, private val dir: String) {
         const val VERSION = 1
         private const val TMP = ".tmp"
         private const val PREV = ".prev"
+        private const val MAX_RECOVERY_BYTES = 2 * 1024 * 1024
         private val KEY = Regex("[a-z0-9][a-z0-9_-]{0,63}")
 
         /** С учётом внешнего конверта; остановка до рекурсии канонического writer. */

@@ -156,6 +156,8 @@ class ControlApiTest {
         assertTrue("из dpai" in CanonicalJson.write(state.body))
         assertFalse(""""usage"""" in CanonicalJson.write(state.body), "ходов не было — расхода нет, а не нули")
         assertEquals(400, call(api, "POST", "/v1/commands", token, """{"command":"task.hold","task":"${task.value}","лишнее":1}""").status, "лишнее поле — отказ")
+        val recovery = Command.AcknowledgeQueueRecovery(ids.next(IdKinds.SESSION), "b".repeat(64))
+        assertEquals(403, call(api, "POST", "/v1/commands", token, CanonicalJson.write(CommandCodec.encode(recovery, confirmed = true))).status)
         val cancel = CanonicalJson.write(CommandCodec.encode(Command.Cancel(task)))
         assertEquals(409, call(api, "POST", "/v1/commands", token, cancel).status, "опасное без --yes")
         val done = call(api, "POST", "/v1/commands", token, CanonicalJson.write(CommandCodec.encode(Command.Cancel(task), confirmed = true)))
@@ -308,6 +310,7 @@ class ControlApiTest {
             Command.SendToSession(s, "потом", afterCurrent = true),
             Command.SendToSession(s, "ссылка", afterCurrent = true, fileBinding = com.dpsmpx.dpai.contexts.CliFileBinding("a".repeat(64), listOf("src/large.log"))),
             Command.WithdrawQueuedMessage(s, "a".repeat(64), 1),
+            Command.AcknowledgeQueueRecovery(s, "b".repeat(64)),
             Command.AnswerChatPoll(s, poll, 1, null), Command.AnswerChatPoll(s, poll, null, "Свой вариант"),
             Command.SetNearPercent(ids.next(IdKinds.SUBSCRIPTION), 90), Command.SetTargetEnabled(ids.next(IdKinds.TARGET), false),
             Command.SetSlotEnabled(ids.next(IdKinds.ACCOUNT), true), Command.SetSessionLimit(4), Command.SetSessionLimit(null),

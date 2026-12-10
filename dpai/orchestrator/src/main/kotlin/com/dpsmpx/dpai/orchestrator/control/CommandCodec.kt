@@ -104,6 +104,7 @@ object CommandCodec {
             is Command.WithdrawQueuedMessage -> {
                 id("session", c.session); str("revision", c.revision); f["index"] = JsonNumber.of(c.index)
             }
+            is Command.AcknowledgeQueueRecovery -> { id("session", c.session); str("revision", c.revision) }
             is Command.SetNearPercent -> { id("subscription", c.subscription); f["percent"] = JsonNumber.of(c.percent) }
             is Command.SetRotation -> { id("subscription", c.subscription); f["allowed"] = JsonBool(c.allowed) }
             is Command.MoveTask -> { id("task", c.task); id("target", c.target) }
@@ -245,6 +246,9 @@ object CommandCodec {
             }
             "session.withdraw-queued" -> session()?.let { id ->
                 f.string("revision")?.let { revision -> f.int("index")?.let { index -> Command.WithdrawQueuedMessage(id, revision, index, key) } }
+            }
+            "session.acknowledge-queue-recovery" -> session()?.let { id ->
+                f.string("revision")?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }?.let { Command.AcknowledgeQueueRecovery(id, it, key) }
             }
             "subscription.near-percent" -> f.string("subscription")?.let { IdKinds.SUBSCRIPTION.parse(it).valueOrNull() }
                 ?.let { s -> f.int("percent")?.let { Command.SetNearPercent(s, it, key) } }

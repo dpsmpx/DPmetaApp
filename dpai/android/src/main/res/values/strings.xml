@@ -439,6 +439,19 @@
     <string name="cli_queue_bound_files">Живых ссылок: %1$d. Для нового выбора отмените отправку.</string>
     <string name="cli_queue_problem">Очередь недоступна</string>
     <string name="cli_queue_unavailable">Очередь не прочитана или изменилась. Автоматическая отправка остановлена, исходный документ сохранён. Нужна проверка данных очереди.</string>
+    <plurals name="cli_queue_recovery_summary">
+        <item quantity="one">Прежняя читаемая копия (%1$d сообщение). Она может содержать уже отправленные или отменённые запросы.</item>
+        <item quantity="few">Прежняя читаемая копия (%1$d сообщения). Она может содержать уже отправленные или отменённые запросы.</item>
+        <item quantity="many">Прежняя читаемая копия (%1$d сообщений). Она может содержать уже отправленные или отменённые запросы.</item>
+        <item quantity="other">Прежняя читаемая копия (%1$d сообщения). Она может содержать уже отправленные или отменённые запросы.</item>
+    </plurals>
+    <string name="cli_queue_recovery_links">Живые ссылки: %1$d. Выберите их заново, если нужен новый запрос.</string>
+    <string name="cli_queue_recovery_copy">Скопировать текст в черновик</string>
+    <string name="cli_queue_recovery_wait">Завершите или остановите текущий ход перед сверкой.</string>
+    <string name="cli_queue_recovery_archive">Архивировать и открыть пустую очередь</string>
+    <string name="cli_queue_recovery_unreadable">Читаемой прежней копии нет или формат неизвестен. Исходные данные не изменены.</string>
+    <string name="cli_queue_recovery_title">Завершить сверку очереди?</string>
+    <string name="cli_queue_recovery_confirm">Все исходные версии будут сохранены в локальном архиве, а активная очередь станет пустой. Старые сообщения не будут отправлены автоматически. Черновик останется.</string>
     <string name="cli_queue_withdraw">Отменить отправку</string>
     <string name="cli_queue_close">Закрыть</string>
     <string name="api_task_review_route">Независимая API-модель</string>

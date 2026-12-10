@@ -20,6 +20,9 @@ import com.dpsmpx.dpai.core.serialization.JsonValue
 data class QueuedMessage(val text: String, val at: Timestamp, val model: String? = null, val effort: String? = null,
                          val id: OperationId? = null, val fileBinding: CliFileBinding? = null)
 
+/** Только для сверки человеком, не активная очередь. */
+data class QueueRecoveryReview(val revision: String, val messages: List<QueuedMessage>)
+
 /**
  * Очередь сообщений задачи — документ `dpai.task-queued` v2/v3 (D-60): ход
  * не прерывается, сообщения уходят в ту же сессию после него;

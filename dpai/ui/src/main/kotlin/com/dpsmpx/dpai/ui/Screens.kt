@@ -106,6 +106,7 @@ data class SessionScreen(
     /** Рабочий проект этой переписки, независимо от выбранного проекта студии. */
     val project: com.dpsmpx.dpai.core.ids.ProjectId? = null,
     val queueUnavailable: Boolean = false,
+    val queueRecovery: com.dpsmpx.dpai.orchestrator.QueueRecoveryReview? = null,
 )
 
 /** Состояние сессии одним знаком в заголовке окна (D-61): идёт, готово, ошибка или ждёт. */

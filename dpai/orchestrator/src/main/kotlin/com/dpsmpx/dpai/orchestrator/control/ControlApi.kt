@@ -251,6 +251,9 @@ class ControlApi(
             is Outcome.Success -> p.value
         }
         val c = parsed.command
+        if (c is Command.AcknowledgeQueueRecovery) {
+            return error(403, DiagCode.OPERATION_NOT_ALLOWED, "сверка очереди подтверждается только в приложении")
+        }
         if (c is Command.AddTaskPlan) {
             return error(403, DiagCode.OPERATION_NOT_ALLOWED, "план создаётся после предпросмотра в приложении")
         }
