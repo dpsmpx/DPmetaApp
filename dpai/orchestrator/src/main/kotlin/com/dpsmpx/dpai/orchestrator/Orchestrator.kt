@@ -392,6 +392,7 @@ class Orchestrator(
     private val queuedOf = java.util.concurrent.ConcurrentHashMap<TaskId, List<QueuedMessage>>()
     // Недоступная очередь — не пустая: не доставляем и не заменяем её до сверки.
     private val unavailableQueues = java.util.concurrent.ConcurrentHashMap<TaskId, String>()
+    private val queueRecoveryReviews = java.util.concurrent.ConcurrentHashMap<TaskId, QueueRecoveryReview>()
 
     /** Фоновые команды прошлых сессий задач (D-66); дальше — из документа `background`. */
     private val backgroundOf = java.util.concurrent.ConcurrentHashMap<TaskId, List<BackgroundJob>>()
@@ -3755,6 +3756,7 @@ class Orchestrator(
             }
             is Command.AnswerChatPoll -> record(command, provenance) { answerChatPoll(command) }
             is Command.WithdrawQueuedMessage -> record(command, provenance) { withdrawQueued(command.session, command.revision, command.index) }
+            is Command.AcknowledgeQueueRecovery -> record(command, provenance) { acknowledgeQueueRecovery(command.session, command.revision) }
             is Command.SetNearPercent -> record(command, provenance) {
                 when (val r = accountsLogic.setNearPercent(accounts, command.subscription, command.percent, clock.now())) {
                     is Outcome.Failure -> r
@@ -4617,6 +4619,10 @@ class Orchestrator(
         if (task in unavailableQueues.keys) emptyList() else queuedOf[task].orEmpty()
 
     private fun markQueueUnavailable(task: TaskId, failure: Outcome.Failure) {
+        val review = documents?.reviewLastKnownGood(docKey("queued", task))?.valueOrNull()
+        val messages = review?.let { QueuedMessages.fromJson(it.content).valueOrNull() }
+        if (review != null && messages != null) queueRecoveryReviews[task] = QueueRecoveryReview(review.revision, messages)
+        else queueRecoveryReviews.remove(task)
         val message = failure.errors.joinToString("; ") { it.code.name + ": " + it.message }
         if (unavailableQueues.put(task, message) != message) {
             problems += Diagnostic.of(DiagCode.STORAGE_CORRUPTED,
@@ -4640,6 +4646,7 @@ class Orchestrator(
             is Outcome.Failure -> markQueueUnavailable(task, result)
             is Outcome.Success -> {
                 unavailableQueues.remove(task)
+                queueRecoveryReviews.remove(task)
                 queuedOf[task] = result.value
             }
         }
@@ -4674,6 +4681,37 @@ class Orchestrator(
             record.task in unavailableQueues.keys
     }
 
+    /** Снимок для интерфейса уже прочитан потоком контура; UI не обращается к диску. */
+    fun queueRecoveryFor(session: SessionId): QueueRecoveryReview? {
+        val record = sessions.sessions[session] ?: return null
+        return queueRecoveryReviews[record.task]?.takeIf {
+            record.apiModel == null && queueUnavailableFor(session)
+        }
+    }
+
+    /** Только явная сверка: прежние сообщения архивируются, но не становятся активными. */
+    private fun acknowledgeQueueRecovery(session: SessionId, revision: String): Outcome<Unit> {
+        val record = sessions.sessions[session] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой сессии")
+        val task = record.task
+        if (record.apiModel != null || record.review != null || lastWork(task)?.id != session ||
+            tasks.tasks[task]?.archived != false || turnRunning(task))
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "сверка доступна только в свободной последней рабочей CLI-сессии")
+        val review = queueRecoveryFor(session)
+        if (review == null || review.revision != revision)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "очередь изменилась; откройте сверку снова")
+        val store = documents ?: return Outcome.failure(DiagCode.STORAGE_UNAVAILABLE, "хранилище недоступно")
+        val saved = store.replaceLastKnownGood(docKey("queued", task), revision, QueuedMessages.toJson(emptyList()))
+        if (saved is Outcome.Failure) {
+            markQueueUnavailable(task, saved)
+            return saved
+        }
+        queuedOf[task] = emptyList()
+        unavailableQueues.remove(task)
+        queueRecoveryReviews.remove(task)
+        say(task, ChatRole.EVENT, "сверка очереди завершена: исходные версии сохранены, автоматическая отправка отменена", session)
+        return Outcome.success(Unit)
+    }
+
     private fun setQueued(task: TaskId, list: List<QueuedMessage>): Outcome<Unit> {
         // Не перезаписываем неизвестный, устаревший или нечитаемый документ.
         val existing = checkedQueued(task)
@@ -4685,6 +4723,7 @@ class Orchestrator(
         }
         queuedOf[task] = list
         unavailableQueues.remove(task)
+        queueRecoveryReviews.remove(task)
         return saved
     }
 

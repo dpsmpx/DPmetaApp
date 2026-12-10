@@ -25,6 +25,8 @@ data class QueuedMessage(val text: String, val at: Timestamp, val model: String?
  * не прерывается, сообщения уходят в ту же сессию после него;
  * последние [MAX].
  */
+data class QueueRecoveryReview(val revision: String, val messages: List<QueuedMessage>)
+
 object QueuedMessages {
     const val FORMAT = "dpai.task-queued"
     const val VERSION = 3

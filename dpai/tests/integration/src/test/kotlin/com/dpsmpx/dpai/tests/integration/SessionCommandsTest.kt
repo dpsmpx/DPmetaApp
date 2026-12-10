@@ -284,6 +284,40 @@ class SessionCommandsTest {
     }
 
     @Test
+    fun recoveredQueueCanBeReviewedAndArchivedWithoutReplayingMessages() {
+        scenario = MockScenario.SLOW_OUTPUT
+        val (first, _) = boot()
+        val task = first.addTask("долгая", "цель").valueOrNull()!!
+        first.tick()
+        val session = sessionsOf(first, task).single().id
+        assertEquals(OperationStatus.SUCCEEDED, first.run(Command.SendToSession(session, "старый вопрос", afterCurrent = true)).status)
+        assertEquals(OperationStatus.SUCCEEDED, first.run(Command.WithdrawQueuedMessage(session, QueuedMessages.revision(first.queued(task)), 0)).status)
+        val primary = dir.resolve("docs").resolve("queued-${task.value.lowercase()}")
+        java.nio.file.Files.writeString(primary, "broken")
+        val (restored, runner) = boot()
+        val review = restored.queueRecoveryFor(session)!!
+        assertEquals(listOf("старый вопрос"), review.messages.map { it.text })
+        assertTrue(restored.queued(task).isEmpty())
+        assertFalse(restored.run(Command.AcknowledgeQueueRecovery(session, review.revision)).status == OperationStatus.SUCCEEDED)
+        assertEquals("broken", java.nio.file.Files.readString(primary))
+        scenario = MockScenario.SUCCESS
+        advance(restored, runner, 4)
+        assertEquals(1, sessionsOf(restored, task).size)
+        assertEquals(DiagCode.STATE_CONFLICT, restored.run(Command.AcknowledgeQueueRecovery(session, "0".repeat(64))).diagnostics.single().code)
+        assertEquals(OperationStatus.SUCCEEDED, restored.run(Command.AcknowledgeQueueRecovery(session, review.revision)).status)
+        assertFalse(restored.queueUnavailableFor(session))
+        assertEquals(null, restored.queueRecoveryFor(session))
+        val archive = primary.resolveSibling(primary.fileName.toString() + ".recovery-" + review.revision)
+        assertEquals("broken", java.nio.file.Files.readString(archive.resolve("main")))
+        val (again, nextRunner) = boot()
+        assertTrue(again.queued(task).isEmpty())
+        assertFalse(again.queueUnavailableFor(session))
+        advance(again, nextRunner, 2)
+        assertFalse(again.chat(task).any { it.role == ChatRole.USER && "старый вопрос" in it.text })
+        assertEquals(1, sessionsOf(again, task).size)
+    }
+
+    @Test
     fun withdrawnMessageSurvivesRestartOnlyAsAnEventAndNeverReachesTheNextTurn() {
         scenario = MockScenario.SLOW_OUTPUT
         val (first, _) = boot()

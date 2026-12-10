@@ -197,6 +197,15 @@ sealed interface Command {
         override val operation: String get() = "session.withdraw-queued"
     }
 
+    /** Подтверждённая сверка прежней очереди; не отправляет её содержимое. */
+    data class AcknowledgeQueueRecovery(
+        val session: com.dpsmpx.dpai.core.ids.SessionId,
+        val revision: String,
+        override val key: String? = null,
+    ) : Command {
+        override val operation: String get() = "session.acknowledge-queue-recovery"
+    }
+
     /**
      * Перенести задачу на слот [target] (D-66): следующий ход — там, свежей
      * сессией с handoff, перепиской и фоновыми процессами; идущий ход не
