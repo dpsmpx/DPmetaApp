@@ -189,6 +189,7 @@ data class ProjectConfig(
     /** Место файлов API-задачи может работать без CLI-аккаунта. */
     val apiTarget: TargetSlot? = null,
     val economy: com.dpsmpx.dpai.tasks.TaskEconomy = com.dpsmpx.dpai.tasks.TaskEconomy.DEFAULT,
+    val chatFileReferences: ((TaskId, com.dpsmpx.dpai.git.Worktree, ContextProfile, com.dpsmpx.dpai.contexts.CliFileBinding) -> Outcome<Unit>)? = null,
 )
 
 /**
@@ -389,6 +390,8 @@ class Orchestrator(
 
     /** Сообщения в сессию, ждущие конца хода (D-60); дальше — из документа `queued`. */
     private val queuedOf = java.util.concurrent.ConcurrentHashMap<TaskId, List<QueuedMessage>>()
+    // Недоступная очередь — не пустая: не доставляем и не заменяем её до сверки.
+    private val unavailableQueues = java.util.concurrent.ConcurrentHashMap<TaskId, String>()
 
     /** Фоновые команды прошлых сессий задач (D-66); дальше — из документа `background`. */
     private val backgroundOf = java.util.concurrent.ConcurrentHashMap<TaskId, List<BackgroundJob>>()
@@ -456,7 +459,13 @@ class Orchestrator(
     private fun loadTaskDocuments(store: DocumentStore) {
         // Очереди сообщений (D-60) — и у завершённых задач: сообщение их продолжит.
         for (t in tasks.tasks.values.filter { !it.archived }) {
-            storedDocument(store, docKey("queued", t.id))?.let { d -> QueuedMessages.fromJson(d.content).valueOrNull()?.takeIf { it.isNotEmpty() }?.let { queuedOf[t.id] = it } }
+            when (val queue = readQueued(store, t.id)) {
+                is Outcome.Success -> {
+                    problems += queue.warnings
+                    if (queue.value.isNotEmpty()) queuedOf[t.id] = queue.value
+                }
+                is Outcome.Failure -> markQueueUnavailable(t.id, queue)
+            }
         }
         for (t in tasks.tasks.values.filter { !it.terminal }) {
             storedDocument(store, docKey("context", t.id))?.let { d ->
@@ -2396,10 +2405,21 @@ class Orchestrator(
             "Профиль: ${profile.mode}, ревизия ${profile.revision}. HEAD: ${head ?: "UNKNOWN"}; root: ${path ?: "UNKNOWN"}. Снимок файлов не атомарен.")
         val previous = contextOf[task] ?: storedContext(task)
         val handoff = handoffs.latest(task).takeIf { pollReply == null }
+        val binding = handoff?.fileBinding
+        if (binding != null) {
+            val checked = checkFileBinding(task, profile, binding)
+            if (checked is Outcome.Failure) return Outcome.failure(Diagnostic.error(DiagCode.STATE_CONFLICT,
+                "живые ссылки недоступны; выберите файлы заново").withCauses(checked.errors))
+        }
+        val handoffSource = handoff?.asSource(workingSet)?.let { source ->
+            if (binding == null) source else source.copy(content = source.content + "\n" +
+                "Явно приложенные живые ссылки (не снимки): прочитай нужные части только в текущем рабочем дереве.\n" +
+                binding.paths.joinToString("\n") { com.dpsmpx.dpai.core.serialization.CanonicalJson.write(JsonString(it)) })
+        }
         // Свежая сессия после прошлых (другой слот, перенос, контрольная точка — D-66): переписка и фоновые процессы.
         val fresh = workingSet && sessions.sessions.values.count { it.task == task } > 1
         val carried = if (fresh) listOfNotNull(transcriptSource(task), backgroundSource(task)) else emptyList()
-        val sources = config.sources(task) + material + stamp + listOfNotNull(environment(), handoff?.asSource(workingSet), toolOf[task],
+        val sources = config.sources(task) + material + stamp + listOfNotNull(environment(), handoffSource, toolOf[task],
             codeMapSource(task), agentContext(task, record.policy.apiRole.name, 6_000)) + carried
         val out = ContextAssembler.assemble(
             previous?.id ?: ids.next(IdKinds.CONTEXT), task, config.project, objective, pollReply ?: handoff?.nextAction, sources, clock.now(), previous, profile.policy(policy),
@@ -3428,6 +3448,10 @@ class Orchestrator(
     /** Ход прерван: handoff, прежняя сессия снята, задача ждёт продолжения (сценарий V1 2). */
     private fun handOff(task: TaskId, session: SessionId, by: HandoffReason? = null, next: String? = null) {
         writeHandoff(task, session, by, next)
+        completeHandoff(task, session)
+    }
+
+    private fun completeHandoff(task: TaskId, session: SessionId) {
         commitSessions(sessionsLogic.transition(sessions, session, SessionState.CANCELLED, clock.now(), DiagCode.SESSION_HANDED_OFF).valueOrNull().orEmpty())
         releaseLease(session)
         releaseTree(task, session)
@@ -3439,7 +3463,8 @@ class Orchestrator(
      * умолчанию — по коду остановки хода; от человека — своя, и ключ
      * уникален: второй запрос в ту же сессию — второй handoff, а не повтор.
      */
-    private fun writeHandoff(task: TaskId, session: SessionId, by: HandoffReason?, next: String?): Handoff {
+    private fun writeHandoff(task: TaskId, session: SessionId, by: HandoffReason?, next: String?,
+                             fileBinding: com.dpsmpx.dpai.contexts.CliFileBinding? = null): Handoff? {
         val s = sessions.sessions.getValue(session)
         val bundle = contextOf[task]
         val modified = treePath(task)?.let(::changedFiles).orEmpty()
@@ -3464,10 +3489,12 @@ class Orchestrator(
             modifiedFiles = modified,
             commit = mergesState.commits[task]?.commit, branch = treeOf[task]?.let { worktrees.worktrees[it]?.branch },
             workspace = treePath(task), createdAt = clock.now(),
-            relevantFiles = relevantFiles(task, modified), summary = workingOf[task]?.summary,
+            relevantFiles = relevantFiles(task, modified), summary = workingOf[task]?.summary, fileBinding = fileBinding,
         )
+        // Ссылки не переходят в новый ход, пока их структурированная привязка не записана.
+        if (fileBinding != null && (documents == null || saveTaskDocument("handoff", task, handoff.toJson()) is Outcome.Failure)) return null
         handoffs.create(handoff)
-        saveTaskDocument("handoff", task, handoff.toJson())
+        if (fileBinding == null) saveTaskDocument("handoff", task, handoff.toJson())
         recordAgentMessage(task, AgentMessageFields(AgentMessageType.IMPLEMENTATION_RESULT, AgentMessageStatus.INCOMPLETE,
             sender = session.value, origin = Origin.MODEL, data = JsonObject.of("reason" to JsonString(handoff.reason.name),
                 "files" to JsonArray(modified.map { JsonString(TaskCommunication.clean(it, 160)) })),
@@ -3723,7 +3750,8 @@ class Orchestrator(
                 } ?: Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой сессии", "session ${command.session}")
             }
             is Command.SendToSession -> record(command, provenance) {
-                sendToSession(command.session, command.text, command.model, command.effort, command.fresh, afterCurrent = command.afterCurrent)
+                sendToSession(command.session, command.text, command.model, command.effort, command.fresh,
+                    afterCurrent = command.afterCurrent, fileBinding = command.fileBinding)
             }
             is Command.AnswerChatPoll -> record(command, provenance) { answerChatPoll(command) }
             is Command.WithdrawQueuedMessage -> record(command, provenance) { withdrawQueued(command.session, command.revision, command.index) }
@@ -4025,7 +4053,7 @@ class Orchestrator(
      * в очередь задачи до конца хода, свежая сессия — отказ (D-60).
      */
     fun sendToSession(session: SessionId, text: String?, model: String?, effort: String?, fresh: Boolean, echo: Boolean = true,
-                      afterCurrent: Boolean? = null): Outcome<TaskState> {
+                      afterCurrent: Boolean? = null, fileBinding: com.dpsmpx.dpai.contexts.CliFileBinding? = null): Outcome<TaskState> {
         val s = sessions.sessions[session] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой сессии", "session $session")
         if (s.apiModel != null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "API-сессия требует своего механизма продолжения")
         val task = s.task
@@ -4038,35 +4066,65 @@ class Orchestrator(
         if (s.review != null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "сессия ревью только читает (D-73): запрос — в рабочую сессию задачи", "session $session")
         val last = lastWork(task)!!
         if (last.id != session) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "запрос — в последнюю сессию задачи ${last.id}", "session $session")
+        val pendingMessages = when (val queue = checkedQueued(task)) {
+            is Outcome.Failure -> return queue
+            is Outcome.Success -> queue.value
+        }
         val running = turnRunning(task)
         if (afterCurrent != null && afterCurrent != running) {
             return Outcome.failure(DiagCode.STATE_CONFLICT, "Состояние хода изменилось. Проверьте кнопку и отправьте черновик снова", "session $session")
         }
+        if (fileBinding != null) {
+            if (documents == null || (echo && fileBinding.paths.size > com.dpsmpx.dpai.contexts.CliFileBinding.MAX_MESSAGE_PATHS))
+                return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "нет долговечного хранилища или превышен предел ссылок")
+            val profile = when (val loaded = config.contextProfile()) {
+                is Outcome.Failure -> return loaded
+                is Outcome.Success -> loaded.value
+            }
+            val checked = checkFileBinding(task, profile, fileBinding)
+            if (checked is Outcome.Failure) return checked
+            if (running) {
+                val merged = com.dpsmpx.dpai.contexts.CliFileBinding.merge(pendingMessages.mapNotNull { it.fileBinding } + fileBinding)
+                if (merged is Outcome.Failure) return merged
+            }
+        }
+        // Проверяем параметры до записи очереди, истории и handoff: отказ не должен начать новый ход.
+        val requestedModel = model?.trim()?.ifEmpty { null }
+        val requestedEffort = effort?.trim()?.ifEmpty { null }
+        val currentPolicy = tasks.tasks.getValue(task).policy
+        val requestedPolicy = if (requestedModel == null && requestedEffort == null) null else try {
+            currentPolicy.copy(model = requestedModel ?: currentPolicy.model, effort = requestedEffort ?: currentPolicy.effort)
+        } catch (e: IllegalArgumentException) {
+            return Outcome.failure(DiagCode.VALUE_INVALID, e.message ?: "модель или усилие недопустимы", "task $task")
+        }
         if (running) {
             // Ход не прерывается (D-60): сообщение — в очередь задачи, уйдёт в ту же сессию сразу после хода.
             if (fresh || clean == null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "ход идёт: свежая сессия — после него", "session $session")
-            val list = queued(task)
+            val list = pendingMessages
             if (list.size >= QueuedMessages.MAX) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "очередь сообщений заполнена", "session $session")
-            val saved = setQueued(task, list + QueuedMessage(clean, clock.now(), model?.trim()?.ifEmpty { null }, effort?.trim()?.ifEmpty { null },
-                ids.next(IdKinds.OPERATION)))
+            val saved = setQueued(task, list + QueuedMessage(clean, clock.now(), requestedModel, requestedEffort,
+                ids.next(IdKinds.OPERATION), fileBinding))
             if (saved is Outcome.Failure) return saved
             say(task, ChatRole.EVENT, "в очереди до завершения хода", session)
             return Outcome.success(tasks.tasks.getValue(task).state)
         }
-        reopenForTurn(task)?.let { return it }
         val reason = if (fresh) HandoffReason.TURN_FINISHED else HandoffReason.MANUAL
         val next = clean?.let { "запрос пользователя: $it" } ?: "продолжить работу в свежей сессии с этого места"
+        val prepare: (() -> Outcome<Unit>)? = fileBinding?.let { binding ->
+            {
+                if (writeHandoff(task, last.id, reason, next, binding) == null)
+                    Outcome.failure(DiagCode.STORAGE_IO_FAILED, "привязка файлов не сохранена")
+                else Outcome.success(Unit)
+            }
+        }
+        reopenForTurn(task, beforeCommit = prepare)?.let { return it }
         if (echo) clean?.let { say(task, ChatRole.USER, it, session) }
         if (fresh) say(task, ChatRole.EVENT, "свежая сессия по запросу человека", session)
-        if (!last.terminal) handOff(task, last.id, reason, next) else writeHandoff(task, last.id, reason, next)
-        if (model != null || effort != null) {
-            val t = tasks.tasks.getValue(task)
-            val policy = try {
-                t.policy.copy(model = model?.trim()?.ifEmpty { null } ?: t.policy.model, effort = effort?.trim()?.ifEmpty { null } ?: t.policy.effort)
-            } catch (e: IllegalArgumentException) {
-                return Outcome.failure(DiagCode.VALUE_INVALID, e.message ?: "модель или усилие недопустимы", "task $task")
-            }
-            commitTasks(ok(tasksLogic.setPolicy(tasks, task, policy, clock.now()), "модель запроса").orEmpty())
+        if (fileBinding != null) {
+            if (!last.terminal) completeHandoff(task, last.id)
+        } else if (!last.terminal) handOff(task, last.id, reason, next) else writeHandoff(task, last.id, reason, next)
+        if (requestedPolicy != null) {
+            commitTasks(ok(tasksLogic.setPolicy(tasks, task, requestedPolicy, clock.now()), "модель запроса").orEmpty())
         }
         return Outcome.success(tasks.tasks.getValue(task).state)
     }
@@ -4076,7 +4134,8 @@ class Orchestrator(
      * незанятого состояния — в `READY` или очередь; счётчики сброшены,
      * удержание снято. `null` — получилось, иначе отказ.
      */
-    private fun reopenForTurn(task: TaskId, reason: DiagCode? = null): Outcome.Failure? {
+    private fun reopenForTurn(task: TaskId, reason: DiagCode? = null,
+                              beforeCommit: (() -> Outcome<Unit>)? = null): Outcome.Failure? {
         val t = tasks.tasks.getValue(task)
         val now = clock.now()
         val route: List<Pair<TaskState, com.dpsmpx.dpai.core.state.TransitionMode>> = when (t.state) {
@@ -4108,6 +4167,8 @@ class Orchestrator(
                 }
             }
         }
+        val prepared = beforeCommit?.invoke()
+        if (prepared is Outcome.Failure) return prepared
         commitTasks(es)
         return null
     }
@@ -4552,18 +4613,78 @@ class Orchestrator(
 
 
     /** Очередь сообщений задачи (D-60) — для экрана и доставки. */
-    fun queued(task: TaskId): List<QueuedMessage> = queuedOf[task]
-        ?: documents?.read(docKey("queued", task))?.valueOrNull()?.let { QueuedMessages.fromJson(it.content).valueOrNull() }.orEmpty()
+    fun queued(task: TaskId): List<QueuedMessage> =
+        if (task in unavailableQueues.keys) emptyList() else queuedOf[task].orEmpty()
+
+    private fun markQueueUnavailable(task: TaskId, failure: Outcome.Failure) {
+        val message = failure.errors.joinToString("; ") { it.code.name + ": " + it.message }
+        if (unavailableQueues.put(task, message) != message) {
+            problems += Diagnostic.of(DiagCode.STORAGE_CORRUPTED,
+                "очередь задачи $task недоступна; исходный документ сохранён", causes = failure.errors)
+        }
+    }
+
+    /** Проверяем долговечный снимок перед изменением или доставкой, а не только на экране. */
+    private fun checkedQueued(task: TaskId): Outcome<List<QueuedMessage>> {
+        val store = documents ?: return Outcome.success(queuedOf[task].orEmpty())
+        val result = when (val read = readQueued(store, task)) {
+            is Outcome.Failure -> read
+            is Outcome.Success -> {
+                val cached = queuedOf[task]
+                if (cached != null && cached != read.value) {
+                    Outcome.failure(DiagCode.STATE_CONFLICT, "очередь изменилась вне текущего контура; нужна сверка")
+                } else read
+            }
+        }
+        when (result) {
+            is Outcome.Failure -> markQueueUnavailable(task, result)
+            is Outcome.Success -> {
+                unavailableQueues.remove(task)
+                queuedOf[task] = result.value
+            }
+        }
+        return result
+    }
+
+    private fun readQueued(store: DocumentStore, task: TaskId): Outcome<List<QueuedMessage>> =
+        when (val read = store.read(docKey("queued", task))) {
+            is Outcome.Failure -> read
+            is Outcome.Success -> {
+                if (read.value?.fromLastKnownGood == true) {
+                    Outcome.failure(DiagCode.STORAGE_CORRUPTED,
+                        "восстановлена прежняя копия очереди; нельзя автоматически повторять отправку")
+                } else {
+                    val parsed = read.value?.let { QueuedMessages.fromJson(it.content) } ?: Outcome.success(emptyList())
+                    when (parsed) {
+                        is Outcome.Failure -> parsed
+                        is Outcome.Success -> Outcome.success(parsed.value, read.warnings + parsed.warnings)
+                    }
+                }
+            }
+        }
 
     fun queuedFor(session: SessionId): List<QueuedMessage> {
         val record = sessions.sessions[session] ?: return emptyList()
         return if (record.review == null && lastWork(record.task)?.id == session) queued(record.task) else emptyList()
     }
 
+    fun queueUnavailableFor(session: SessionId): Boolean {
+        val record = sessions.sessions[session] ?: return false
+        return record.review == null && lastWork(record.task)?.id == session &&
+            record.task in unavailableQueues.keys
+    }
+
     private fun setQueued(task: TaskId, list: List<QueuedMessage>): Outcome<Unit> {
+        // Не перезаписываем неизвестный, устаревший или нечитаемый документ.
+        val existing = checkedQueued(task)
+        if (existing is Outcome.Failure) return existing
         val saved = saveTaskDocument("queued", task, QueuedMessages.toJson(list))
-        if (saved is Outcome.Failure) return saved
+        if (saved is Outcome.Failure) {
+            markQueueUnavailable(task, saved)
+            return saved
+        }
         queuedOf[task] = list
+        unavailableQueues.remove(task)
         return saved
     }
 
@@ -4573,7 +4694,10 @@ class Orchestrator(
         if (record.review != null || lastWork(task)?.id != session) {
             return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "отменить отправку можно в последней рабочей сессии")
         }
-        val list = queued(task)
+        val list = when (val queue = checkedQueued(task)) {
+            is Outcome.Failure -> return queue
+            is Outcome.Success -> queue.value
+        }
         if (index !in list.indices || revision != QueuedMessages.revision(list)) {
             return Outcome.failure(DiagCode.STATE_CONFLICT, "Очередь изменилась, сообщение могло уже уйти. Откройте очередь снова")
         }
@@ -4610,13 +4734,32 @@ class Orchestrator(
      * проверки этого хода: работа продолжается.
      */
     private fun deliverQueued(task: TaskId, session: SessionId, state: SessionState) {
-        val list = queued(task)
+        val list = checkedQueued(task).valueOrNull().orEmpty()
+        if (list.isEmpty()) {
+            // Старый ход завершается штатно; повреждённая очередь остаётся для сверки.
+            if (state == SessionState.PAUSED) handOff(task, session) else finish(task, session)
+            return
+        }
         val text = list.joinToString("\n\n") { it.text }
         val next = "запрос пользователя: $text"
+        val merged = com.dpsmpx.dpai.contexts.CliFileBinding.merge(list.mapNotNull { it.fileBinding })
+        val binding = merged.valueOrNull()
+        val checked = if (merged is Outcome.Failure) merged else if (binding == null) Outcome.success(Unit) else {
+            when (val profile = config.contextProfile()) {
+                is Outcome.Failure -> profile
+                is Outcome.Success -> checkFileBinding(task, profile.value, binding)
+            }
+        }
+        if (checked is Outcome.Failure || (binding != null && writeHandoff(task, session, HandoffReason.MANUAL, next, binding) == null)) {
+            // Очередь сохраняется. Текущий ход заканчивается независимо от отказа ссылок.
+            waiting(task, "Ссылки очереди требуют повторной сверки или отмены", DiagCode.STATE_CONFLICT)
+            if (state == SessionState.PAUSED) handOff(task, session) else finish(task, session)
+            return
+        }
         if (state == SessionState.PAUSED) {
-            handOff(task, session, HandoffReason.MANUAL, next)
+            if (binding == null) handOff(task, session, HandoffReason.MANUAL, next) else completeHandoff(task, session)
         } else {
-            writeHandoff(task, session, HandoffReason.MANUAL, next)
+            if (binding == null) writeHandoff(task, session, HandoffReason.MANUAL, next)
             releaseTree(task, session)
             commitTasks(ok(tasksLogic.continueLater(tasks, task, clock.now()), "сообщение после хода").orEmpty())
         }
@@ -4650,10 +4793,17 @@ class Orchestrator(
             val last = lastWork(task) ?: continue
             if (last.apiModel != null || apiRecoveryReason(task) != null) continue
             if (last.state !in WAIT_STATES && !last.terminal) continue
+            if (checkedQueued(task).valueOrNull() != list) continue
             // Явный запрос уже приготовил следующий ход этой сессии. Очередь дождётся его конца.
             val handoff = handoffs.latest(task)
             if (handoff?.session == last.id && handoff.reason in setOf(HandoffReason.MANUAL, HandoffReason.TURN_FINISHED)) continue
-            val r = sendToSession(last.id, list.joinToString("\n\n") { it.text }, list.lastOrNull { it.model != null }?.model, list.lastOrNull { it.effort != null }?.effort, false, echo = false)
+            val merged = com.dpsmpx.dpai.contexts.CliFileBinding.merge(list.mapNotNull { it.fileBinding })
+            if (merged is Outcome.Failure) {
+                waiting(task, "Ссылки очереди требуют повторной сверки или отмены", DiagCode.STATE_CONFLICT)
+                continue
+            }
+            val r = sendToSession(last.id, list.joinToString("\n\n") { it.text }, list.lastOrNull { it.model != null }?.model,
+                list.lastOrNull { it.effort != null }?.effort, false, echo = false, fileBinding = merged.valueOrNull())
             // Стереть — после отправки, как в `deliverQueued` (аудит надёжности, A-9): смерть процесса между
             // стиранием и handoff теряла текст человека; теперь в худшем случае он уйдёт дважды.
             if (r is Outcome.Success) recordQueueDelivery(task, last.id, list)
@@ -4749,6 +4899,16 @@ class Orchestrator(
 
     /** Дерево из привязки задачи (D-132). Читать под синхронизацией контроллера: treeOf изменяет такт. */
     fun taskWorktree(task: TaskId): com.dpsmpx.dpai.git.Worktree? = treeOf[task]?.let { worktrees.worktrees[it] }?.takeIf { !it.removed }
+
+    private fun checkFileBinding(task: TaskId, profile: ContextProfile, binding: com.dpsmpx.dpai.contexts.CliFileBinding): Outcome<Unit> {
+        val tree = taskWorktree(task) ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "дерево ссылок недоступно")
+        if (profile.restricted || config.chatArtifactRevision?.invoke(task, tree, profile) != binding.revision ||
+            binding.paths.any { !profile.canRead(it) }) {
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "рабочее дерево или профиль ссылок изменились")
+        }
+        val verify = config.chatFileReferences ?: return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "проверка ссылок недоступна на этом target")
+        return verify(task, tree, profile, binding)
+    }
 
     private fun bindChatArtifacts(task: TaskId, session: SessionId, profile: ContextProfile): Boolean {
         val store = documents ?: return false

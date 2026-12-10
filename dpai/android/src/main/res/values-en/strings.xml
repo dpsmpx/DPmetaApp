@@ -402,7 +402,7 @@
     <string name="chat_image_model_required">Choose a model that accepts images or remove the attachment.</string>
     <string name="chat_image_sent">Image · %1$s</string>
     <string name="chat_attachment_live_reference">File references without copying</string>
-    <string name="chat_attachment_live_reference_hint">CLI reads the current file in this workspace. Send normally after the current turn finishes.</string>
+    <string name="chat_attachment_live_reference_hint">CLI reads the current file in the same workspace. The queue retains the reference and checks its binding before launch.</string>
     <string name="chat_pdf_one">You can attach one PDF per message.</string>
     <string name="chat_pdf_model_required">Choose a model that accepts PDF files or remove the document.</string>
     <string name="chat_pdf_sent">PDF · %1$s</string>
@@ -443,6 +443,9 @@
     <string name="cli_queue_title">Message queue</string>
     <string name="cli_queue_count">Queued (%1$d)</string>
     <string name="cli_queue_empty">No pending messages</string>
+    <string name="cli_queue_bound_files">Live file references: %1$d. Cancel sending to select files again.</string>
+    <string name="cli_queue_problem">Queue unavailable</string>
+    <string name="cli_queue_unavailable">The queue could not be read or has changed. Automatic sending is stopped and the original document is preserved. The queue data needs review.</string>
     <string name="cli_queue_withdraw">Cancel send</string>
     <string name="cli_queue_close">Close</string>
     <string name="api_task_review_route">Independent API model</string>
