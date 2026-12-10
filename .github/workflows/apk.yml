@@ -84,7 +84,10 @@ jobs:
         shell: bash
         env:
           DPMETA_GRADLE_MARKER_RETRY: '1'
-        run: tools/check/run.sh full --strict --verbose
+        run: |
+          set -euo pipefail
+          mkdir -p build/check
+          tools/check/run.sh full --strict --verbose 2>&1 | tee build/check/full-strict.log
       - name: Save verified Gradle dependencies
         if: steps.strict.outcome == 'success' && steps.gradle-dependencies-cache.outputs.cache-hit != 'true' && steps.gradle-dependencies-cache.outputs.cache-primary-key != ''
         continue-on-error: true
@@ -203,6 +206,7 @@ jobs:
             **/build/test-results/**/*.xml
             **/build/reports/tests/**
             build/check/gradle-*.log
+            build/check/full-strict.log
             build/reports/configuration-cache/**
             build/interface-screenshots/preparation/**
           if-no-files-found: warn

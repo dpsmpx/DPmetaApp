@@ -93,6 +93,13 @@ CASES = [
     ("check_format.py",
      {"a.kt": "val x = 1" + chr(0x202E) + "\n"},
      {"a.kt": "val x = 1\n"}, []),
+    # Depfile компилятора — текст: проверка не должна пропускать CRLF или хвосты.
+    ("check_format.py",
+     {"tests/data/depfile/example.d": "obj.o: src.c\r\n"},
+     {"tests/data/depfile/example.d": "obj.o: src.c\n"}, []),
+    ("check_format.py",
+     {"tests/data/depfile/example.d": "obj.o: src.c \n"},
+     {"tests/data/depfile/example.d": "obj.o: src.c\n"}, []),
     ("check_docs.py",
      {**BASE, "a.md": "Решение D-02 и ТЗ, §2.\n"},
      {**BASE, "a.md": "Решение D-01 и ТЗ, §5.1, этап 0.\n"}, []),
@@ -188,7 +195,8 @@ CASES = [
      {"gradle/libs.versions.toml": "[versions]\n", "docs/PROVENANCE.md": "<!-- provenance: begin -->\n<!-- provenance: end -->\n",
       "tools/linux/libx.so": "\x7fELF"},
      {"gradle/libs.versions.toml": "[versions]\n", "docs/PROVENANCE.md": "<!-- provenance: begin -->\n<!-- provenance: end -->\n",
-      "tools/linux/compat.h": "#define A 1\n"}, []),
+      "tools/linux/compat.h": "#define A 1\n",
+      "tests/data/depfile/example.d": "obj.o: src.c include.h\n"}, []),
     ("check_secure_screens.py",
      # Экран из реестра без флага — дыра: содержимое попадает в превью и снимки (D-86).
      {"android/src/main/kotlin/com/dpsmpx/dpai/android/TerminalActivity.kt":
