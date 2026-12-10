@@ -762,7 +762,7 @@ class Orchestrator(
         // документов контекст живёт только в памяти — и остаётся там.
         for (id in es.map { it.task }.toSet()) {
             if (tasks.tasks[id]?.terminal == true) {
-                sessions.sessions.values.filter { it.task == id }.forEach { driver.forget(it.id) }
+                for (session in sessions.sessions.values) if (session.task == id) driver.forget(session.id)
                 if (documents != null) contextOf.remove(id)
                 lastOverlap.remove(id)
                 lastWaiting.remove(id)
@@ -1964,16 +1964,21 @@ class Orchestrator(
      * выбор плана, затем остальные (D-56).
      */
     private fun launchOrder(task: TaskId, planned: ExecutionTargetId): List<ExecutionTargetId> {
-        val need = tasks.tasks[task]?.capabilities.orEmpty()
+        val current = tasks.tasks[task]
+        val need = current?.capabilities.orEmpty()
+        // Снимок только для этого выбора: следующий запуск заново считает
+        // занятость после долговечной записи аренды и сессии.
+        val active = sessions.activeCountsByTarget()
         val open = targets.filter { t ->
             t.id == planned || (
                 t.id !in control.disabledTargets && t.capabilities.containsAll(need) &&
-                    activeOn(t.id) < t.maxSessions
+                    (active[t.id] ?: 0) + neighbours.sessions(t.id) < t.maxSessions
                 )
         }.map { it.id }
-        val own = accounts.taskSubscription[task]?.get(tasks.tasks[task]?.policy?.executor ?: Executor.CLAUDE)
-        fun ownSlot(id: ExecutionTargetId) = own != null && accounts.slots.values.any { it.targetId == id && it.subscriptionId == own }
-        return open.sortedWith(compareBy<ExecutionTargetId>({ !ownSlot(it) }, { it != planned }, { it.value }))
+        val own = accounts.taskSubscription[task]?.get(current?.policy?.executor ?: Executor.CLAUDE)
+        val ownTargets = if (own == null) emptySet() else accounts.slots.values.asSequence()
+            .filter { it.subscriptionId == own }.map { it.targetId }.toSet()
+        return open.sortedWith(compareBy<ExecutionTargetId>({ it !in ownTargets }, { it != planned }, { it.value }))
     }
 
     /** Маркер API-задачи — не доказательство завершения. Отказ чтения также блокирует автоматические действия. */
@@ -2592,7 +2597,7 @@ class Orchestrator(
     }
 
     /** Последняя рабочая сессия задачи — не ревью (D-73): её продолжают, ей пишут запросы. */
-    private fun lastWork(task: TaskId): com.dpsmpx.dpai.sessions.SessionRecord? = sessions.sessions.values.filter { it.task == task && it.review == null }
+    private fun lastWork(task: TaskId): com.dpsmpx.dpai.sessions.SessionRecord? = sessions.sessions.values.asSequence().filter { it.task == task && it.review == null }
         .maxWithOrNull(compareBy<com.dpsmpx.dpai.sessions.SessionRecord>({ it.createdAt.epochMillis }, { it.turn }, { it.id.value }))
 
     private fun verifiedHead(task: TaskId, tree: com.dpsmpx.dpai.git.Worktree): String? {
