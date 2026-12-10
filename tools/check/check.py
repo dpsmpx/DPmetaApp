@@ -133,6 +133,7 @@ class Result:
         # Чего проверка не сделала и почему (нет JDK, нет SDK): в --strict — находка (ТЗ, §14).
         self.skipped = []
         self.notes = []
+        self.logs = []
 
     def add(self, where, msg):
         self.findings.append(f"{where}: {msg}")
@@ -843,11 +844,32 @@ def check_gradle(root, java=None, sdk=None, run=gradle_run, retry_marker=None):
         # Корень и включённая сборка dpai/ ищут SDK каждая в своём local.properties: один SDK — обеим
         # (иначе :shell ждёт библиотеку dpai/android, которой во включённой сборке нет).
         os.environ["ANDROID_HOME"] = found
+    def logged_run(name):
+        # Сохраняем обычный полный вывод; --info повтора может раскрыть
+        # дополнительные данные окружения, его полный вывод не публикуем.
+        def invoke(cmd, cwd):
+            rc, output = run(cmd, cwd)
+            if "--refresh-dependencies" in cmd:
+                return rc, output
+            relative = f"build/check/gradle-{name}.log"
+            try:
+                path = os.path.join(root, relative)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8", errors="backslashreplace") as stream:
+                    stream.write(output)
+                r.logs.append(relative)
+            except OSError as error:
+                r.error = f"полный журнал Gradle не сохранён: {error}"
+            return rc, output
+        return invoke
+
     if retry_marker is None:
         retry_marker = os.environ.get("DPMETA_GRADLE_MARKER_RETRY") == "1"
     rc, out = gradle_with_marker_retry(
         [os.path.join(root, "gradlew"), "build", "--console=plain", "--stacktrace"],
-        root, run, retry_marker, r.notes)
+        root, logged_run("build"), retry_marker, r.notes)
+    if r.error:
+        return r
     m = TASKS_DONE.search(out)
     r.scanned = int(m.group(1)) if m else 0
     if rc == 0:
@@ -857,7 +879,9 @@ def check_gradle(root, java=None, sdk=None, run=gradle_run, retry_marker=None):
         rc, out = gradle_with_marker_retry(
             [os.path.join(dpai, "gradlew"), ":tests:integration:performanceTest",
              "--no-parallel", "--max-workers=1", "--console=plain", "--stacktrace"],
-            dpai, run, retry_marker, r.notes)
+            dpai, logged_run("performance"), retry_marker, r.notes)
+        if r.error:
+            return r
         if rc != 0:
             out = "Замеры производительности dpai после сборки:\n" + out
     if rc != 0:
@@ -1175,6 +1199,8 @@ def report(results, level, verbose, seconds, strict=False):
             errors += 1
             print(f"! {r.id} — сбой проверки")
             print("    " + r.error.strip().split("\n")[-1])
+            for log in r.logs:
+                print(f"    журнал: {log}")
             continue
         if strict:
             r.findings.extend(f"пропуск в --strict — ошибка: {why}" for why in r.skipped)
@@ -1192,6 +1218,9 @@ def report(results, level, verbose, seconds, strict=False):
                 print(f"    … ещё {len(r.findings) - SHOW} (--verbose)")
         else:
             print(f"✓ {r.id} — просмотрено: {r.scanned}")
+        if verbose or r.findings:
+            for log in r.logs:
+                print(f"    журнал: {log}")
     ok = len(results) - failed - errors
     print(f"Итог ({level}, {seconds:.1f} с): пройдено {ok} из {len(results)}"
           + (f", с находками {failed}" if failed else "") + (f", сбоев {errors}" if errors else ""))
