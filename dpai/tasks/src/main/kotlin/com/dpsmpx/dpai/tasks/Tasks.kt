@@ -201,14 +201,31 @@ class Tasks(val policy: SchedulerPolicy = SchedulerPolicy()) {
     }
 
     /** Ключ упорядочивания (`docs/SCHEDULER.md`, §3): меньше — раньше. */
-    fun orderKey(state: TasksState, t: TaskRecord, now: Timestamp): List<Comparable<*>> = orderKey(t, now, state.blockingImpact(t.id))
+    fun orderKey(state: TasksState, t: TaskRecord, now: Timestamp): List<Comparable<*>> =
+        rank(t, now, state.blockingImpact(t.id)).let { listOf(it.manual, it.level, it.impact, it.queuedAt, it.id) }
 
-    private fun orderKey(t: TaskRecord, now: Timestamp, impact: Int): List<Comparable<*>> {
+    // Типизированный ключ без списков Comparable и небезопасных приведений
+    // при каждом сравнении. Публичный orderKey сохраняет прежний контракт.
+    private data class Rank(val manual: Long, val level: Int, val impact: Int, val queuedAt: Long, val id: String) :
+        Comparable<Rank> {
+        override fun compareTo(other: Rank): Int {
+            val m = manual.compareTo(other.manual)
+            if (m != 0) return m
+            val l = level.compareTo(other.level)
+            if (l != 0) return l
+            val i = impact.compareTo(other.impact)
+            if (i != 0) return i
+            val q = queuedAt.compareTo(other.queuedAt)
+            return if (q != 0) q else id.compareTo(other.id)
+        }
+    }
+
+    private fun rank(t: TaskRecord, now: Timestamp, impact: Int): Rank {
         val waited = t.queuedAt?.let { now - it }?.takeIf { it.isPositive() }
         val steps = waited?.let { (it.inWholeMilliseconds / policy.agingStep.inWholeMilliseconds).toInt() } ?: 0
         val level = (t.priority.ordinal - steps).coerceAtLeast(0)
         val manual = if (policy.manualPriorityAllowed && t.manualPriority != null) -t.manualPriority.toLong() else Long.MAX_VALUE
-        return listOf(manual, level, -impact, t.queuedAt?.epochMillis ?: Long.MAX_VALUE, t.id.value)
+        return Rank(manual, level, -impact, t.queuedAt?.epochMillis ?: Long.MAX_VALUE, t.id.value)
     }
 
     /**
@@ -217,13 +234,17 @@ class Tasks(val policy: SchedulerPolicy = SchedulerPolicy()) {
      * вызов, а не при каждом сравнении (этап 17: O(n) вместо O(n² log n)).
      */
     fun ready(state: TasksState, now: Timestamp): List<TaskRecord> {
+        val ready = state.tasks.values.filter {
+            it.state == TaskState.READY && !it.held && (it.notBefore == null || it.notBefore <= now)
+        }
+        if (ready.size <= 1) return ready
+        val ids = ready.mapTo(HashSet()) { it.id }
         val impact = HashMap<TaskId, Int>()
-        for (t in state.tasks.values) if (!t.terminal) for (d in t.dependencies) impact.merge(d, 1, Int::plus)
-        return state.tasks.values
-            .filter { it.state == TaskState.READY && !it.held && (it.notBefore == null || it.notBefore <= now) }
-            .map { it to orderKey(it, now, impact[it.id] ?: 0) }
-            .sortedWith { a, b -> compareKeys(a.second, b.second) }
-            .map { it.first }
+        for (t in state.tasks.values) if (!t.terminal) for (d in t.dependencies) {
+            if (d in ids) impact.merge(d, 1, Int::plus)
+        }
+        return ready.map { it to rank(it, now, impact[it.id] ?: 0) }
+            .sortedBy { it.second }.map { it.first }
     }
 
     /** Свободная ёмкость target: сколько сессий ещё можно и что он умеет (ТЗ, §51). */
@@ -248,11 +269,29 @@ class Tasks(val policy: SchedulerPolicy = SchedulerPolicy()) {
         accepts: (TaskRecord, ExecutionTargetId) -> Boolean = { _, _ -> true },
     ): List<Assignment> {
         val free = offers.associate { it.target to it.free }.toMutableMap()
+        // Последнее значение ёмкости для повторного target, первый подходящий
+        // offer — как прежде. Исчерпанные предложения больше не сканируются.
+        val available = offers.filter { (free[it.target] ?: 0) > 0 }.toMutableList()
+        if (available.isEmpty()) return emptyList()
         val out = mutableListOf<Assignment>()
         for (t in ready(state, now)) {
-            val o = offers.firstOrNull { (free[it.target] ?: 0) > 0 && it.capabilities.containsAll(t.capabilities) && accepts(t, it.target) } ?: continue
-            free[o.target] = free.getValue(o.target) - 1
-            out += Assignment(t.id, o.target)
+            var index = 0
+            while (index < available.size) {
+                val o = available[index]
+                val remaining = free.getValue(o.target)
+                if (remaining <= 0) {
+                    available.removeAt(index)
+                    continue
+                }
+                if (o.capabilities.containsAll(t.capabilities) && accepts(t, o.target)) {
+                    free[o.target] = remaining - 1
+                    out += Assignment(t.id, o.target)
+                    if (remaining == 1) available.removeAll { it.target == o.target }
+                    break
+                }
+                index++
+            }
+            if (available.isEmpty()) break
         }
         return out
     }
@@ -598,13 +637,5 @@ class Tasks(val policy: SchedulerPolicy = SchedulerPolicy()) {
             return null
         }
 
-        @Suppress("UNCHECKED_CAST") // ключи сравниваются поэлементно, элементы одного места — одного типа
-        private fun compareKeys(a: List<Comparable<*>>, b: List<Comparable<*>>): Int {
-            for (i in a.indices) {
-                val c = (a[i] as Comparable<Any>).compareTo(b[i])
-                if (c != 0) return c
-            }
-            return 0
-        }
     }
 }

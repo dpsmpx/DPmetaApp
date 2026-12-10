@@ -60,6 +60,79 @@ class TasksTest {
         assertEquals(TaskState.QUEUED, after.tasks.getValue(waiting).state)
     }
 
+    @Test
+    fun optimizedPlanMatchesReferenceWithDuplicateOffersAndRejectedTargets() {
+        val a = target
+        val b = ids.next(IdKinds.TARGET)
+        val c = ids.next(IdKinds.TARGET)
+        repeat(24) { i ->
+            task(priority = Priority.entries[i % Priority.entries.size],
+                caps = if (i % 3 == 0) setOf("build") else if (i % 3 == 1) setOf("test") else emptySet())
+        }
+        ok(Outcome.success(tasks.promote(state, clock.now())))
+        val offers = listOf(
+            Tasks.TargetOffer(a, setOf("build"), 9),
+            Tasks.TargetOffer(b, setOf("test"), 3),
+            Tasks.TargetOffer(a, setOf("test"), 2),
+            Tasks.TargetOffer(c, setOf("build", "test"), 4),
+        )
+        val accepts: (TaskRecord, com.dpsmpx.dpai.core.ids.ExecutionTargetId) -> Boolean =
+            { record, place -> record.priority != Priority.HIGH || place != a }
+        val free = offers.associate { it.target to it.free }.toMutableMap()
+        val expected = tasks.ready(state, clock.now()).mapNotNull { record ->
+            val offer = offers.firstOrNull {
+                free.getValue(it.target) > 0 && it.capabilities.containsAll(record.capabilities) && accepts(record, it.target)
+            } ?: return@mapNotNull null
+            free[offer.target] = free.getValue(offer.target) - 1
+            Tasks.Assignment(record.id, offer.target)
+        }
+        assertEquals(expected, tasks.plan(state, clock.now(), offers, accepts))
+        assertEquals(expected, tasks.plan(TasksState(state.tasks.entries.reversed().associate { it.toPair() }), clock.now(), offers, accepts))
+        assertEquals(2, expected.count { it.target == a })
+    }
+
+    @Test
+    fun zeroAndExhaustedCapacityDoNotEvaluateAdditionalCandidates() {
+        repeat(20) { task() }
+        ok(Outcome.success(tasks.promote(state, clock.now())))
+        var calls = 0
+        val accepts: (TaskRecord, com.dpsmpx.dpai.core.ids.ExecutionTargetId) -> Boolean = { _, _ -> calls++; true }
+        assertEquals(emptyList(), tasks.plan(state, clock.now(), emptyList(), accepts))
+        assertEquals(emptyList(), tasks.plan(state, clock.now(), listOf(Tasks.TargetOffer(target, emptySet(), 0)), accepts))
+        assertEquals(0, calls)
+        val first = tasks.ready(state, clock.now()).first().id
+        assertEquals(listOf(Tasks.Assignment(first, target)),
+            tasks.plan(state, clock.now(), listOf(Tasks.TargetOffer(target, emptySet(), 1)), accepts))
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun readyRankPreservesManualAgingImpactAndStableTieBreak() {
+        val a = task(priority = Priority.NORMAL)
+        val b = task(priority = Priority.NORMAL)
+        val c = task(priority = Priority.NORMAL)
+        val d = task(priority = Priority.NORMAL, deps = setOf(b))
+        val e = task(priority = Priority.NORMAL)
+        val now = clock.now() + 60.minutes
+        val records = state.tasks.mapValues { (id, r) ->
+            when (id) {
+                a -> r.copy(state = TaskState.READY, manualPriority = 5)
+                b -> r.copy(state = TaskState.READY)
+                c -> r.copy(state = TaskState.READY)
+                e -> r.copy(state = TaskState.READY, held = true)
+                else -> r
+            }
+        }
+        val snapshot = TasksState(records)
+        assertEquals(listOf(a, b, c), tasks.ready(snapshot, now).map { it.id })
+        assertEquals(listOf(b, a, c), Tasks(SchedulerPolicy(manualPriorityAllowed = false)).ready(snapshot, now).map { it.id })
+        assertEquals(listOf(a, b, c), tasks.ready(TasksState(records.entries.reversed().associate { it.toPair() }), now).map { it.id })
+        assertTrue(d !in tasks.ready(snapshot, now).map { it.id })
+        val delayed = TasksState(records + (b to records.getValue(b).copy(notBefore = now + 1.minutes)))
+        assertEquals(listOf(a, c), tasks.ready(delayed, now).map { it.id })
+        assertEquals(listOf(c), tasks.ready(TasksState(mapOf(c to records.getValue(c))), now).map { it.id })
+    }
+
     private val clock = ManualClock()
     private val ids = IdGenerator(clock, RandomSource.seeded(31))
     private val tasks = Tasks()
