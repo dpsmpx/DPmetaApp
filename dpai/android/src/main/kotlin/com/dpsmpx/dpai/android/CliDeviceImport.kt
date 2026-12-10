@@ -21,7 +21,7 @@ internal fun copyCliDeviceFile(place: ChatProjectFiles, raw: FileTree, file: Cha
         return Outcome.failure(DiagCode.VALUE_INVALID, "неподдерживаемое имя или размер файла импорта")
     }
     val path = FileNames.join(folder, file.name)
-    if (!place.profile.allowed(path) || !place.profile.canRead(path))
+    if (place.profile.restricted || !place.profile.allowed(path) || !place.profile.canRead(path))
         return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "каталог импорта вне профиля контекста")
     if (existing.any { it.projectRevision != null && it.projectRevision != place.revision })
         return Outcome.failure(DiagCode.STATE_CONFLICT, "вложения относятся к другому рабочему дереву")
