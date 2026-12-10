@@ -1497,7 +1497,8 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
             }
     }
     preview?.let { plan ->
-        val schedule = remember(plan) { TaskPlan.schedule(plan.steps, plan.base.scope, plan.parallel).valueOrNull().orEmpty() }
+        val checkedSchedule = remember(plan) { TaskPlan.schedule(plan.steps, plan.base.scope, plan.parallel) }
+        val schedule = checkedSchedule.valueOrNull().orEmpty()
         AlertDialog(
             onDismissRequest = { preview = null },
             title = { Text(stringResource(R.string.task_plan_preview)) },
@@ -1505,6 +1506,7 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(if (plan.parallel) R.string.task_plan_parallel else R.string.task_plan_sequential))
+                    checkedSchedule.errors.firstOrNull()?.let { DiagnosticText(it.message, color = MaterialTheme.colorScheme.error) }
                     schedule.forEachIndexed { index, step ->
                         Text("${index + 1}. ${step.title}")
                         if (step.scope.isNotEmpty()) {
@@ -1519,7 +1521,7 @@ internal fun NewTaskDialog(model: DemoModel, onDone: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { preview = null }) { Text(stringResource(android.R.string.cancel)) } },
             confirmButton = {
-                TextButton(onClick = { preview = null; submit(plan) }) {
+                TextButton(enabled = checkedSchedule is Outcome.Success, onClick = { preview = null; submit(plan) }) {
                     Text(androidx.compose.ui.res.pluralStringResource(R.plurals.task_plan_confirm, plan.steps.size, plan.steps.size))
                 }
             },

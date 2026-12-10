@@ -161,6 +161,88 @@ class AcceptedCommandsTest {
         assertIs<Outcome.Failure>(TaskPlan.suggestion(draft.replace("| fix", "| missing")))
     }
 
+
+    @Test
+    fun planReportsOriginalLineAfterBlankLines() {
+        val result = TaskPlan.parse("fix | Исправить | src/app.kt |\n\nневерная строка")
+        assertIs<Outcome.Failure>(result)
+        assertTrue(result.diagnostics.first().message.contains("строка 3:"))
+    }
+
+    @Test
+    fun planRejectsInvalidInheritedPathBeforePreview() {
+        val steps = TaskPlan.parse("fix | Исправить | |\ncheck | Проверить | | fix").valueOrNull()!!
+        assertEquals(DiagCode.VALUE_INVALID, TaskPlan.schedule(steps, setOf("../outside"), false).diagnostics.first().code)
+    }
+
+    @Test
+    fun planRejectsOversizedInheritedScope() {
+        val steps = TaskPlan.parse("fix | Исправить | |\ncheck | Проверить | | fix").valueOrNull()!!
+        val scope = (1..501).map { "src/f$it.kt" }.toSet()
+        assertIs<Outcome.Failure>(TaskPlan.schedule(steps, scope, false))
+    }
+
+    @Test
+    fun planAllowsInheritedScopeUpToTaskLimit() {
+        val steps = TaskPlan.parse("fix | Исправить | |\ncheck | Проверить | | fix").valueOrNull()!!
+        val scope = (1..500).map { "src/f$it.kt" }.toSet()
+        val result = TaskPlan.schedule(steps, scope, true).valueOrNull()!!
+        assertEquals(scope, result.first().scope)
+        assertEquals(setOf("fix"), result.last().after)
+    }
+
+    @Test
+    fun planRejectsExplicitPathOutsideApprovedScopeInPreview() {
+        val steps = TaskPlan.parse("fix | Исправить | src/app.kt |\ncheck | Проверить | test/AppTest.kt | fix").valueOrNull()!!
+        for (parallel in listOf(false, true)) {
+            assertEquals(DiagCode.OPERATION_NOT_ALLOWED,
+                TaskPlan.schedule(steps, setOf("src/app.kt"), parallel).diagnostics.first().code)
+        }
+    }
+
+    @Test
+    fun modelCannotExpandApprovedScope() {
+        val draft = "fix | Исправить | src/app.kt |\ncheck | Проверить | test/AppTest.kt | fix"
+        assertEquals(DiagCode.OPERATION_NOT_ALLOWED,
+            TaskPlan.suggestion(draft, setOf("src/app.kt")).diagnostics.first().code)
+    }
+
+    @Test
+    fun modelSuggestionPreservesAllowedScopeAndDependencies() {
+        val draft = "fix | Исправить | src/app.kt |\ncheck | Проверить | | fix"
+        val scope = setOf("src/app.kt", "test/AppTest.kt")
+        assertEquals(draft, TaskPlan.suggestion(draft, scope).valueOrNull())
+        val steps = TaskPlan.parse(draft).valueOrNull()!!
+        val result = TaskPlan.schedule(steps, scope, true).valueOrNull()!!
+        assertEquals(setOf("src/app.kt"), result.first().scope)
+        assertEquals(scope, result.last().scope)
+        assertEquals(setOf("fix"), result.last().after)
+    }
+
+    @Test
+    fun modelSuggestionWithoutScopeDoesNotInventPermission() {
+        val draft = "fix | Исправить | |\ncheck | Проверить | | fix"
+        assertEquals(draft, TaskPlan.suggestion(draft).valueOrNull())
+        val result = TaskPlan.schedule(TaskPlan.parse(draft).valueOrNull()!!, emptySet(), true).valueOrNull()!!
+        assertTrue(result.all { it.scope.isEmpty() })
+        assertEquals(setOf("fix"), result.last().after)
+    }
+
+    @Test
+    fun scheduleCopiesMutableInheritedScope() {
+        val steps = TaskPlan.parse("fix | Исправить | |\ncheck | Проверить | | fix").valueOrNull()!!
+        val scope = mutableSetOf("src/app.kt", "test/AppTest.kt")
+        val result = TaskPlan.schedule(steps, scope, false).valueOrNull()!!
+        scope.add("README.md")
+        assertTrue(result.all { "README.md" !in it.scope })
+    }
+
+    @Test
+    fun modelSuggestionDoesNotTreatDirectoryAsFileGrant() {
+        val draft = "fix | Исправить | src/app.kt |\ncheck | Проверить | src/app.kt | fix"
+        assertEquals(DiagCode.OPERATION_NOT_ALLOWED, TaskPlan.suggestion(draft, setOf("src")).diagnostics.first().code)
+    }
+
     @Test
     fun answerAndFactOfShowingAreNotRekeyed() {
         val o = boot()

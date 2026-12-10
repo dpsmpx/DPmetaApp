@@ -16,7 +16,8 @@ object TaskPlan {
     fun parse(text: String): Outcome<List<Step>> {
         if (text.length > MAX_DRAFT) return invalid("план длиннее $MAX_DRAFT знаков")
         val steps = mutableListOf<Step>()
-        for ((i, line) in text.lineSequence().filter(String::isNotBlank).withIndex()) {
+        for ((i, line) in text.lineSequence().withIndex()) {
+            if (line.isBlank()) continue
             val parts = line.split('|').map(String::trim)
             if (parts.size != 4) return invalid("строка ${i + 1}: нужны код, название, пути и зависимости")
             fun split(value: String) = value.split(',').map(String::trim).filter(String::isNotEmpty).toSet()
@@ -43,7 +44,7 @@ object TaskPlan {
         ${paths.take(MAX_DRAFT)}
     """.trimIndent()
 
-    fun suggestion(reply: String): Outcome<String> {
+    fun suggestion(reply: String, allowedScope: Set<String> = emptySet()): Outcome<String> {
         val text = reply.trim()
         if (text.length > MAX_DRAFT + 32) return invalid("предложение длиннее $MAX_DRAFT знаков")
         val lines = text.lines()
@@ -53,7 +54,10 @@ object TaskPlan {
         if (draft.startsWith("ONE |") && '\n' !in draft) {
             return invalid(draft.substringAfter('|').trim().take(400).ifBlank { "модель предлагает один ход" })
         }
-        return parse(draft).map { draft }
+        return when (val parsed = parse(draft)) {
+            is Outcome.Failure -> parsed
+            is Outcome.Success -> schedule(parsed.value, allowedScope, parallel = false).map { draft }
+        }
     }
 
     /** Проверяет ссылки, циклы и область до постановки. Порядок при равных условиях задаёт автор. */
@@ -79,14 +83,25 @@ object TaskPlan {
         return Outcome.success(result)
     }
 
-    fun schedule(steps: List<Step>, defaultScope: Set<String>, parallel: Boolean): Outcome<List<Step>> = order(steps).map { ordered ->
+    fun schedule(steps: List<Step>, defaultScope: Set<String>, parallel: Boolean): Outcome<List<Step>> {
+        // Предпросмотр, предложение модели и постановка используют одну границу.
+        if (defaultScope.size > 500 || defaultScope.any { !Tasks.validScopePath(it) }) {
+            return invalid("область плана — до 500 относительных путей внутри репозитория")
+        }
+        val ordered = when (val checked = order(steps)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value
+        }
         val result = mutableListOf<Step>()
         for (step in ordered) {
-            val paths = step.scope.ifEmpty { defaultScope }
+            val paths = step.scope.ifEmpty { defaultScope }.toSet()
+            if (defaultScope.isNotEmpty() && !defaultScope.containsAll(paths)) {
+                return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "${step.slug}: путь выходит за согласованную область плана")
+            }
             val before = if (parallel) result.filter { related(paths, it.scope) } else result.takeLast(1)
             result += step.copy(scope = paths, after = step.after + before.map { it.slug })
         }
-        result
+        return Outcome.success(result)
     }
 
     private fun related(first: Set<String>, second: Set<String>): Boolean {

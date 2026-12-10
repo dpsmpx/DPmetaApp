@@ -19,6 +19,7 @@ import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.orchestrator.commands.TaskPlan
 import com.dpsmpx.dpai.providers.ChatRole
 import com.dpsmpx.dpai.providers.EntryStatus
+import com.dpsmpx.dpai.ui.NewTaskForm
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -84,7 +85,7 @@ internal fun TaskPlanSuggestion(title: String, objective: String, paths: String,
             active != null || starting -> Text(stringResource(R.string.task_plan_waiting), style = MaterialTheme.typography.bodySmall)
             reply != null && !matches -> Text(stringResource(R.string.task_plan_changed), style = MaterialTheme.typography.bodySmall)
             reply != null && reply.status != EntryStatus.OK -> DiagnosticText(reply.note ?: reply.text, color = MaterialTheme.colorScheme.error)
-            reply != null -> when (val parsed = remember(reply) { TaskPlan.suggestion(reply.text) }) {
+            reply != null -> when (val parsed = remember(reply, paths) { TaskPlan.suggestion(reply.text, NewTaskForm.scopePaths(paths)) }) {
                 is Outcome.Failure -> DiagnosticText(parsed.diagnostics.first().message, style = MaterialTheme.typography.bodySmall)
                 is Outcome.Success -> TextButton(onClick = {
                     apply(parsed.value)
