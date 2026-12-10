@@ -398,6 +398,27 @@ class AccountsTest {
     }
 
     @Test
+    fun observedZeroLoadPrecedesUnknownAndRankingIsIndependentOfSlotOrder() {
+        val f = Fixture(seed = 41)
+        val unknown = f.subscription("Неизвестно", max = 4)
+        val known = f.subscription("Известно", max = 4)
+        val a = f.slot(unknown)
+        val b = f.slot(known)
+        val c = f.slot(known)
+        f.login(a, org = "org-a")
+        f.login(b, org = "org-b")
+        f.login(c, org = "org-b")
+        f.ok(f.accounts.observeUsage(f.state, b, LimitWindow.SESSION, 0.0, null, f.now))
+        val session = f.ids.next(IdKinds.SESSION)
+        val task = f.task()
+        val lease = f.accounts.lease(f.state, session, task, f.now).valueOrNull()!!
+        assertEquals(known, lease.subscription)
+        assertEquals(listOf(b, c).minBy { it.value }, lease.slot)
+        val reversed = f.state.copy(slots = f.state.slots.entries.reversed().associate { it.toPair() })
+        assertEquals(lease, f.accounts.lease(reversed, session, task, f.now).valueOrNull())
+    }
+
+    @Test
     fun loadIsSpreadAcrossSlotsAndDeterministic() {
         fun run(): List<AccountEvent> {
             val f = Fixture(seed = 3)
