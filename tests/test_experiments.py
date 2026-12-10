@@ -157,5 +157,113 @@ class ExperimentsTest(unittest.TestCase):
                 MODULE.compare(rows)
 
 
+    def test_blank_labels_rejected(self):
+        for value in ("", " ", "\\t", "\\x85", "\\ud800"):
+            with self.subTest(value=repr(value)), self.assertRaises(ValueError):
+                MODULE.compare([dict(row("A"), case=value)])
+
+    def test_zero_repeat_rejected(self):
+        with self.assertRaises(ValueError):
+            MODULE.compare([row("A", repeat=0)])
+
+    def test_nonfinite_json_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.json"
+            for value in ("NaN", "Infinity", "-Infinity"):
+                path.write_text(value, encoding="utf-8")
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    MODULE.read_json(path)
+
+    def test_missing_repeat_rejected(self):
+        plan = MODULE.make_plan([{"case": "fixture", "revision": "rev1", "environment": "phone",
+                                  "repeats": 3, "modes": ["A", "B"]}])
+        plan["slots"] = [s for s in plan["slots"] if s["repeat"] != 2]
+        for i, slot in enumerate(plan["slots"], 1):
+            slot["slot"] = f"{i:05d}"
+        with self.assertRaises(ValueError):
+            MODULE.read_plan(plan)
+
+    def test_changed_mode_set_rejected(self):
+        plan = MODULE.make_plan([{"case": "fixture", "revision": "rev1", "environment": "phone",
+                                  "repeats": 2, "modes": ["A", "B"]}])
+        plan["slots"][2]["mode"] = "C"
+        with self.assertRaises(ValueError):
+            MODULE.read_plan(plan)
+
+    def test_wrong_rotation_rejected(self):
+        plan = MODULE.make_plan([{"case": "fixture", "revision": "rev1", "environment": "phone",
+                                  "repeats": 2, "modes": ["A", "B"]}])
+        plan["slots"][2]["mode"], plan["slots"][3]["mode"] = "A", "B"
+        with self.assertRaises(ValueError):
+            MODULE.read_plan(plan)
+
+    def test_multiple_cases_keep_canonical_order(self):
+        specs = [{"case": name, "revision": "rev1", "environment": "phone",
+                  "repeats": 2, "modes": ["B", "A"]} for name in ("first", "second")]
+        plan = MODULE.make_plan(specs)
+        self.assertEqual(plan["slots"], MODULE.read_plan(plan))
+        plan["slots"][1], plan["slots"][4] = plan["slots"][4], plan["slots"][1]
+        for i, slot in enumerate(plan["slots"], 1):
+            slot["slot"] = f"{i:05d}"
+        with self.assertRaises(ValueError):
+            MODULE.read_plan(plan)
+
+    def test_snapshot_directory_and_null_resource_rejected(self):
+        plan = MODULE.make_plan([{"case": "fixture", "revision": "rev1", "environment": "phone",
+                                  "repeats": 1, "modes": ["A"]}])
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            usage = directory / "00001.json"
+            usage.mkdir()
+            with self.assertRaises(ValueError):
+                MODULE.collect(plan, directory)
+            usage.rmdir()
+            usage.write_text(json.dumps(row("A")["usage"]), encoding="utf-8")
+            (directory / "00001.resources.json").write_text("null", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                MODULE.collect(plan, directory)
+
+    @unittest.skipUnless(sys.platform == "linux", "проверка ссылок на Linux")
+    def test_snapshot_symlink_rejected_even_when_dangling(self):
+        plan = MODULE.make_plan([{"case": "fixture", "revision": "rev1", "environment": "phone",
+                                  "repeats": 1, "modes": ["A"]}])
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            target = directory / "target"
+            (directory / "00001.json").symlink_to(target)
+            with self.assertRaises(ValueError):
+                MODULE.collect(plan, directory)
+            target.write_text(json.dumps(row("A")["usage"]), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                MODULE.collect(plan, directory)
+
+    def test_empty_plan_report_and_strict_coverage_exit(self):
+        plan = MODULE.make_plan([{"case": "fixture", "revision": "rev1", "environment": "phone",
+                                  "repeats": 1, "modes": ["A"]}])
+        script = Path(__file__).resolve().parents[1] / "tools/compare-experiments.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "runs.json"
+            plan_path = Path(tmp) / "plan.json"
+            source.write_text("[]", encoding="utf-8")
+            plan_path.write_text(json.dumps(plan), encoding="utf-8")
+            command = [sys.executable, str(script), str(source), "--plan", str(plan_path)]
+            result = subprocess.run(command, capture_output=True, check=False)
+            self.assertEqual(0, result.returncode, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(0, report["quality"]["A"]["runs"])
+            self.assertIsNone(report["comparisons"]["B"]["observedCost"]["difference"])
+            self.assertFalse(report["coverage"]["complete"])
+            strict = subprocess.run(command + ["--require-complete"], capture_output=True, check=False)
+            self.assertEqual(2, strict.returncode, strict.stderr)
+            self.assertEqual(report, json.loads(strict.stdout))
+            source.write_text(json.dumps([row("A", verdict="FAIL")]), encoding="utf-8")
+            strict = subprocess.run(command + ["--require-complete"], capture_output=True, check=False)
+            self.assertEqual(0, strict.returncode, strict.stderr)
+            self.assertEqual(1, json.loads(strict.stdout)["quality"]["A"]["FAIL"])
+            invalid = subprocess.run([sys.executable, str(script), str(source), "--require-complete"],
+                                     capture_output=True, check=False)
+            self.assertEqual(2, invalid.returncode)
+
+
 if __name__ == "__main__":
     unittest.main()

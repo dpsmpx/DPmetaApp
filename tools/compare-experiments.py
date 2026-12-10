@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 import re
 import sys
+import unicodedata
 
 MODES = ("A", "B", "C", "D")
 VERDICTS = ("PASS", "FAIL", "BLOCKED", "NEEDS_REVIEW", "INCOMPLETE")
@@ -42,7 +43,8 @@ def money(value):
 
 
 def label(value):
-    if not isinstance(value, str) or not 1 <= len(value) <= 256 or any(ord(c) < 32 or ord(c) == 127 for c in value):
+    if (not isinstance(value, str) or not 1 <= len(value) <= 256 or not value.strip()
+            or any(unicodedata.category(c) in ("Cc", "Cs") for c in value)):
         raise ValueError("метка прогона должна содержать 1–256 знаков без управляющих символов")
     return value
 
@@ -61,6 +63,8 @@ def read_resources(raw):
 
 def identity(row):
     key = (label(row["case"]), label(row["revision"]), label(row["environment"]), counter(row["repeat"]))
+    if key[3] == 0:
+        raise ValueError("номер повтора начинается с 1")
     mode = row["mode"]
     if mode not in MODES:
         raise ValueError("неизвестный режим")
@@ -109,11 +113,18 @@ def read_plan(plan):
         if key in seen or row["repeat"] == 0:
             raise ValueError("повторный или неверный слот плана")
         seen.add(key)
-    groups = {}
-    for key, mode in seen:
-        groups.setdefault(key, set()).add(mode)
-    if any("A" not in modes for modes in groups.values()):
-        raise ValueError("в группе плана отсутствует базовый режим A")
+    # Проверяем не только множество слотов, но и канонический порядок:
+    # одинаковый набор режимов во всех повторах, без пропусков и перестановок.
+    cases = {}
+    for row in slots:
+        key, mode = identity(row)
+        entry = cases.setdefault(key[:3], {"case": key[0], "revision": key[1],
+                                           "environment": key[2], "repeats": 0, "modes": []})
+        entry["repeats"] = max(entry["repeats"], key[3])
+        if key[3] == 1:
+            entry["modes"].append(mode)
+    if make_plan(list(cases.values()))["slots"] != slots:
+        raise ValueError("план не соответствует непрерывным циклическим повторам")
     return slots
 
 
@@ -144,12 +155,18 @@ def unique_object(pairs):
     return result
 
 
+def reject_constant(value):
+    raise ValueError(f"недопустимая константа JSON: {value}")
+
+
 def read_json(path):
+    if not path.is_file():
+        raise ValueError("ожидался обычный файл JSON")
     with path.open("rb") as source:
         data = source.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise ValueError("файл больше 8 МиБ")
-    return json.loads(data, object_pairs_hook=unique_object)
+    return json.loads(data, object_pairs_hook=unique_object, parse_constant=reject_constant)
 
 
 def collect(plan, directory):
@@ -158,8 +175,13 @@ def collect(plan, directory):
         raise ValueError("нет каталога снимков")
     slots = read_plan(plan)
     expected = {row["slot"] + suffix for row in slots for suffix in (".json", ".resources.json")}
-    if any(p.name.endswith(".json") and p.name not in expected for p in directory.iterdir()):
-        raise ValueError("каталог содержит незапланированный JSON")
+    for path in directory.iterdir():
+        if not path.name.endswith(".json"):
+            continue
+        if path.name not in expected:
+            raise ValueError("каталог содержит незапланированный JSON")
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("снимок должен быть обычным файлом, не ссылкой")
     rows = []
     for slot in slots:
         usage = directory / (slot["slot"] + ".json")
@@ -172,6 +194,8 @@ def collect(plan, directory):
         row["usage"] = read_json(usage)
         if resources.exists():
             row["resources"] = read_json(resources)
+            if row["resources"] is None:
+                raise ValueError("файл замера ресурсов не содержит снимок")
         read_run(row)
         rows.append(row)
     return rows
@@ -211,8 +235,8 @@ def read_run(row):
     }
 
 
-def compare(rows):
-    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_RUNS:
+def compare(rows, *, allow_empty=False):
+    if not isinstance(rows, list) or len(rows) > MAX_RUNS or (not rows and not allow_empty):
         raise ValueError("ожидался непустой массив до 10000 прогонов")
     groups = {}
     quality = {m: {"runs": 0, **{v: 0 for v in VERDICTS}, "retries": 0, "reviewFindings": 0} for m in MODES}
@@ -266,7 +290,11 @@ def main():
     modes.add_argument("--prepare-plan", action="store_true", help="составить план из спецификаций задач")
     modes.add_argument("--collect", type=Path, help="собрать снимки из каталога по входному плану")
     modes.add_argument("--plan", type=Path, help="сверить сравнение с заранее составленным планом")
+    parser.add_argument("--require-complete", action="store_true",
+                        help="вернуть код 2 для неполного плана, сохранив отчёт")
     args = parser.parse_args()
+    if args.require_complete and args.plan is None:
+        parser.error("--require-complete требует --plan")
     try:
         data = read_json(args.input)
         if args.prepare_plan:
@@ -275,12 +303,12 @@ def main():
             report = collect(data, args.collect)
         elif args.plan is not None:
             checked = coverage(read_json(args.plan), data)
-            report = compare(data) if data else {"format": "dpai.experiment-comparison", "version": 1, "quality": {}, "comparisons": {}}
+            report = compare(data, allow_empty=True)
             report["coverage"] = checked
         else:
             report = compare(data)
         print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
-        return 0
+        return 2 if args.require_complete and not report["coverage"]["complete"] else 0
     except (OSError, ValueError, InvalidOperation, RecursionError) as error:
         print(f"Сравнение не выполнено: {error}", file=sys.stderr)
         return 1
