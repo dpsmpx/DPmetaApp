@@ -11,6 +11,9 @@ import com.dpsmpx.dpai.core.ids.ProjectId
 import com.dpsmpx.dpai.core.ids.TaskId
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.JsonNull
+import com.dpsmpx.dpai.core.serialization.JsonArray
+import com.dpsmpx.dpai.core.serialization.JsonBool
+import com.dpsmpx.dpai.core.serialization.JsonNumber
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.core.serialization.JsonFields
@@ -131,6 +134,11 @@ class PlanIntegration(private val git: GitService, private val verifier: Verifie
             return denied("проверка изменила отслеживаемый код, HEAD или ветку кандидата")
         (authorize() as? Outcome.Failure)?.let { return it }
         (sourceUnchanged(r) as? Outcome.Failure)?.let { return it }
+        when (val pinned = git.run(GitOp.REV_PARSE, r.root, listOf(r.reference))) {
+            is Outcome.Failure -> return pinned
+            is Outcome.Success -> if (pinned.value.stdout.singleOrNull()?.trim() != head)
+                return denied("ссылка проверенного кандидата изменилась во время проверки")
+        }
         val target = when (val s = status(r.root)) { is Outcome.Failure -> return s; is Outcome.Success -> s.value }
         if (target.branch != r.target || target.head != base || !target.clean)
             return denied("ветка интеграции изменилась во время проверки; требуется новый прогон")
@@ -202,7 +210,8 @@ class PlanIntegration(private val git: GitService, private val verifier: Verifie
             }
             val candidate = fields.optString("candidate")
             if (candidate != null && !TaskCommit.HASH.matches(candidate)) invalid("некорректный кандидат интеграции")
-            if (fields.string("level") !in VerifyLevel.entries.map { it.name }) invalid("неизвестный уровень проверки")
+            val level = fields.string("level")
+            if (level !in VerifyLevel.entries.map { it.name }) invalid("неизвестный уровень проверки")
             if (fields.string("planHash")?.matches(Regex("[0-9a-f]{64}")) != true) invalid("некорректный хеш профиля интеграции")
             fields.long("timestamp")
             val report = fields.raw("report")
@@ -210,9 +219,13 @@ class PlanIntegration(private val git: GitService, private val verifier: Verifie
             fields.optString("failure")
             if (report != JsonNull && report != null) {
                 if (report !is JsonObject || reportHash != Hashing.sha256(report).hex ||
-                    report["commit"] != candidate?.let(::JsonString) || report["project"] != JsonString(project.value))
+                    report["commit"] != candidate?.let(::JsonString) || report["project"] != JsonString(project.value) ||
+                    report["level"] != level?.let(::JsonString))
                     invalid("отчёт не соответствует кандидату интеграции")
+                else if (!validReport(report)) invalid("состав и итог отчёта интеграции противоречат друг другу")
             } else if (reportHash != null) invalid("хеш отчёта без отчёта")
+            if (state == "PREPARING" && candidate != null) invalid("кандидат до начала проверки")
+            if (state in setOf("PREPARING", "CHECKING") && report is JsonObject) invalid("отчёт до завершения проверки")
             if (state in setOf("CHECKING", "VERIFIED", "FAILED", "INCOMPLETE") && candidate == null)
                 invalid("нет коммита кандидата интеграции")
             if (state in setOf("FAILED", "INCOMPLETE") && (report !is JsonObject || report["verdict"] != state?.let(::JsonString)))
@@ -221,6 +234,30 @@ class PlanIntegration(private val git: GitService, private val verifier: Verifie
                 invalid("успех интеграции без успешного отчёта кандидата")
             fields.finish()
             return if (diags.hasErrors) Outcome.Failure(diags.all) else Outcome.success(value, diags.all)
+        }
+
+        /** При интеграции базовая линия не используется: обязательный отказ не может стать PASS. */
+        private fun validReport(report: JsonObject): Boolean {
+            if (report["format"] != JsonString(VerificationReport.FORMAT) ||
+                report["version"] != JsonNumber.of(VerificationReport.VERSION)) return false
+            val steps = (report["steps"] as? JsonArray)?.items ?: return false
+            val names = mutableSetOf<String>()
+            val required = mutableListOf<String>()
+            for (value in steps) {
+                val step = value as? JsonObject ?: return false
+                val name = (step["name"] as? JsonString)?.value ?: return false
+                if (name.isBlank() || !names.add(name)) return false
+                val mandatory = (step["required"] as? JsonBool)?.value ?: return false
+                val result = (step["result"] as? JsonString)?.value ?: return false
+                if (result !in setOf("PASSED", "FAILED", "UNAVAILABLE")) return false
+                if (mandatory) required += result
+            }
+            val verdict = when {
+                "FAILED" in required -> Verdict.FAILED
+                required.isEmpty() || "UNAVAILABLE" in required -> Verdict.INCOMPLETE
+                else -> Verdict.PASSED
+            }
+            return report["verdict"] == JsonString(verdict.name)
         }
     }
 }

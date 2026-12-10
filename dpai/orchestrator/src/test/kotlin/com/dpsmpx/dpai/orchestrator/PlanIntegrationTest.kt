@@ -9,6 +9,9 @@ import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.CanonicalJson
 import com.dpsmpx.dpai.core.serialization.JsonParser
 import com.dpsmpx.dpai.core.serialization.JsonNumber
+import com.dpsmpx.dpai.core.serialization.JsonArray
+import com.dpsmpx.dpai.core.serialization.JsonBool
+import com.dpsmpx.dpai.core.hashing.Hashing
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.execution.process.Completed
@@ -306,4 +309,58 @@ class PlanIntegrationTest {
         assertIs<Outcome.Failure>(PlanIntegration.readEvidence(JsonObject(value.fields + ("state" to JsonString("VERIFIED"))), project, task))
     }
 
+
+    @Test fun changedPinnedCandidateCannotAdvanceMain() {
+        val request = request()
+        val runner = StepRunner { _, _, _ ->
+            command(root, "update-ref", request.reference, base)
+            Outcome.success(Completed(0, emptyList(), emptyList()))
+        }
+        assertIs<Outcome.Failure>(apply(request, runner))
+        assertUntouched()
+        assertEquals(JsonString("BLOCKED"), records.last()["state"])
+    }
+
+    @Test fun removedPinnedCandidateCannotAdvanceMain() {
+        val request = request()
+        val runner = StepRunner { _, _, _ ->
+            command(root, "update-ref", "-d", request.reference)
+            Outcome.success(Completed(0, emptyList(), emptyList()))
+        }
+        assertIs<Outcome.Failure>(apply(request, runner))
+        assertUntouched()
+    }
+
+    @Test fun evidenceRejectsContradictoryReportsEvenWithRecomputedHash() {
+        assertIs<Outcome.Success<PlanIntegration.Verified>>(apply())
+        val saved = records.last()
+        val report = assertIs<JsonObject>(saved["report"])
+        val step = assertIs<JsonObject>(assertIs<JsonArray>(report["steps"]).items.single())
+        fun withReport(r: JsonObject) = JsonObject(saved.fields + mapOf(
+            "report" to r, "reportHash" to JsonString(Hashing.sha256(r).hex)))
+        fun changeReport(key: String, value: com.dpsmpx.dpai.core.serialization.JsonValue) =
+            withReport(JsonObject(report.fields + (key to value)))
+        fun changeStep(key: String, value: com.dpsmpx.dpai.core.serialization.JsonValue) =
+            changeReport("steps", JsonArray(listOf(JsonObject(step.fields + (key to value)))))
+        val invalid = listOf(
+            changeReport("level", JsonString("FULL")),
+            changeReport("format", JsonString("foreign")),
+            changeReport("version", JsonNumber.of(99)),
+            changeReport("steps", JsonArray(emptyList())),
+            changeReport("steps", JsonArray(listOf(step, step))),
+            changeStep("required", JsonBool(false)),
+            changeStep("required", JsonString("true")),
+            changeStep("name", JsonString("")),
+            changeStep("result", JsonString("FAILED")),
+            changeStep("result", JsonString("UNAVAILABLE")),
+            changeStep("result", JsonString("PRE_EXISTING")),
+            changeStep("result", JsonString("unknown")),
+            JsonObject(saved.fields + ("state" to JsonString("PREPARING"))),
+            JsonObject(saved.fields + ("state" to JsonString("CHECKING"))),
+        )
+        for (value in invalid) {
+            assertIs<Outcome.Failure>(PlanIntegration.readEvidence(value, project, task), CanonicalJson.write(value))
+        }
+        assertIs<Outcome.Success<JsonObject>>(PlanIntegration.readEvidence(saved, project, task))
+    }
 }
