@@ -164,6 +164,67 @@ class DocumentStoreTest {
         assertEquals(v1, store.read("settings").valueOrNull()?.content)
     }
 
+    private fun damagedQueue(vfs: SimulatedVfs) {
+        val store = DocumentStore(vfs, "data")
+        assertTrue(store.write("queue", v1).isSuccess)
+        assertTrue(store.write("queue", v2).isSuccess)
+        vfs.corrupt("data/queue", 20)
+        vfs.write("data/queue.tmp", byteArrayOf(1, 2, 3))
+        vfs.fsync("data/queue.tmp")
+        vfs.fsyncDir("data")
+    }
+
+    @Test
+    fun recoveryReviewArchivesExactBytesAndRejectsChangedSource() {
+        val vfs = SimulatedVfs()
+        damagedQueue(vfs)
+        val store = DocumentStore(vfs, "data")
+        val review = store.reviewLastKnownGood("queue").valueOrNull()!!
+        assertEquals(v1, review.content)
+        val original = listOf("", ".tmp", ".prev").map { vfs.read("data/queue$it")!! }
+        assertEquals(DiagCode.STATE_CONFLICT, assertIs<Outcome.Failure>(
+            store.replaceLastKnownGood("queue", "0".repeat(64), v2)).errors.single().code)
+        vfs.corrupt("data/queue.tmp", 0)
+        assertEquals(DiagCode.STATE_CONFLICT, assertIs<Outcome.Failure>(
+            store.replaceLastKnownGood("queue", review.revision, v2)).errors.single().code)
+        vfs.corrupt("data/queue.tmp", 0)
+        assertTrue(store.replaceLastKnownGood("queue", review.revision, v2).isSuccess)
+        vfs.crash()
+        assertEquals(v2, store.read("queue").valueOrNull()!!.content)
+        assertEquals(false, store.read("queue").valueOrNull()!!.fromLastKnownGood)
+        for ((index, name) in listOf("main", "tmp", "prev").withIndex()) {
+            val path = "data/queue.recovery-${review.revision}/$name"
+            assertTrue(original[index].contentEquals(vfs.read(path)!!))
+        }
+        assertIs<Outcome.Failure>(store.reviewLastKnownGood("queue"))
+        assertIs<Outcome.Failure>(store.replaceLastKnownGood("queue", review.revision, v1))
+        assertEquals(v2, store.read("queue").valueOrNull()!!.content)
+    }
+
+    @Test
+    fun manualRecoveryNeverPromotesOldQueueAcrossCrashPoints() {
+        crashEverywhere(::damagedQueue, { vfs ->
+            val store = DocumentStore(vfs, "data")
+            val revision = store.reviewLastKnownGood("queue").valueOrNull()!!.revision
+            store.replaceLastKnownGood("queue", revision, v2)
+        }) { vfs, point ->
+            val doc = DocumentStore(vfs, "data").read("queue").valueOrNull()!!
+            assertTrue((doc.content == v1 && doc.fromLastKnownGood) || doc.content == v2, "сбой $point")
+        }
+    }
+
+    @Test
+    fun recoveryRefusesHealthyOrCompletelyUnreadableDocument() {
+        val vfs = SimulatedVfs()
+        val store = DocumentStore(vfs, "data")
+        assertTrue(store.write("queue", v1).isSuccess)
+        assertIs<Outcome.Failure>(store.reviewLastKnownGood("queue"))
+        vfs.corrupt("data/queue", 20)
+        assertIs<Outcome.Failure>(store.reviewLastKnownGood("queue"))
+        assertIs<Outcome.Failure>(store.replaceLastKnownGood("queue", "0".repeat(64), v2))
+        assertIs<Outcome.Failure>(store.read("queue"))
+    }
+
     @Test
     fun nothingIntactIsAnError() {
         val vfs = SimulatedVfs()
