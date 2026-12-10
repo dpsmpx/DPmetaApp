@@ -72,6 +72,24 @@ class LocalTreeTest {
     }
 
     @Test
+    fun readAtExactLimitIncludingEmptyFile() {
+        val t = LocalTree(root)
+        t.write("empty", byteArrayOf()).valueOrNull()!!
+        assertEquals(0, t.read("empty", 0).valueOrNull()!!.size)
+        t.write("binary", byteArrayOf(0, -1, 42)).valueOrNull()!!
+        assertTrue(t.read("binary", 3).valueOrNull()!!.contentEquals(byteArrayOf(0, -1, 42)))
+        assertEquals(DiagCode.VALUE_INVALID, code(t.read("binary", 2)))
+    }
+
+    @Test
+    fun boundedStreamRejectsMoreBytesThanAnnounced() {
+        val data = byteArrayOf(0, 1, 2, 3)
+        assertEquals(null, FileTrees.readLimited(data.inputStream(), 3))
+        assertTrue(FileTrees.readLimited(data.inputStream(), 4)!!.contentEquals(data))
+        assertEquals(null, FileTrees.readLimited(data.inputStream(), 0))
+    }
+
+    @Test
     fun symlinksAreNeitherListedNorFollowed() {
         Files.writeString(outside.resolve("secret.txt"), "ключи")
         Files.createSymbolicLink(root.resolve("leak.txt"), outside.resolve("secret.txt"))

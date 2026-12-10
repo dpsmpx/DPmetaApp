@@ -77,7 +77,11 @@ class LocalTree(private val root: Path, private val hidden: (String) -> Boolean 
             when {
                 !a.isRegularFile -> Outcome.failure(DiagCode.VALUE_INVALID, "не файл", path)
                 a.size() > maxBytes -> Outcome.failure(DiagCode.VALUE_INVALID, "файл больше ${maxBytes / 1024} КиБ", path)
-                else -> Outcome.success(Files.newInputStream(p, LinkOption.NOFOLLOW_LINKS).use { it.readBytes() })
+                else -> {
+                    val bytes = Files.newInputStream(p, LinkOption.NOFOLLOW_LINKS).use { FileTrees.readLimited(it, maxBytes) }
+                    if (bytes == null) Outcome.failure(DiagCode.VALUE_INVALID, "файл больше ${maxBytes / 1024} КиБ", path)
+                    else Outcome.success(bytes)
+                }
             }
         } catch (e: IOException) {
             Outcome.failure(DiagCode.STORAGE_IO_FAILED, "файл не прочитан: ${e.javaClass.simpleName}", path)

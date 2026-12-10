@@ -114,7 +114,11 @@ class ChatFileAttachmentsTest {
                 Outcome.success(imported.keys.map { it.substringBefore('/') }.distinct().map {
                     com.dpsmpx.dpai.files.FileEntry(it, true, 0, 1)
                 })
-            override fun read(path: String, maxBytes: Long): Outcome<ByteArray> = error("импорт не читает старый файл")
+            override fun read(path: String, maxBytes: Long): Outcome<ByteArray> {
+                val bytes = imported.getValue(path)
+                assertEquals(bytes.size.toLong(), maxBytes)
+                return Outcome.success(bytes.copyOf())
+            }
             override fun write(path: String, bytes: ByteArray): Outcome<com.dpsmpx.dpai.files.FileMeta> {
                 imported[path] = bytes.copyOf()
                 return Outcome.success(com.dpsmpx.dpai.files.FileMeta(bytes.size.toLong(), 1))

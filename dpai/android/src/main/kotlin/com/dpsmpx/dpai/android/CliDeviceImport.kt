@@ -41,7 +41,11 @@ internal fun copyCliDeviceFile(place: ChatProjectFiles, raw: FileTree, file: Cha
         tree.write(path, file.bytes).then { meta ->
             if (meta.size != file.bytes.size.toLong())
                 Outcome.failure(DiagCode.STORAGE_IO_FAILED, "размер записанной копии не совпадает; проверьте дерево", path)
-            else Outcome.success(reference)
+            else tree.read(path, file.bytes.size.toLong()).then { stored ->
+                if (!stored.contentEquals(file.bytes))
+                    Outcome.failure(DiagCode.STORAGE_IO_FAILED, "содержимое записанной копии не совпадает; проверьте дерево", path)
+                else Outcome.success(reference)
+            }
         }
     }
 }
