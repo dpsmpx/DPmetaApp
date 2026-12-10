@@ -612,7 +612,8 @@ class Orchestrator(
         if (packet == null || owner.terminal || journal.isBroken) return
         val list = com.dpsmpx.dpai.core.serialization.JsonParser().parse(packet).valueOrNull() as? JsonArray ?: return
         val hints = list.items.mapNotNull { AgentMessage.read(it).valueOrNull() }
-        if (hints.size != list.items.size || hints.isEmpty() || hints.size > 10 || hints.any { it.task != owner.task || it.project != config.project }) return
+        if (hints.size != list.items.size || hints.isEmpty() || hints.size > 10 ||
+            agentMessageSource(config.project, hints) == null || hints.any { it.task != owner.task }) return
         val links = hints.mapNotNull { TaskCommunication.ref(AgentEvidenceKind.JOURNAL, it.id.value) }
         val data = JsonObject.of("turn" to JsonNumber.of(if (owner.apiModel != null) 1 else owner.turn + 1))
         recordAgentMessage(owner.task, AgentMessageFields(AgentMessageType.DELIVERY,

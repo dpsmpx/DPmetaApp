@@ -129,6 +129,8 @@ internal class TaskCommunication(private val project: ProjectId, private val jou
             Outcome.failure(DiagCode.STORAGE_CORRUPTED, "сообщение задачи не соответствует формату")
         } catch (_: ClassCastException) {
             Outcome.failure(DiagCode.STORAGE_CORRUPTED, "сообщение задачи не соответствует формату")
+        } catch (_: IllegalStateException) {
+            Outcome.failure(DiagCode.STORAGE_CORRUPTED, "сообщение задачи не соответствует формату")
         }
     }
 
@@ -136,15 +138,19 @@ internal class TaskCommunication(private val project: ProjectId, private val jou
     fun packet(task: TaskId, messages: List<AgentMessage>, contextLimit: Int, role: String = NEXT,
         profile: ContextProfile? = null): List<AgentMessage> {
         val selected = ArrayDeque<AgentMessage>()
-        var remaining = contextLimit
-        for (message in messages.asReversed()) {
+        // Скобки массива тоже занимают бюджет; запятая нужна после первого элемента.
+        var remaining = minOf(contextLimit, profile?.maxChars ?: contextLimit).coerceAtLeast(0) - 2
+        val seen = HashSet<EventId>()
+        for (message in messages.sortedByDescending { it.revision }) {
             if (selected.size == 10) break
             if (message.project != project || message.task != task || message.recipient !in setOf(role, NEXT)) continue
-            if (profile?.restricted == true && (message.origin == Origin.MODEL ||
-                    (message.data["files"] as? JsonArray)?.items.orEmpty().any { path ->
-                        path !is JsonString || !profile.allowed(path.value)
-                    })) continue
-            val size = CanonicalJson.write(message.json()).length + 1
+            if (profile?.restricted == true) {
+                val files = message.data["files"]
+                if (message.origin == Origin.MODEL || files != null && (files !is JsonArray ||
+                        files.items.any { path -> path !is JsonString || !profile.allowed(path.value) })) continue
+            }
+            if (!seen.add(message.id)) continue
+            val size = CanonicalJson.write(message.json()).length + if (selected.isEmpty()) 0 else 1
             if (size > remaining) continue
             selected.addFirst(message)
             remaining -= size

@@ -137,7 +137,9 @@ data class AgentMessage(
 
 /** Данные прошлых исполнителей проходят обычную границу источников промпта (T3). */
 fun agentMessageSource(project: ProjectId, messages: List<AgentMessage>): ContextSource? {
-    if (messages.isEmpty() || messages.any { it.project != project }) return null
+    if (messages.isEmpty() || messages.any { it.project != project || it.task != messages.first().task } ||
+        messages.map { it.id }.distinct().size != messages.size ||
+        messages.zipWithNext().any { (a, b) -> a.revision >= b.revision }) return null
     return ContextSource("task:communication", SourceLevel.HANDOFF, project, Sensitivity.INTERNAL, Origin.MODEL,
         CanonicalJson.write(JsonArray(messages.map(AgentMessage::json))))
 }
