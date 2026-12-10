@@ -499,6 +499,73 @@ class GradleTest(unittest.TestCase):
         self.assertEqual([], r.findings)
         self.assertEqual(3, quiet_report([r]))
 
+    @staticmethod
+    def missing_kotlin_dsl():
+        return ("Plugin [id: 'org.gradle.kotlin.kotlin-dsl', version: '6.7.6'] was not found\n"
+                "- Plugin Repositories (could not resolve plugin artifact "
+                "'org.gradle.kotlin.kotlin-dsl:org.gradle.kotlin.kotlin-dsl.gradle.plugin:6.7.6')")
+
+    def test_known_marker_failure_retries_once_then_runs_measurements(self):
+        calls = []
+        answers = iter([(1, self.missing_kotlin_dsl()), (0, "12 actionable tasks\n"), (0, "BUILD SUCCESSFUL")])
+
+        def run(cmd, cwd):
+            calls.append((cmd, cwd))
+            return next(answers)
+
+        r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=run, retry_marker=True)
+        self.assertEqual(0, quiet_report([r], strict=True))
+        self.assertEqual(3, len(calls))
+        self.assertEqual(calls[0][0] + ["--refresh-dependencies"], calls[1][0])
+        self.assertEqual(calls[0][1], calls[1][1])
+        self.assertIn(":tests:integration:performanceTest", calls[2][0])
+        self.assertEqual(3, len(r.notes))
+
+    def test_persistent_marker_failure_is_not_green_or_retried_forever(self):
+        calls = []
+
+        def run(cmd, cwd):
+            calls.append(cmd)
+            return 1, self.missing_kotlin_dsl()
+
+        r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=run, retry_marker=True)
+        self.assertEqual(1, quiet_report([r], strict=True))
+        self.assertEqual(2, len(calls))
+        self.assertIn("--refresh-dependencies", calls[-1])
+        self.assertTrue(any("kotlin-dsl" in f for f in r.findings))
+
+    def test_marker_retry_never_masks_task_or_compiler_failure(self):
+        for out in (self.missing_kotlin_dsl() + "\n> Task :core:test FAILED",
+                    self.missing_kotlin_dsl() + "\ne: file:///src/Main.kt:1:1 error",
+                    self.missing_kotlin_dsl().replace("could not resolve plugin artifact", "other failure"),
+                    self.missing_kotlin_dsl().replace("org.gradle.kotlin.kotlin-dsl", "example.plugin")):
+            calls = []
+            def run(cmd, cwd):
+                calls.append(cmd)
+                return 1, out
+            r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=run, retry_marker=True)
+            self.assertEqual(1, quiet_report([r], strict=True))
+            self.assertEqual(1, len(calls))
+
+    def test_marker_retry_is_optional_and_measurement_retry_is_bounded(self):
+        calls = []
+        def fail(cmd, cwd):
+            calls.append(cmd)
+            return 1, self.missing_kotlin_dsl()
+        r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=fail, retry_marker=False)
+        self.assertEqual(1, quiet_report([r], strict=True))
+        self.assertEqual(1, len(calls))
+
+        calls.clear()
+        answers = iter([(0, "12 actionable tasks"), (1, self.missing_kotlin_dsl()), (1, self.missing_kotlin_dsl())])
+        def run(cmd, cwd):
+            calls.append(cmd)
+            return next(answers)
+        r = check.check_gradle(ROOT, java="/jdk/bin/java", sdk="/sdk", run=run, retry_marker=True)
+        self.assertEqual(1, quiet_report([r], strict=True))
+        self.assertEqual(3, len(calls))
+        self.assertEqual(calls[1] + ["--refresh-dependencies"], calls[2])
+
     def test_measurements_start_in_separate_call_after_root_build(self):
         calls = []
 
