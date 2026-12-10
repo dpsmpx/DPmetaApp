@@ -56,10 +56,17 @@ object OperationsProjection : Projection<OperationsState> {
         val r = read(f, event.occurredAt)
         f.finish()
         checkNotNull(r) { "событие операции №${event.sequence} не читается: ${d.all}" }
+        check(!d.hasErrors && event.stream == StreamRef.SYSTEM) { "событие операции не соответствует формату или потоку" }
         return applyRecord(state, r)
     }
 
-    fun applyRecord(state: OperationsState, r: OperationRecord): OperationsState = state.copy(byKey = state.byKey + (r.key to r))
+    fun applyRecord(state: OperationsState, r: OperationRecord): OperationsState {
+        state.byKey[r.key]?.let { previous ->
+            check(previous == r) { "конфликт повторного итога операции" }
+            return state
+        }
+        return state.copy(byKey = state.byKey + (r.key to r))
+    }
 
     fun payload(r: OperationRecord): JsonObject = JsonObject(
         linkedMapOf<String, JsonValue>("key" to JsonString(r.key), "operation" to JsonString(r.operation), "status" to JsonString(r.status.name)).apply {
@@ -74,7 +81,7 @@ object OperationsProjection : Projection<OperationsState> {
         val status = f.string("status")?.let { s -> OperationStatus.entries.firstOrNull { it.name == s } }
         val value = f.optString("value")
         val code = f.optString("code")?.let { c -> DiagCode.entries.firstOrNull { it.name == c } ?: return null }
-        if (key == null || op == null || status == null) return null
+        if (key.isNullOrBlank() || op.isNullOrBlank() || status == null) return null
         return OperationRecord(key, op, status, value, code, at)
     }
 
@@ -100,7 +107,11 @@ object OperationsProjection : Projection<OperationsState> {
         }
         f.finish()
         if (items.any { it == null }) return Outcome.Failure(d.all.ifEmpty { listOf(Diagnostic.error(DiagCode.FIELD_MISSING, "операция в снимке неполна", "$.operations")) })
-        return if (d.hasErrors) Outcome.Failure(d.all) else Outcome.success(OperationsState(items.filterNotNull().associateBy { it.key }))
+        val decoded = items.filterNotNull()
+        if (decoded.map { it.key }.toSet().size != decoded.size) {
+            d.error(DiagCode.VALUE_INVALID, "повторный ключ итога операции", "$.operations")
+        }
+        return if (d.hasErrors) Outcome.Failure(d.all) else Outcome.success(OperationsState(decoded.associateBy { it.key }))
     }
 }
 

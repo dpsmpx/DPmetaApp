@@ -5,6 +5,11 @@ import com.dpsmpx.dpai.core.clock.ManualClock
 import com.dpsmpx.dpai.core.clock.RandomSource
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.events.EventType
+import com.dpsmpx.dpai.core.events.EventEnvelope
+import com.dpsmpx.dpai.core.events.StreamRef
+import com.dpsmpx.dpai.core.serialization.JsonArray
+import com.dpsmpx.dpai.core.serialization.JsonObject
+import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.operation.OperationStatus
@@ -18,6 +23,11 @@ import com.dpsmpx.dpai.orchestrator.Orchestrator
 import com.dpsmpx.dpai.orchestrator.ProjectConfig
 import com.dpsmpx.dpai.orchestrator.TargetSlot
 import com.dpsmpx.dpai.orchestrator.commands.AcceptedProjection
+import com.dpsmpx.dpai.orchestrator.commands.AcceptedCommand
+import com.dpsmpx.dpai.orchestrator.commands.AcceptedState
+import com.dpsmpx.dpai.orchestrator.commands.OperationRecord
+import com.dpsmpx.dpai.orchestrator.commands.OperationsProjection
+import com.dpsmpx.dpai.orchestrator.commands.OperationsState
 import com.dpsmpx.dpai.orchestrator.commands.Command
 import com.dpsmpx.dpai.orchestrator.commands.TaskPlan
 import com.dpsmpx.dpai.storage.journal.EventJournal
@@ -26,6 +36,7 @@ import com.dpsmpx.dpai.verification.Verifier
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.io.TempDir
@@ -241,6 +252,119 @@ class AcceptedCommandsTest {
     fun modelSuggestionDoesNotTreatDirectoryAsFileGrant() {
         val draft = "fix | Исправить | src/app.kt |\ncheck | Проверить | src/app.kt | fix"
         assertEquals(DiagCode.OPERATION_NOT_ALLOWED, TaskPlan.suggestion(draft, setOf("src")).diagnostics.first().code)
+    }
+
+
+    private fun acceptedFixture() = AcceptedCommand(ids.next(IdKinds.OPERATION), "автор",
+        JsonObject.of("kind" to JsonString("fixture")), clock.now())
+
+    private fun receiptFixture() = OperationRecord("fixture-key", "task.add", OperationStatus.SUCCEEDED, "task", null, clock.now())
+
+    private fun envelope(type: EventType, stream: StreamRef, payload: JsonObject) =
+        EventEnvelope(ids.next(IdKinds.EVENT), type, stream, 1, clock.now(), clock.now(), payload = payload)
+
+    private fun changed(json: JsonObject, name: String, value: com.dpsmpx.dpai.core.serialization.JsonValue) =
+        JsonObject(json.fields + (name to value))
+
+    @Test
+    fun acceptedSnapshotRejectsDuplicateIds() {
+        val record = acceptedFixture()
+        val snapshot = AcceptedProjection.encode(AcceptedState(mapOf(record.id to record)))
+        val items = (snapshot["pending"] as JsonArray).items
+        assertIs<Outcome.Failure>(AcceptedProjection.decode(changed(snapshot, "pending", JsonArray(items + items))))
+    }
+
+    @Test
+    fun operationsSnapshotRejectsDuplicateKeys() {
+        val record = receiptFixture()
+        val snapshot = OperationsProjection.encode(OperationsState(mapOf(record.key to record)))
+        val items = (snapshot["operations"] as JsonArray).items
+        assertIs<Outcome.Failure>(OperationsProjection.decode(changed(snapshot, "operations", JsonArray(items + items))))
+    }
+
+    @Test
+    fun acceptedReplayPreservesExactDuplicateAndRejectsConflict() {
+        val record = acceptedFixture()
+        val state = AcceptedProjection.accepted(AcceptedState.EMPTY, record)
+        assertEquals(state, AcceptedProjection.accepted(state, record.copy()))
+        assertFailsWith<IllegalStateException> {
+            AcceptedProjection.accepted(state, record.copy(by = "другой автор"))
+        }
+        assertEquals(record, state.pending[record.id])
+    }
+
+    @Test
+    fun operationReplayPreservesExactDuplicateAndRejectsConflict() {
+        val record = receiptFixture()
+        val state = OperationsProjection.applyRecord(OperationsState.EMPTY, record)
+        assertEquals(state, OperationsProjection.applyRecord(state, record.copy()))
+        assertFailsWith<IllegalStateException> {
+            OperationsProjection.applyRecord(state, record.copy(value = "другая задача"))
+        }
+        assertEquals(record, state.byKey[record.key])
+    }
+
+    @Test
+    fun acceptedReplayRejectsForeignStream() {
+        val record = acceptedFixture()
+        val event = envelope(EventType.COMMAND_ACCEPTED, StreamRef.of(ids.next(IdKinds.OPERATION)), AcceptedProjection.payload(record))
+        assertFailsWith<IllegalStateException> { AcceptedProjection.apply(AcceptedState.EMPTY, event) }
+    }
+
+    @Test
+    fun acceptedReplayRejectsUnknownFields() {
+        val record = acceptedFixture()
+        val payload = changed(AcceptedProjection.payload(record), "unexpected", JsonString("x"))
+        val event = envelope(EventType.COMMAND_ACCEPTED, StreamRef.of(record.id), payload)
+        assertFailsWith<IllegalStateException> { AcceptedProjection.apply(AcceptedState.EMPTY, event) }
+    }
+
+    @Test
+    fun settlementRejectsForeignStream() {
+        val record = acceptedFixture()
+        val state = AcceptedProjection.accepted(AcceptedState.EMPTY, record)
+        val event = envelope(EventType.COMMAND_SETTLED, StreamRef.of(ids.next(IdKinds.OPERATION)),
+            AcceptedProjection.settledPayload(record.id, "SUCCEEDED"))
+        assertFailsWith<IllegalStateException> { AcceptedProjection.apply(state, event) }
+        assertEquals(record, state.pending[record.id])
+    }
+
+    @Test
+    fun settlementRejectsMissingUnknownAndExtraFields() {
+        val record = acceptedFixture()
+        val state = AcceptedProjection.accepted(AcceptedState.EMPTY, record)
+        val payload = AcceptedProjection.settledPayload(record.id, "SUCCEEDED")
+        for (invalid in listOf(JsonObject(payload.fields - "status"), changed(payload, "status", JsonString("UNKNOWN")),
+            changed(payload, "unexpected", JsonString("x")))) {
+            val event = envelope(EventType.COMMAND_SETTLED, StreamRef.of(record.id), invalid)
+            assertFailsWith<IllegalStateException> { AcceptedProjection.apply(state, event) }
+        }
+        for (status in listOf("SUCCEEDED", "SUCCEEDED_WITH_WARNINGS", "FAILED", "UNREADABLE")) {
+            val event = envelope(EventType.COMMAND_SETTLED, StreamRef.of(record.id), AcceptedProjection.settledPayload(record.id, status))
+            assertEquals(AcceptedState.EMPTY, AcceptedProjection.apply(state, event))
+        }
+    }
+
+    @Test
+    fun operationReplayRejectsMalformedPayloadAndForeignStream() {
+        val record = receiptFixture()
+        val payload = OperationsProjection.payload(record)
+        val invalid = listOf(
+            envelope(EventType.OPERATION_RECORDED, StreamRef.SYSTEM, changed(payload, "unexpected", JsonString("x"))),
+            envelope(EventType.OPERATION_RECORDED, StreamRef.of(ids.next(IdKinds.OPERATION)), payload),
+            envelope(EventType.OPERATION_RECORDED, StreamRef.SYSTEM, changed(payload, "status", JsonString("UNKNOWN"))),
+        )
+        for (event in invalid) {
+            assertFailsWith<IllegalStateException> { OperationsProjection.apply(OperationsState.EMPTY, event) }
+        }
+    }
+
+    @Test
+    fun operationSnapshotRejectsBlankKeysAndNames() {
+        for (record in listOf(receiptFixture().copy(key = ""), receiptFixture().copy(operation = " "))) {
+            val state = OperationsState(mapOf(record.key to record))
+            assertIs<Outcome.Failure>(OperationsProjection.decode(OperationsProjection.encode(state)))
+        }
     }
 
     @Test

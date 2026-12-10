@@ -6,6 +6,8 @@ import com.dpsmpx.dpai.core.diagnostics.Diagnostic
 import com.dpsmpx.dpai.core.diagnostics.DiagnosticCollector
 import com.dpsmpx.dpai.core.events.EventEnvelope
 import com.dpsmpx.dpai.core.events.EventType
+import com.dpsmpx.dpai.core.events.StreamRef
+import com.dpsmpx.dpai.core.operation.OperationStatus
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.ids.OperationId
 import com.dpsmpx.dpai.core.result.Outcome
@@ -52,17 +54,32 @@ object AcceptedProjection : Projection<AcceptedState> {
             val a = read(f, event.occurredAt)
             f.finish()
             checkNotNull(a) { "событие принятой команды №${event.sequence} не читается: ${d.all}" }
+            check(!d.hasErrors && event.stream == StreamRef.of(a.id)) { "событие принятой команды не соответствует формату или потоку" }
             accepted(state, a)
         }
         EventType.COMMAND_SETTLED -> {
-            val id = (event.payload["id"] as? JsonString)?.value?.let { IdKinds.OPERATION.parse(it).valueOrNull() }
+            val d = DiagnosticCollector()
+            val f = JsonFields(event.payload, "$.payload", d)
+            val id = f.string("id")?.let { IdKinds.OPERATION.parse(it).valueOrNull() }
+            val status = f.string("status")
+            f.finish()
             checkNotNull(id) { "событие исполненной команды №${event.sequence} без id" }
+            check(!d.hasErrors && event.stream == StreamRef.of(id) &&
+                (status == "UNREADABLE" || OperationStatus.entries.any { it.name == status })) {
+                "событие исполненной команды не соответствует формату или потоку"
+            }
             settled(state, id)
         }
         else -> state
     }
 
-    fun accepted(state: AcceptedState, a: AcceptedCommand): AcceptedState = state.copy(pending = LinkedHashMap(state.pending).apply { put(a.id, a) })
+    fun accepted(state: AcceptedState, a: AcceptedCommand): AcceptedState {
+        state.pending[a.id]?.let { previous ->
+            check(previous == a) { "конфликт повторной принятой команды" }
+            return state
+        }
+        return state.copy(pending = LinkedHashMap(state.pending).apply { put(a.id, a) })
+    }
 
     fun settled(state: AcceptedState, id: OperationId): AcceptedState =
         if (id !in state.pending) state else state.copy(pending = LinkedHashMap(state.pending).apply { remove(id) })
@@ -101,6 +118,10 @@ object AcceptedProjection : Projection<AcceptedState> {
         }
         f.finish()
         if (items.any { it == null }) return Outcome.Failure(d.all.ifEmpty { listOf(Diagnostic.error(DiagCode.FIELD_MISSING, "принятая команда в снимке неполна", "$.pending")) })
-        return if (d.hasErrors) Outcome.Failure(d.all) else Outcome.success(AcceptedState(items.filterNotNull().associateByTo(LinkedHashMap()) { it.id }))
+        val decoded = items.filterNotNull()
+        if (decoded.map { it.id }.toSet().size != decoded.size) {
+            d.error(DiagCode.VALUE_INVALID, "повторный id принятой команды", "$.pending")
+        }
+        return if (d.hasErrors) Outcome.Failure(d.all) else Outcome.success(AcceptedState(decoded.associateByTo(LinkedHashMap()) { it.id }))
     }
 }
