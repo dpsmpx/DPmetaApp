@@ -1,6 +1,8 @@
 package com.dpsmpx.dpai.android
 
 import com.dpsmpx.dpai.chatui.ChatDocument
+import com.dpsmpx.dpai.core.clock.RandomSource
+import com.dpsmpx.dpai.core.hashing.Hashing
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.result.then
@@ -12,6 +14,10 @@ import com.dpsmpx.dpai.ui.ApiProjectFiles
 import com.dpsmpx.dpai.ui.ContextTree
 
 internal const val CLI_DEVICE_IMPORT_BYTES = 8L * 1024 * 1024
+
+/** Уникальное имя из общего источника случайности; совпадение проверяет copyCliDeviceFile. */
+internal fun cliDeviceImportFolder(random: RandomSource = RandomSource.secure()): String =
+    "dpai-chat-import-" + Hashing.sha256(random.nextBytes(16)).hex
 
 /** Вызывать под блокировкой рабочего дерева; каждый импорт получает новый каталог. */
 internal fun copyCliDeviceFile(place: ChatProjectFiles, raw: FileTree, file: ChatDocument, folder: String,

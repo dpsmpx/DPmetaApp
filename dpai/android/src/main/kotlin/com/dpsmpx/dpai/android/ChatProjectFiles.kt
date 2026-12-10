@@ -52,7 +52,7 @@ internal data class ChatProjectFiles(val project: ProjectEntry, val target: Targ
                 is Outcome.Success -> if (current.value.revision != revision) {
                     Outcome.failure(DiagCode.STATE_CONFLICT, "проект, target или профиль изменились; выберите файл заново")
                 } else open(context, writable = true) { tree ->
-                    copyCliDeviceFile(this, tree, file, "dpai-chat-import-" + java.util.UUID.randomUUID(), existing)
+                    copyCliDeviceFile(this, tree, file, cliDeviceImportFolder(), existing)
                 }
             }
         }

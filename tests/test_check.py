@@ -685,6 +685,12 @@ class SubsystemChecksTest(CheckCase):
     def test_failing_step_is_reported(self):
         self.assertCatches(self.run_sub("#!/bin/sh\necho '- ✓ формат'\necho '- ✗ ссылки'\nexit 1\n"), "ссылки")
 
+    def test_failing_subsystem_retains_source_location_without_counting_it_as_step(self):
+        r = self.run_sub("#!/bin/sh\necho '    ✗ src/Foo.kt:42: [randomness] use RandomSource'\necho '- ✓ формат'\necho '- ✗ запрещённые API'\nexit 1\n")
+        self.assertEqual(2, r.scanned)
+        self.assertCatches(r, "src/Foo.kt:42: [randomness]")
+        self.assertCatches(r, "запрещённые API")
+
     def test_failure_without_steps_is_reported(self):
         self.assertCatches(self.run_sub("#!/bin/sh\necho 'сломалось'\nexit 2\n"), "сломалось")
 

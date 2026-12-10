@@ -19,6 +19,19 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class ChatFileAttachmentsTest {
+    @Test fun cliImportFolderUsesSharedRandomSourceAndSafeSegments() {
+        val random = RandomSource.seeded(123)
+        val first = cliDeviceImportFolder(random)
+        val second = cliDeviceImportFolder(random)
+        assertEquals(first, cliDeviceImportFolder(RandomSource.seeded(123)))
+        assertFalse(first == second)
+        for (name in listOf(first, second)) {
+            assertTrue(name.matches(Regex("dpai-chat-import-[0-9a-f]{64}")))
+            assertTrue(com.dpsmpx.dpai.files.FileNames.segmentValid(name))
+        }
+    }
+
+
     @Test fun binaryDraftAcceptsMultipleFilesAndRetainsThemOnLimitFailure() {
         val state = ChatFileAttachments(2000)
         fun image(name: String) = com.dpsmpx.dpai.providers.ChatImage.fromBytes(name, "image/jpeg", 16, 32,

@@ -719,6 +719,10 @@ def check_subsystems(root, subsystems=None):
             steps = [(m[0] or m[2], m[1] or m[3]) if len(m) == 4 else m for m in found]
             r.scanned = len(steps)
             r.findings.extend(f"{cmd}: {what}" for mark, what in steps if mark == "✗")
+            # run.sh выводит конкретные находки с четырьмя пробелами, а итоговые
+            # шаги — без них. Сохраняем обе части, не меняя число шагов.
+            details = re.findall(r"^ {4}✗ (.+)$", p.stdout, re.M)
+            r.findings.extend(f"{cmd}: {detail}" for detail in dict.fromkeys(details))
             if p.returncode != 0 and not r.findings:
                 tail = [l for l in (p.stdout + p.stderr).strip().split("\n") if l][-SHOW:]
                 r.findings.extend(tail or [f"{cmd}: код {p.returncode}"])
