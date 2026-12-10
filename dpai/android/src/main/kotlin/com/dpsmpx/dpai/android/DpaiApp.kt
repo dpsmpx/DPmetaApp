@@ -1090,7 +1090,14 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
                     if (screen.queueUnavailable) {
                         Text(stringResource(R.string.cli_queue_unavailable), color = MaterialTheme.colorScheme.error)
                         if (recovery != null) {
-                            Text(pluralStringResource(R.plurals.cli_queue_recovery_summary, recovery.messages.size, recovery.messages.size))
+                            if (recovery.rawOnly) {
+                                Text(stringResource(R.string.cli_queue_recovery_raw))
+                                Text(stringResource(R.string.cli_queue_recovery_raw_sizes,
+                                    recovery.rawSizes.getOrNull(0)?.toString() ?: "—",
+                                    recovery.rawSizes.getOrNull(1)?.toString() ?: "—",
+                                    recovery.rawSizes.getOrNull(2)?.toString() ?: "—"),
+                                    style = MaterialTheme.typography.labelSmall)
+                            } else Text(pluralStringResource(R.plurals.cli_queue_recovery_summary, recovery.messages.size, recovery.messages.size))
                             LazyColumn(Modifier.heightIn(max = 240.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(recovery.messages.size) { index ->
                                     val message = recovery.messages[index]

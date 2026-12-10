@@ -4622,9 +4622,11 @@ class Orchestrator(
         if (task in unavailableQueues.keys) emptyList() else queuedOf[task].orEmpty()
 
     private fun markQueueUnavailable(task: TaskId, failure: Outcome.Failure) {
-        val review = documents?.reviewLastKnownGood(docKey("queued", task), QueuedMessages::isDeliveryPending)?.valueOrNull()
-        val messages = review?.let { QueuedMessages.readForRecovery(it.content).valueOrNull() }
-        if (review != null && messages != null) queueRecoveryReviews[task] = QueueRecoveryReview(review.revision, messages)
+        val review = documents?.reviewLastKnownGood(docKey("queued", task), QueuedMessages::isDeliveryPending,
+            allowUnreadable = true)?.valueOrNull()
+        val messages = review?.content?.let { QueuedMessages.readForRecovery(it).valueOrNull() }
+        if (review != null && (messages != null || review.content == null))
+            queueRecoveryReviews[task] = QueueRecoveryReview(review.revision, messages.orEmpty(), review.content == null, review.rawSizes)
         else queueRecoveryReviews.remove(task)
         val message = failure.errors.joinToString("; ") { it.code.name + ": " + it.message }
         if (unavailableQueues.put(task, message) != message) {
@@ -4703,7 +4705,8 @@ class Orchestrator(
         if (review == null || review.revision != revision)
             return Outcome.failure(DiagCode.STATE_CONFLICT, "очередь изменилась; откройте сверку снова")
         val store = documents ?: return Outcome.failure(DiagCode.STORAGE_UNAVAILABLE, "хранилище недоступно")
-        val saved = store.replaceLastKnownGood(docKey("queued", task), revision, QueuedMessages.toJson(emptyList()), QueuedMessages::isDeliveryPending)
+        val saved = store.replaceLastKnownGood(docKey("queued", task), revision, QueuedMessages.toJson(emptyList()),
+            QueuedMessages::isDeliveryPending, allowUnreadable = review.rawOnly)
         if (saved is Outcome.Failure) {
             markQueueUnavailable(task, saved)
             return saved

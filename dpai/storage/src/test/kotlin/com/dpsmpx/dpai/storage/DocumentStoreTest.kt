@@ -261,6 +261,69 @@ class DocumentStoreTest {
         assertIs<Outcome.Failure>(store.read("queue"))
     }
 
+    private fun unreadableQueue(vfs: SimulatedVfs) {
+        vfs.mkdirs("data")
+        for ((suffix, bytes) in listOf("" to byteArrayOf(1, 2), ".tmp" to byteArrayOf(), ".prev" to byteArrayOf(3, 4, 5))) {
+            vfs.write("data/queue$suffix", bytes)
+            vfs.fsync("data/queue$suffix")
+        }
+        vfs.fsyncDir("data")
+    }
+
+    @Test
+    fun unreadableReviewIsExplicitAndArchivesAllRawVersions() {
+        val vfs = SimulatedVfs().also(::unreadableQueue)
+        val store = DocumentStore(vfs, "data")
+        assertIs<Outcome.Failure>(store.reviewLastKnownGood("queue"))
+        val review = store.reviewLastKnownGood("queue", allowUnreadable = true).valueOrNull()!!
+        assertNull(review.content)
+        assertEquals(listOf(2, 0, 3), review.rawSizes)
+        assertIs<Outcome.Failure>(store.replaceLastKnownGood("queue", review.revision, v2))
+        assertTrue(store.replaceLastKnownGood("queue", review.revision, v2, allowUnreadable = true).isSuccess)
+        vfs.crash()
+        assertEquals(v2, store.read("queue").valueOrNull()!!.content)
+        val archive = "data/queue.recovery-${review.revision}"
+        assertTrue(byteArrayOf(1, 2).contentEquals(vfs.read("$archive/main")!!))
+        assertTrue(byteArrayOf().contentEquals(vfs.read("$archive/tmp")!!))
+        assertTrue(byteArrayOf(3, 4, 5).contentEquals(vfs.read("$archive/prev")!!))
+        assertIs<Outcome.Failure>(store.reviewLastKnownGood("queue", allowUnreadable = true))
+    }
+
+    @Test
+    fun unreadableReviewRejectsMissingHealthyAndChangedVersions() {
+        val vfs = SimulatedVfs()
+        val store = DocumentStore(vfs, "data")
+        assertIs<Outcome.Failure>(store.reviewLastKnownGood("queue", allowUnreadable = true))
+        unreadableQueue(vfs)
+        val review = store.reviewLastKnownGood("queue", allowUnreadable = true).valueOrNull()!!
+        vfs.write("data/queue.tmp", byteArrayOf(42))
+        assertIs<Outcome.Failure>(store.replaceLastKnownGood("queue", review.revision, v2, allowUnreadable = true))
+        assertTrue(byteArrayOf(42).contentEquals(vfs.read("data/queue.tmp")!!))
+        assertTrue(store.write("queue", v1).isSuccess)
+        assertIs<Outcome.Failure>(store.reviewLastKnownGood("queue", allowUnreadable = true))
+        assertIs<Outcome.Failure>(store.replaceLastKnownGood("queue", review.revision, v2, allowUnreadable = true))
+        assertEquals(v1, store.read("queue").valueOrNull()!!.content)
+    }
+
+    @Test
+    fun unreadableArchiveSurvivesEverySimulatedCrashBeforeReplacement() {
+        crashEverywhere(::unreadableQueue, { vfs ->
+            val store = DocumentStore(vfs, "data")
+            val review = store.reviewLastKnownGood("queue", allowUnreadable = true).valueOrNull()!!
+            store.replaceLastKnownGood("queue", review.revision, v2, allowUnreadable = true)
+        }) { vfs, point ->
+            val read = DocumentStore(vfs, "data").read("queue")
+            if (read is Outcome.Success) {
+                assertEquals(v2, read.value?.content, "сбой $point")
+                val original = SimulatedVfs().also(::unreadableQueue)
+                val revision = DocumentStore(original, "data").reviewLastKnownGood("queue", allowUnreadable = true).valueOrNull()!!.revision
+                for ((suffix, name) in listOf("" to "main", ".tmp" to "tmp", ".prev" to "prev")) {
+                    assertTrue(original.read("data/queue$suffix")!!.contentEquals(vfs.read("data/queue.recovery-$revision/$name")!!))
+                }
+            } else assertIs<Outcome.Failure>(read)
+        }
+    }
+
     @Test
     fun nothingIntactIsAnError() {
         val vfs = SimulatedVfs()

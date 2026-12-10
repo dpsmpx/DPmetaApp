@@ -322,6 +322,38 @@ class SessionCommandsTest {
     }
 
     @Test
+    fun unreadableQueueIsArchivedOnlyAfterExplicitReview() {
+        scenario = MockScenario.SLOW_OUTPUT
+        val (first, _) = boot()
+        val task = first.addTask("долгая", "цель").valueOrNull()!!
+        first.tick()
+        val session = sessionsOf(first, task).single().id
+        assertEquals(OperationStatus.SUCCEEDED, first.run(Command.SendToSession(session, "старый вопрос", afterCurrent = true)).status)
+        val primary = dir.resolve("docs").resolve("queued-${task.value.lowercase()}")
+        java.nio.file.Files.write(primary, byteArrayOf(1, 2, 3))
+        val (restored, runner) = boot()
+        val review = restored.queueRecoveryFor(session)!!
+        assertTrue(review.rawOnly)
+        assertTrue(review.messages.isEmpty())
+        assertEquals(listOf(3, null, null), review.rawSizes)
+        assertTrue(restored.queued(task).isEmpty())
+        assertEquals(DiagCode.OPERATION_NOT_ALLOWED, restored.run(Command.AcknowledgeQueueRecovery(session, review.revision)).diagnostics.single().code)
+        scenario = MockScenario.SUCCESS
+        advance(restored, runner, 4)
+        assertEquals(1, sessionsOf(restored, task).size)
+        assertEquals(DiagCode.STATE_CONFLICT, restored.run(Command.AcknowledgeQueueRecovery(session, "0".repeat(64))).diagnostics.single().code)
+        assertEquals(OperationStatus.SUCCEEDED, restored.run(Command.AcknowledgeQueueRecovery(session, review.revision)).status)
+        val archive = primary.resolveSibling(primary.fileName.toString() + ".recovery-" + review.revision)
+        assertTrue(byteArrayOf(1, 2, 3).contentEquals(java.nio.file.Files.readAllBytes(archive.resolve("main"))))
+        val (again, nextRunner) = boot()
+        advance(again, nextRunner, 2)
+        assertFalse(again.queueUnavailableFor(session))
+        assertTrue(again.queued(task).isEmpty())
+        assertFalse(again.chat(task).any { it.role == ChatRole.USER && it.text == "старый вопрос" })
+        assertEquals(1, sessionsOf(again, task).size)
+    }
+
+    @Test
     fun pendingQueueMarkerCannotBeReadAsActiveMessages() {
         val message = QueuedMessage("вопрос", clock.now(), id = ids.next(IdKinds.OPERATION))
         val marked = QueuedMessages.toJson(listOf(message), deliveryPending = true)

@@ -455,6 +455,8 @@
     <string name="cli_queue_recovery_wait">Finish or stop the current turn before reviewing the queue.</string>
     <string name="cli_queue_recovery_archive">Archive and open empty queue</string>
     <string name="cli_queue_recovery_unreadable">No readable previous copy or the format is unknown. Original data was not changed.</string>
+    <string name="cli_queue_recovery_raw">No version can be read. You can preserve all original bytes in a private archive and open an empty queue. Text recovery is not guaranteed.</string>
+    <string name="cli_queue_recovery_raw_sizes">Sizes (bytes): main — %1$s; temporary — %2$s; previous — %3$s.</string>
     <string name="cli_queue_recovery_title">Complete queue review?</string>
     <string name="cli_queue_recovery_confirm">All original versions will be preserved in a local archive and the active queue will become empty. Old messages will not be sent automatically. Your draft will remain.</string>
     <string name="cli_queue_withdraw">Cancel send</string>
