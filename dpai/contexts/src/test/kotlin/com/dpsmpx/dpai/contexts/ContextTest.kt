@@ -17,6 +17,7 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertSame
@@ -202,6 +203,103 @@ class ContextTest {
         assertTrue("- src/B.kt" in fresh && "поправил A, B не трогал" in fresh, fresh)
         val resumed = h.asSource(workingSet = false).content
         assertTrue("src/B.kt" !in resumed && "поправил" !in resumed && "- src/A.kt" in resumed, resumed)
+    }
+
+
+    private fun handoffFixture(): Handoff {
+        val bundle = assemble(listOf(doc("a", "x"))).valueOrNull()!!
+        return Handoff(ids.next(IdKinds.HANDOFF), "fixture-key", HandoffReason.MANUAL, ids.next(IdKinds.SESSION),
+            task, projectA, bundle.id, bundle.hash, "состояние", emptyList(), emptyList(), emptyList(),
+            emptyList(), emptyList(), null, "продолжить", emptyList(), null, null, null, clock.now())
+    }
+
+    @Test
+    fun restoredContextChecksTaskOwner() {
+        val bundle = assemble(listOf(doc("a", "x"))).valueOrNull()!!
+        assertEquals(bundle, ContextCodec.readContext(bundle.toJson(), task, projectA).valueOrNull())
+        assertEquals(DiagCode.STATE_CONFLICT,
+            ContextCodec.readContext(bundle.toJson(), ids.next(IdKinds.TASK), projectA).diagnostics.first().code)
+    }
+
+    @Test
+    fun restoredContextChecksProjectOwner() {
+        val bundle = assemble(listOf(doc("a", "x"))).valueOrNull()!!
+        assertEquals(DiagCode.STATE_CONFLICT, ContextCodec.readContext(bundle.toJson(), task, projectB).diagnostics.first().code)
+    }
+
+    @Test
+    fun restoredHandoffChecksTaskOwner() {
+        val h = handoffFixture()
+        assertEquals(h, ContextCodec.readHandoff(h.toJson(), task, projectA).valueOrNull())
+        assertEquals(DiagCode.STATE_CONFLICT,
+            ContextCodec.readHandoff(h.toJson(), ids.next(IdKinds.TASK), projectA).diagnostics.first().code)
+    }
+
+    @Test
+    fun restoredHandoffChecksProjectOwner() {
+        val h = handoffFixture()
+        assertEquals(DiagCode.STATE_CONFLICT, ContextCodec.readHandoff(h.toJson(), task, projectB).diagnostics.first().code)
+    }
+
+    @Test
+    fun restoredContextRejectsInvalidVersionAndBlankObjective() {
+        val b = assemble(listOf(doc("a", "x"))).valueOrNull()!!
+        for (invalid in listOf(b.copy(version = 0), b.copy(version = -1), b.copy(objective = " "))) {
+            assertIs<Outcome.Failure>(ContextCodec.readContext(invalid.toJson()))
+        }
+    }
+
+    @Test
+    fun restoredContextRejectsDuplicateSourceKeys() {
+        val b = assemble(listOf(doc("a", "x"))).valueOrNull()!!
+        val invalid = listOf(b.copy(sources = b.sources + b.sources),
+            b.copy(omitted = listOf(OmittedSource("a", SourceLevel.DOCUMENT, 1))))
+        for (entry in invalid) assertIs<Outcome.Failure>(ContextCodec.readContext(entry.toJson()))
+    }
+
+    @Test
+    fun restoredContextRejectsInvalidSourceKeyAndNegativeEstimate() {
+        val b = assemble(listOf(doc("a", "x"))).valueOrNull()!!
+        for (entry in listOf(b.copy(sources = listOf(b.sources.single().copy(key = ""))),
+            b.copy(omitted = listOf(OmittedSource("omitted", SourceLevel.DOCUMENT, -1))))) {
+            assertIs<Outcome.Failure>(ContextCodec.readContext(entry.toJson()))
+        }
+    }
+
+    @Test
+    fun restoredHandoffRejectsBlankKeyAndNextAction() {
+        val h = handoffFixture()
+        for (entry in listOf(h.copy(key = ""), h.copy(nextAction = " "))) {
+            assertIs<Outcome.Failure>(ContextCodec.readHandoff(entry.toJson()))
+            assertIs<Outcome.Failure>(Handoffs().create(entry))
+        }
+    }
+
+    @Test
+    fun handoffKeyCannotCrossTaskOrProjectBoundary() {
+        val h = handoffFixture()
+        val registry = Handoffs()
+        val stored = registry.create(h).valueOrNull()!!
+        for (entry in listOf(h.copy(task = ids.next(IdKinds.TASK)), h.copy(project = projectB))) {
+            assertEquals(DiagCode.STATE_CONFLICT, registry.create(entry).diagnostics.first().code)
+        }
+        assertEquals(listOf(stored), registry.all())
+    }
+
+    @Test
+    fun acceptedHandoffListsCannotChangeItsHash() {
+        val items = mutableListOf("первый")
+        val h = handoffFixture().copy(completed = items, verified = items, failed = items,
+            warnings = items, openProblems = items, modifiedFiles = items, relevantFiles = items)
+        val stored = Handoffs().create(h).valueOrNull()!!
+        val hash = stored.hash
+        items.add("второй")
+        for (list in listOf(stored.completed, stored.verified, stored.failed, stored.warnings,
+            stored.openProblems, stored.modifiedFiles, stored.relevantFiles)) {
+            assertEquals(listOf("первый"), list)
+            assertFailsWith<UnsupportedOperationException> { (list as MutableList<String>).add("третий") }
+        }
+        assertEquals(hash, stored.hash)
     }
 
     @Test

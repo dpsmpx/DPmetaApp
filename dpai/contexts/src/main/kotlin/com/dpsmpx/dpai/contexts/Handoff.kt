@@ -154,10 +154,20 @@ class Handoffs {
 
     @Synchronized
     fun create(h: Handoff): Outcome<Handoff> {
-        if (h.nextAction.isBlank()) return Outcome.failure(DiagCode.VALUE_INVALID, "у handoff нет следующего действия (ТЗ, §27)", "handoff ${h.id}")
-        byKey[h.key]?.let { return Outcome.success(it, listOf(Diagnostic.info(DiagCode.HANDOFF_ALREADY_EXISTS, "handoff с этим ключом уже создан", "handoff ${it.id}"))) }
-        byKey[h.key] = h
-        return Outcome.success(h)
+        if (h.key.isBlank() || h.nextAction.isBlank()) return Outcome.failure(DiagCode.VALUE_INVALID, "у handoff нет ключа или следующего действия (ТЗ, §27)", "handoff ${h.id}")
+        byKey[h.key]?.let {
+            if (it.task != h.task || it.project != h.project) {
+                return Outcome.failure(DiagCode.STATE_CONFLICT, "ключ handoff принадлежит другой задаче или проекту")
+            }
+            return Outcome.success(it, listOf(Diagnostic.info(DiagCode.HANDOFF_ALREADY_EXISTS, "handoff с этим ключом уже создан", "handoff ${it.id}")))
+        }
+        // Копия списков не позволяет вызывающему изменить хеш уже принятого handoff.
+        fun frozen(items: List<String>): List<String> = java.util.Collections.unmodifiableList(ArrayList(items))
+        val stored = h.copy(completed = frozen(h.completed), verified = frozen(h.verified), failed = frozen(h.failed),
+            warnings = frozen(h.warnings), openProblems = frozen(h.openProblems), modifiedFiles = frozen(h.modifiedFiles),
+            relevantFiles = frozen(h.relevantFiles))
+        byKey[h.key] = stored
+        return Outcome.success(stored)
     }
 
     @Synchronized

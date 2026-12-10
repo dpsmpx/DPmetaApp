@@ -6,6 +6,8 @@ import com.dpsmpx.dpai.core.diagnostics.DiagnosticCollector
 import com.dpsmpx.dpai.core.hashing.ContentHash
 import com.dpsmpx.dpai.core.ids.IdKind
 import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.ids.TaskId
+import com.dpsmpx.dpai.core.ids.ProjectId
 import com.dpsmpx.dpai.core.ids.TypedId
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.FormatHeader
@@ -22,7 +24,7 @@ import com.dpsmpx.dpai.security.Sensitivity
  * тем же контекстом и handoff (`docs/RECOVERY.md`), а не с пустыми.
  */
 object ContextCodec {
-    fun readContext(json: JsonObject): Outcome<ContextBundle> {
+    fun readContext(json: JsonObject, expectedTask: TaskId? = null, expectedProject: ProjectId? = null): Outcome<ContextBundle> {
         val d = DiagnosticCollector()
         val f = JsonFields(json, "$", d)
         val format = FormatHeader.read(f, ContextBundle.FORMAT, 2..ContextBundle.VERSION, d) ?: return Outcome.Failure(d.all)
@@ -71,10 +73,19 @@ object ContextCodec {
         }
         val bundle = ContextBundle(id, number, task, project, objective, nextAction, sources, previous, createdAt, omitted)
         if (bundle.hashAt(format) != hash) return Outcome.failure(DiagCode.HASH_MISMATCH, "хеш версии контекста не совпал с содержимым", "context $id")
+        if ((expectedTask != null && task != expectedTask) || (expectedProject != null && project != expectedProject)) {
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "контекст другого проекта или задачи")
+        }
+        if (number < 1 || objective.isBlank()) return Outcome.failure(DiagCode.VALUE_INVALID, "неверная версия или пустая цель контекста")
+        val keys = sources.map { it.key } + omitted.map { it.key }
+        if (keys.any { it.isBlank() || it.length > 300 || it.any(Char::isISOControl) } ||
+            keys.distinct().size != keys.size || omitted.any { it.estimatedTokens < 0 }) {
+            return Outcome.failure(DiagCode.VALUE_INVALID, "неверные или повторные ключи источников либо отрицательный размер")
+        }
         return Outcome.success(bundle)
     }
 
-    fun readHandoff(json: JsonObject): Outcome<Handoff> {
+    fun readHandoff(json: JsonObject, expectedTask: TaskId? = null, expectedProject: ProjectId? = null): Outcome<Handoff> {
         val d = DiagnosticCollector()
         val f = JsonFields(json, "$", d)
         val format = FormatHeader.read(f, Handoff.FORMAT, 1..Handoff.VERSION, d) ?: return Outcome.Failure(d.all)
@@ -113,6 +124,10 @@ object ContextCodec {
         if ((h.toJson(format)["hash"] as JsonString).value != hash.toString()) {
             return Outcome.failure(DiagCode.HASH_MISMATCH, "хеш handoff не совпал с содержимым", "handoff $id")
         }
+        if ((expectedTask != null && task != expectedTask) || (expectedProject != null && project != expectedProject)) {
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "handoff другого проекта или задачи")
+        }
+        if (key.isBlank() || nextAction.isBlank()) return Outcome.failure(DiagCode.VALUE_INVALID, "у handoff нет ключа или следующего действия")
         return Outcome.success(h)
     }
 

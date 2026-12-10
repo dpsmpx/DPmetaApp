@@ -460,7 +460,7 @@ class Orchestrator(
         }
         for (t in tasks.tasks.values.filter { !it.terminal }) {
             storedDocument(store, docKey("context", t.id))?.let { d ->
-                when (val c = ContextCodec.readContext(d.content)) {
+                when (val c = ContextCodec.readContext(d.content, t.id, config.project)) {
                     is Outcome.Success -> {
                         contextOf[t.id] = c.value
                         c.value.sources.firstOrNull { it.key == VERIFICATION_SOURCE || it.key == REVIEW_SOURCE }?.let { s ->
@@ -471,8 +471,8 @@ class Orchestrator(
                 }
             }
             storedDocument(store, docKey("handoff", t.id))?.let { d ->
-                when (val h = ContextCodec.readHandoff(d.content)) {
-                    is Outcome.Success -> handoffs.create(h.value)
+                when (val h = ContextCodec.readHandoff(d.content, t.id, config.project)) {
+                    is Outcome.Success -> problems += handoffs.create(h.value).errors
                     is Outcome.Failure -> problems += Diagnostic.of(DiagCode.STORAGE_CORRUPTED, "handoff задачи ${t.id} не читается", causes = h.errors)
                 }
             }
@@ -495,7 +495,7 @@ class Orchestrator(
                 is Outcome.Failure -> null.also { if (report) problems += read.errors }
             }
         } ?: return null
-        return when (val c = ContextCodec.readContext(d.content)) {
+        return when (val c = ContextCodec.readContext(d.content, task, config.project)) {
             is Outcome.Success -> c.value
             is Outcome.Failure -> null.also {
                 if (report) problems += Diagnostic.of(DiagCode.STORAGE_CORRUPTED, "контекст задачи $task не читается", causes = c.errors)
