@@ -781,12 +781,17 @@ KOTLIN_DSL_ARTIFACTS = (
     "could not resolve plugin artifact 'org.gradle.kotlin:gradle-kotlin-dsl-plugins:",
 )
 GRADLE_TASK_FAILURE = re.compile(r"^\s*(?:> Task .* FAILED|Execution failed for task|e: file:|.*tests completed, .*failed)", re.M)
+GRADLE_INTEGRITY_FAILURE = re.compile(
+    r"dependency verification failed|checksum verification failed|checksum mismatch|verification of gradle distribution failed",
+    re.I,
+)
 
 
 def gradle_with_marker_retry(cmd, cwd, run, enabled, notes):
     rc, out = run(cmd, cwd)
     if (rc == 0 or not enabled or not KOTLIN_DSL_MARKER.search(out)
-            or not any(artifact in out for artifact in KOTLIN_DSL_ARTIFACTS) or GRADLE_TASK_FAILURE.search(out)):
+            or not any(artifact in out for artifact in KOTLIN_DSL_ARTIFACTS)
+            or GRADLE_TASK_FAILURE.search(out) or GRADLE_INTEGRITY_FAILURE.search(out)):
         return rc, out
     notes.append("Первый запуск: " + KOTLIN_DSL_MARKER.search(out).group(0))
     notes.append("Один повтор с --refresh-dependencies; версии и проверка SHA-256 не изменены.")
