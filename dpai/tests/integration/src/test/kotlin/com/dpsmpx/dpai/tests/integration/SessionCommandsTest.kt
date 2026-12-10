@@ -294,12 +294,15 @@ class SessionCommandsTest {
         assertEquals(OperationStatus.SUCCEEDED, first.run(Command.WithdrawQueuedMessage(session, QueuedMessages.revision(first.queued(task)), 0)).status)
         val primary = dir.resolve("docs").resolve("queued-${task.value.lowercase()}")
         java.nio.file.Files.writeString(primary, "broken")
+        assertEquals(DiagCode.STORAGE_CORRUPTED, first.run(Command.SendToSession(session, "не заменять", afterCurrent = true)).diagnostics.single().code)
+        val before = first.queueRecoveryFor(session)!!
+        assertEquals(DiagCode.OPERATION_NOT_ALLOWED, first.run(Command.AcknowledgeQueueRecovery(session, before.revision)).diagnostics.single().code)
+        assertEquals("broken", java.nio.file.Files.readString(primary))
         val (restored, runner) = boot()
         val review = restored.queueRecoveryFor(session)!!
+        assertEquals(before, review)
         assertEquals(listOf("старый вопрос"), review.messages.map { it.text })
         assertTrue(restored.queued(task).isEmpty())
-        assertFalse(restored.run(Command.AcknowledgeQueueRecovery(session, review.revision)).status == OperationStatus.SUCCEEDED)
-        assertEquals("broken", java.nio.file.Files.readString(primary))
         scenario = MockScenario.SUCCESS
         advance(restored, runner, 4)
         assertEquals(1, sessionsOf(restored, task).size)

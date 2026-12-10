@@ -446,6 +446,14 @@
     <string name="cli_queue_bound_files">Live file references: %1$d. Cancel sending to select files again.</string>
     <string name="cli_queue_problem">Queue unavailable</string>
     <string name="cli_queue_unavailable">The queue could not be read or has changed. Automatic sending is stopped and the original document is preserved. The queue data needs review.</string>
+    <string name="cli_queue_recovery_summary">Previous readable copy (%1$d messages). It may contain requests already sent or cancelled.</string>
+    <string name="cli_queue_recovery_links">Live references: %1$d. Select them again for a new request.</string>
+    <string name="cli_queue_recovery_copy">Copy text to draft</string>
+    <string name="cli_queue_recovery_wait">Finish or stop the current turn before reviewing the queue.</string>
+    <string name="cli_queue_recovery_archive">Archive and open empty queue</string>
+    <string name="cli_queue_recovery_unreadable">No readable previous copy or the format is unknown. Original data was not changed.</string>
+    <string name="cli_queue_recovery_title">Complete queue review?</string>
+    <string name="cli_queue_recovery_confirm">All original versions will be preserved in a local archive and the active queue will become empty. Old messages will not be sent automatically. Your draft will remain.</string>
     <string name="cli_queue_withdraw">Cancel send</string>
     <string name="cli_queue_close">Close</string>
     <string name="api_task_review_route">Independent API model</string>

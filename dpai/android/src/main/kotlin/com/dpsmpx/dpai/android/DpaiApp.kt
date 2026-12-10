@@ -1028,6 +1028,7 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
     var effort by remember(screen.session) { mutableStateOf("") }
     var params by remember(screen.session) { mutableStateOf(false) }
     var showQueue by remember(screen.session) { mutableStateOf(false) }
+    var confirmQueueRecovery by remember(screen.session) { mutableStateOf<String?>(null) }
     var status by remember(screen.session) { mutableStateOf<String?>(null) }
     var busy by remember(screen.session) { mutableStateOf(false) }
     val canSend = com.dpsmpx.dpai.ui.SessionAction.SEND in screen.actions
@@ -1062,6 +1063,7 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
         }
     }
     fun submit(fresh: Boolean) {
+        if (screen.queueUnavailable) return
         val draft = text
         val name = modelName.ifEmpty { null }
         val depth = effort.ifEmpty { null }
@@ -1074,7 +1076,8 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
                 afterCurrent = !fresh && afterCurrent, fileBinding = message.value.binding))
         } }) { text = ""; Drafts.set(draftKey, null); attachments.clear() }
     }
-    if (showQueue) {
+    val recovery = screen.queueRecovery
+    if (showQueue && confirmQueueRecovery == null) {
         val revision = remember(screen.queued) { QueuedMessages.revision(screen.queued) }
         val canRestore = text.isBlank() && attachments.files.isEmpty() && !attachments.reading
         AlertDialog(
@@ -1085,6 +1088,33 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
                     status?.let { DiagnosticText(it, style = MaterialTheme.typography.labelSmall) }
                     if (screen.queueUnavailable) {
                         Text(stringResource(R.string.cli_queue_unavailable), color = MaterialTheme.colorScheme.error)
+                        if (recovery != null) {
+                            Text(stringResource(R.string.cli_queue_recovery_summary, recovery.messages.size))
+                            LazyColumn(Modifier.heightIn(max = 240.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(recovery.messages.size) { index ->
+                                    val message = recovery.messages[index]
+                                    Column {
+                                        Text(Redactor.STANDARD.redact(message.text))
+                                        message.fileBinding?.let { binding ->
+                                            Text(stringResource(R.string.cli_queue_recovery_links, binding.paths.size),
+                                                style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        if (canRestore && message.fileBinding == null) {
+                                            TextButton(enabled = !busy, onClick = {
+                                                text = message.text
+                                                Drafts.set(draftKey, message.text)
+                                                modelName = message.model.orEmpty()
+                                                effort = message.effort.orEmpty()
+                                            }) { Text(stringResource(R.string.cli_queue_recovery_copy)) }
+                                        }
+                                    }
+                                }
+                            }
+                            if (running) Text(stringResource(R.string.cli_queue_recovery_wait))
+                            TextButton(enabled = !busy && !running, onClick = { confirmQueueRecovery = recovery.revision }) {
+                                Text(stringResource(R.string.cli_queue_recovery_archive))
+                            }
+                        } else Text(stringResource(R.string.cli_queue_recovery_unreadable))
                     } else if (screen.queued.isEmpty()) Text(stringResource(R.string.cli_queue_empty))
                     LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(screen.queued.size) { index ->
@@ -1119,6 +1149,24 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
                 }
             },
             confirmButton = { TextButton(onClick = { showQueue = false }) { Text(stringResource(R.string.cli_queue_close)) } },
+        )
+    }
+    confirmQueueRecovery?.let { revision ->
+        AlertDialog(
+            onDismissRequest = { confirmQueueRecovery = null },
+            title = { Text(stringResource(R.string.cli_queue_recovery_title)) },
+            text = { Text(stringResource(R.string.cli_queue_recovery_confirm)) },
+            confirmButton = {
+                TextButton(enabled = !busy && !running && recovery?.revision == revision, onClick = {
+                    confirmQueueRecovery = null
+                    send({ key -> Outcome.success(Command.AcknowledgeQueueRecovery(screen.session, revision, key)) }) {
+                        showQueue = false
+                    }
+                }) { Text(stringResource(R.string.cli_queue_recovery_archive)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmQueueRecovery = null }) { Text(stringResource(R.string.cli_queue_close)) }
+            },
         )
     }
     // «■» — с подтверждением и с тем, как продолжить (аудит удобства, A-13): одно касание ставило задачу на паузу.
@@ -1159,7 +1207,7 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
         (attachments.error ?: status)?.let { DiagnosticText(it, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
         com.dpsmpx.dpai.chatui.ChatComposer(
             voiceKey = draftKey,
-            value = text, onValueChange = { text = it; Drafts.set(draftKey, it) }, canEdit = canSend && !busy, canSend = canSend && !busy && !attachments.reading,
+            value = text, onValueChange = { text = it; Drafts.set(draftKey, it) }, canEdit = canSend && !busy, canSend = canSend && !busy && !attachments.reading && !screen.queueUnavailable,
             queued = afterCurrent, maxHeight = maxHeight, hasAttachments = attachments.files.isNotEmpty(),
             onAttach = attachments.pick.takeIf { canSend && !busy && !attachments.reading },
             attachments = { ChatAttachmentChips(attachments, enabled = !busy) },
@@ -1174,7 +1222,7 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
                     }
                     val tunable = com.dpsmpx.dpai.ui.ExecutorOptions.models(screen.executor).isNotEmpty() || com.dpsmpx.dpai.ui.ExecutorOptions.efforts(screen.executor).isNotEmpty()
                     if (tunable) TextButton(onClick = { params = true }) { Text("Модель и усилие") }
-                    if (fresh) TextButton(enabled = !busy && !attachments.reading, onClick = { submit(true) }) { Text("Свежая сессия") }
+                    if (fresh) TextButton(enabled = !busy && !attachments.reading && !screen.queueUnavailable, onClick = { submit(true) }) { Text("Свежая сессия") }
                 }
             },
         )
