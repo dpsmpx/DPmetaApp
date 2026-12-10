@@ -47,7 +47,9 @@ data class ChatEntry(
     val image: ChatImageReceipt? = null,
     /** Последние ответы DeepSeek могут продолжаться в том же чате до закрытия процесса. */
     val deepSeekTurn: DeepSeekTurn? = null,
+    val additionalImages: List<ChatImageReceipt> = emptyList(),
 ) {
+    val images: List<ChatImageReceipt> get() = listOfNotNull(image) + additionalImages
     val contextText: String get() = poll?.question?.forContext(text) ?: text
 
     val chatWork: ChatWork? get() = if (role != ChatRole.ASSISTANT || imported) null
@@ -133,13 +135,13 @@ private fun List<ChatEntry>.tokensSince(initial: ChatTokens): ChatTokens =
 data class ProjectChatContext(val messages: List<ChatMessage>, val omitted: Int)
 
 /**
- * Переписка чатов — документ `dpai.api-chats` v7, читает v1–v6 (`docs/DATA_MODEL.md`).
+ * Переписка чатов — документ `dpai.api-chats` v8, читает v1–v7 (`docs/DATA_MODEL.md`).
  * Пределы держат документ небольшим: старые разговоры и реплики
  * вытесняются новыми; текст длиннее [MAX_TEXT] обрезается при записи.
  */
 object ChatBook {
     const val FORMAT = "dpai.api-chats"
-    const val VERSION = 7
+    const val VERSION = 8
     const val MAX_CONVERSATIONS = 50
     const val MAX_ENTRIES = 400
     const val MAX_TEXT = 200_000
@@ -177,13 +179,17 @@ object ChatBook {
             e.outputTokens?.let { m["outputTokens"] = JsonNumber.of(it) }
             e.work?.let { m["work"] = it.toJson() }
             e.poll?.let { m["poll"] = it.toJson() }
-            e.image?.let { m["image"] = JsonObject.of("id" to JsonString(it.id.value), "name" to JsonString(it.name)) }
+            e.image?.let { m["image"] = imageJson(it) }
+            if (e.additionalImages.isNotEmpty()) m["additionalImages"] = JsonArray(e.additionalImages.map(::imageJson))
             if (e.imported) m["imported"] = JsonBool(true)
             e.contextScope?.let { m["contextScope"] = JsonString(it) }
             e.contextCommit?.let { m["contextCommit"] = JsonString(it) }
             if (e.contextSources.isNotEmpty()) m["contextSources"] = JsonObject(e.contextSources.mapValues { (_, hash) -> hash?.let(::JsonString) ?: com.dpsmpx.dpai.core.serialization.JsonNull })
         },
     )
+
+    private fun imageJson(ref: ChatImageReceipt): JsonObject =
+        JsonObject.of("id" to JsonString(ref.id.value), "name" to JsonString(ref.name))
 
     /** Чтение строгое (D-09): находка в любом разговоре — отказ с путём, а не молча урезанная переписка. */
     fun fromJson(value: JsonValue): Outcome<List<Conversation>> {
@@ -233,15 +239,32 @@ object ChatBook {
         val poll = if (version >= 5) e.optObj("poll")?.let(ChatPoll::read) else null
         if (poll != null && (role != ChatRole.ASSISTANT || status != EntryStatus.OK || imported || model.isNullOrBlank()))
             d.error(DiagCode.VALUE_INVALID, "вопросу нужен завершённый ответ модели", "$at.poll")
-        val image = if (version >= 7) e.optObj("image")?.let { fields ->
+        fun readImage(fields: JsonFields, path: String): ChatImageReceipt? {
             val id = fields.string("id")?.let { IdKinds.OPERATION.parse(it).valueOrNull() }
             val name = fields.string("name")
             fields.finish()
-            if (role != ChatRole.USER || id == null || name.isNullOrBlank() || name.length > 255 || name.any(Char::isISOControl)) {
-                d.error(DiagCode.VALUE_INVALID, "неверная ссылка на изображение чата", "$at.image")
+            return if (role != ChatRole.USER || id == null || name.isNullOrBlank() || name.length > 255 || name.any(Char::isISOControl)) {
+                d.error(DiagCode.VALUE_INVALID, "неверная ссылка на изображение чата", path)
                 null
             } else ChatImageReceipt(id, name)
-        } else null
+        }
+        val image = if (version >= 7) e.optObj("image")?.let { readImage(it, "$at.image") } else null
+        val additional = if (version >= 8) e.raw("additionalImages", required = false)?.let { raw ->
+            if (raw !is JsonArray || raw.items.size + (if (image == null) 0 else 1) > ApiChatOptions.MAX_BINARY_ATTACHMENTS) {
+                d.error(DiagCode.VALUE_INVALID, "неверное число изображений чата", "$at.additionalImages")
+                emptyList()
+            } else raw.items.mapIndexedNotNull { i, item ->
+                val path = "$at.additionalImages[$i]"
+                val fields = item as? JsonObject
+                if (fields == null) {
+                    d.error(DiagCode.FIELD_TYPE, "ожидался объект", path)
+                    null
+                } else readImage(JsonFields(fields, path, d), path)
+            }
+        }.orEmpty() else emptyList()
+        val receipts = listOfNotNull(image) + additional
+        if (receipts.map { it.id }.distinct().size != receipts.size)
+            d.error(DiagCode.VALUE_INVALID, "повтор ссылки на изображение чата", "$at.additionalImages")
         val contextScope = e.optString("contextScope")
         val contextCommit = e.optString("contextCommit")
         if (contextCommit != null && (contextScope == null || !contextCommit.matches(Regex("[a-f0-9]{40}|[a-f0-9]{64}"))))
@@ -264,6 +287,6 @@ object ChatBook {
             d.error(DiagCode.VALUE_INVALID, "реплика неполна или значение не из перечня", at)
             return null
         }
-        return ChatEntry(role, text, model, status, note, input, output, contextScope, contextSources, contextCommit, work, imported, poll, image)
+        return ChatEntry(role, text, model, status, note, input, output, contextScope, contextSources, contextCommit, work, imported, poll, image, additionalImages = additional)
     }
 }
