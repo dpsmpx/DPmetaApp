@@ -184,18 +184,24 @@ if (screenshots) {
         from(robolectricImage)
         into(imageDirectory)
     }
-    // Resolve only external artifacts, not project outputs or test execution.
-    // Task inputs are resolved/verified by Gradle before its action.
-    val screenshotLibraries = listOf("debugUnitTestCompileClasspath", "debugUnitTestRuntimeClasspath").map { name ->
-        configurations.named(name).map { configuration ->
-            configuration.incoming.artifactView {
-                componentFilter { it is org.gradle.api.artifacts.component.ModuleComponentIdentifier }
-            }.files
-        }
-    }
+    // AGP creates the unit-test configurations during variant finalization.
+    // Resolve their external artifacts only when this task is configured,
+    // not while evaluating the build script. Do not execute UI tests here.
     tasks.register("prepareScreenshotDependencies") {
-        inputs.files(screenshotLibraries)
-        doLast { println("Screenshot compile and runtime dependencies verified") }
+        val libraries = objects.fileCollection()
+        for (name in listOf("debugUnitTestCompileClasspath", "debugUnitTestRuntimeClasspath")) {
+            val configuration = configurations.getByName(name)
+            libraries.from(configuration.incoming.artifactView {
+                componentFilter { it is org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+            }.files)
+        }
+        inputs.files(libraries)
+        doLast {
+            // Explicitly consume the artifacts, even though this task has no outputs.
+            val count = libraries.files.size
+            check(count > 0) { "Screenshot dependency classpath is empty" }
+            println("Screenshot compile and runtime dependencies verified: $count files")
+        }
     }
     tasks.withType<Test>().configureEach {
         useJUnitPlatform()

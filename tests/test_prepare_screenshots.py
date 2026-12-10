@@ -70,6 +70,23 @@ sys.exit(code)
         self.assertEqual(self.run_preparation([(2, "Script compilation error")], offline_first=True)[:3], (2, 1, []))
         self.assertEqual(self.modes, ["offline"])
 
+    def test_offline_missing_configuration_is_not_a_cache_miss(self):
+        output = "Configuration with name 'debugUnitTestCompileClasspath' not found."
+        self.assertEqual(self.run_preparation([(1, output)], offline_first=True)[:3], (1, 1, []))
+        self.assertEqual(self.modes, ["offline"])
+
+    def test_mixed_cache_miss_and_configuration_failure_stops(self):
+        output = ("No cached version available for offline mode\n"
+                  "Configuration with name 'debugUnitTestCompileClasspath' not found.")
+        self.assertEqual(self.run_preparation([(1, output)], offline_first=True)[:3], (1, 1, []))
+        self.assertEqual(self.modes, ["offline"])
+
+    def test_transient_http_does_not_mask_tls_or_disk_failure(self):
+        for permanent in ("PKIX path building failed", "SSLHandshakeException", "No space left on device"):
+            with self.subTest(permanent=permanent):
+                output = "Received status code 429 from server: Too Many Requests\n" + permanent
+                self.assertEqual(self.run_preparation([(1, output)])[:3], (1, 1, []))
+
     def test_rate_limit_then_success_preserves_both_logs(self):
         failure = "Received status code 429 from server: Too Many Requests"
         self.assertEqual(self.run_preparation([(1, failure), (0, "verified")]),

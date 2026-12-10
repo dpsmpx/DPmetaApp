@@ -19,6 +19,8 @@ TRANSIENT = re.compile(r"Received status code (?:429|502|503|504) from server:")
 PERMANENT = re.compile(
     r"Dependency verification failed|verification failed|checksum.*(?:failed|mismatch)|"
     r"Script compilation error|Compilation error|^e:|"
+    r"Configuration with name .* not found|"
+    r"PKIX path building failed|SSLHandshakeException|No space left on device|"
     r"Received status code (?!429\b|502\b|503\b|504\b)\d+ from server:",
     re.IGNORECASE | re.MULTILINE,
 )

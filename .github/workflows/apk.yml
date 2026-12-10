@@ -78,7 +78,8 @@ jobs:
             !~/.gradle/caches/modules-2/files-2.1/org.robolectric/android-all-instrumented
             !~/.gradle/caches/modules-2/files-2.1/org.robolectric/nativeruntime-dist-compat
           key: gradle-verified-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/gradle/wrapper/gradle-wrapper.properties', '**/gradle/verification-metadata.xml', '**/gradle/libs.versions.toml', '**/settings.gradle.kts', '**/build.gradle.kts', '**/gradle.properties') }}
-          # Migration: the old exact cache lacks the optional UI classpath.
+          # Migration: reuse verified v1 files/metadata; that cache was saved
+          # before UI preparation and cannot be extended under its old key.
           # Gradle still verifies all restored artifacts against pinned checksums.
           restore-keys: |
             gradle-verified-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/gradle/wrapper/gradle-wrapper.properties', '**/gradle/verification-metadata.xml', '**/gradle/libs.versions.toml', '**/settings.gradle.kts', '**/build.gradle.kts', '**/gradle.properties') }}
