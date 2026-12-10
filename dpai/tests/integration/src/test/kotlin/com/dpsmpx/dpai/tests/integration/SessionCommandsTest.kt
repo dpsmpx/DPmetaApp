@@ -322,6 +322,71 @@ class SessionCommandsTest {
     }
 
     @Test
+    fun pendingQueueMarkerCannotBeReadAsActiveMessages() {
+        val message = QueuedMessage("вопрос", clock.now(), id = ids.next(IdKinds.OPERATION))
+        val marked = QueuedMessages.toJson(listOf(message), deliveryPending = true)
+        assertTrue(QueuedMessages.isDeliveryPending(marked))
+        assertEquals(listOf(message), QueuedMessages.readForRecovery(marked).valueOrNull())
+        assertFalse(QueuedMessages.fromJson(marked).isSuccess)
+        assertFalse(QueuedMessages.isDeliveryPending(QueuedMessages.toJson(listOf(message))))
+        assertEquals(listOf(message), QueuedMessages.fromJson(QueuedMessages.toJson(listOf(message))).valueOrNull())
+    }
+
+    @Test
+    fun malformedDeliveryMarkersAreNotRecoverable() {
+        val message = QueuedMessage("вопрос", clock.now())
+        val marked = QueuedMessages.toJson(listOf(message), deliveryPending = true)
+        val invalid = listOf(
+            JsonObject(marked.fields - "delivery"),
+            JsonObject(marked.fields + ("delivery" to com.dpsmpx.dpai.core.serialization.JsonString("unknown"))),
+            JsonObject(marked.fields + ("version" to JsonNumber.of(3))),
+            QueuedMessages.toJson(emptyList(), deliveryPending = true),
+        )
+        for (doc in invalid) {
+            assertFalse(QueuedMessages.fromJson(doc).isSuccess)
+            assertFalse(QueuedMessages.isDeliveryPending(doc))
+        }
+    }
+
+    @Test
+    fun pendingDeliveryAfterRestartRequiresExplicitReviewAndNeverRequeues() {
+        scenario = MockScenario.SLOW_OUTPUT
+        val (first, _) = boot()
+        val task = first.addTask("долгая", "цель").valueOrNull()!!
+        first.tick()
+        val session = sessionsOf(first, task).single().id
+        assertEquals(OperationStatus.SUCCEEDED, first.run(Command.SendToSession(session, "возможно отправлен", afterCurrent = true)).status)
+        val messages = first.queued(task)
+        val key = "queued-${task.value.lowercase()}"
+        val store = DocumentStore(NioVfs(dir), "docs")
+        val marker = QueuedMessages.toJson(messages, deliveryPending = true)
+        assertTrue(store.write(key, marker).isSuccess)
+        assertFalse(store.reviewLastKnownGood(key).isSuccess, "здоровый конверт нельзя архивировать без условия")
+        val (restored, runner) = boot()
+        assertTrue(restored.queueUnavailableFor(session))
+        assertTrue(restored.queued(task).isEmpty())
+        val review = restored.queueRecoveryFor(session)!!
+        assertEquals(messages, review.messages)
+        assertEquals(DiagCode.STATE_CONFLICT, restored.run(Command.SendToSession(session, "не заменять", afterCurrent = true)).diagnostics.single().code)
+        assertEquals(DiagCode.OPERATION_NOT_ALLOWED, restored.run(Command.AcknowledgeQueueRecovery(session, review.revision)).diagnostics.single().code)
+        scenario = MockScenario.SUCCESS
+        advance(restored, runner, 4)
+        assertEquals(1, sessionsOf(restored, task).size)
+        assertEquals(marker, store.read(key).valueOrNull()!!.content)
+        assertEquals(DiagCode.STATE_CONFLICT, restored.run(Command.AcknowledgeQueueRecovery(session, "0".repeat(64))).diagnostics.single().code)
+        assertEquals(OperationStatus.SUCCEEDED, restored.run(Command.AcknowledgeQueueRecovery(session, review.revision)).status)
+        assertFalse(restored.queueUnavailableFor(session))
+        val archive = dir.resolve("docs").resolve("$key.recovery-${review.revision}")
+        assertTrue(java.nio.file.Files.exists(archive.resolve("main")))
+        val (again, nextRunner) = boot()
+        advance(again, nextRunner, 2)
+        assertTrue(again.queued(task).isEmpty())
+        assertFalse(again.queueUnavailableFor(session))
+        assertFalse(again.chat(task).any { it.role == ChatRole.USER && it.text == messages.single().text })
+        assertEquals(1, sessionsOf(again, task).size)
+    }
+
+    @Test
     fun withdrawnMessageSurvivesRestartOnlyAsAnEventAndNeverReachesTheNextTurn() {
         scenario = MockScenario.SLOW_OUTPUT
         val (first, _) = boot()

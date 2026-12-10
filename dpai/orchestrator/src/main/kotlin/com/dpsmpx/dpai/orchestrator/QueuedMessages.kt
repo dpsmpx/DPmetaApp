@@ -30,7 +30,7 @@ data class QueueRecoveryReview(val revision: String, val messages: List<QueuedMe
  */
 object QueuedMessages {
     const val FORMAT = "dpai.task-queued"
-    const val VERSION = 3
+    const val VERSION = 4
     const val MAX = 20
     internal const val LEGACY_PENDING = "в очереди: уйдёт в сессию после текущего хода, ход не прерывается"
     internal const val DELIVERED = "сообщение из очереди отправлено в сессию"
@@ -38,9 +38,9 @@ object QueuedMessages {
     /** Снимок для отмены: индекс нельзя применить к уже изменившейся очереди. */
     fun revision(list: List<QueuedMessage>): String = Hashing.sha256(toJson(list)).hex
 
-    fun toJson(list: List<QueuedMessage>): JsonObject = JsonObject(
-        linkedMapOf(
-            *FormatHeader.write(FORMAT, if (list.any { it.fileBinding != null }) VERSION else 2),
+    fun toJson(list: List<QueuedMessage>, deliveryPending: Boolean = false): JsonObject = JsonObject(
+        linkedMapOf<String, JsonValue>(
+            *FormatHeader.write(FORMAT, if (deliveryPending) VERSION else if (list.any { it.fileBinding != null }) 3 else 2),
             "messages" to JsonArray(
                 list.map { m ->
                     JsonObject(
@@ -53,14 +53,28 @@ object QueuedMessages {
                     )
                 },
             ),
-        ),
+        ).apply { if (deliveryPending) put("delivery", JsonString("pending")) },
     )
 
-    fun fromJson(json: JsonObject): Outcome<List<QueuedMessage>> {
+    fun isDeliveryPending(json: JsonObject): Boolean =
+        json["delivery"] == JsonString("pending") && readForRecovery(json).isSuccess
+
+    fun fromJson(json: JsonObject): Outcome<List<QueuedMessage>> = parse(json, false)
+
+    fun readForRecovery(json: JsonObject): Outcome<List<QueuedMessage>> = parse(json, true)
+
+    private fun parse(json: JsonObject, allowPending: Boolean): Outcome<List<QueuedMessage>> {
         val d = DiagnosticCollector()
         val f = JsonFields(json, "$", d)
         val version = FormatHeader.read(f, FORMAT, 1..VERSION, d) ?: return Outcome.Failure(d.all)
+        val delivery = if (version == VERSION) f.string("delivery") else null
+        if (version == VERSION && delivery != "pending")
+            d.error(DiagCode.VALUE_INVALID, "неизвестное состояние доставки", "$.delivery")
+        if (delivery == "pending" && !allowPending)
+            d.error(DiagCode.STATE_CONFLICT, "исход доставки очереди неизвестен; нужна ручная сверка", "$.delivery")
         val items = f.array("messages")?.items.orEmpty()
+        if (delivery == "pending" && items.isEmpty())
+            d.error(DiagCode.VALUE_INVALID, "пустая передаваемая очередь", "$.messages")
         if (items.size > MAX) d.error(DiagCode.VALUE_INVALID, "очередь больше $MAX сообщений", "$.messages")
         val seen = mutableSetOf<OperationId>()
         val out = items.mapIndexedNotNull { i, v ->

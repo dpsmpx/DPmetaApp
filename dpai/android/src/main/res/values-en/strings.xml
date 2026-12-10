@@ -447,8 +447,8 @@
     <string name="cli_queue_problem">Queue unavailable</string>
     <string name="cli_queue_unavailable">The queue could not be read or has changed. Automatic sending is stopped and the original document is preserved. The queue data needs review.</string>
     <plurals name="cli_queue_recovery_summary">
-        <item quantity="one">Previous readable copy (%1$d message). It may contain requests already sent or cancelled.</item>
-        <item quantity="other">Previous readable copy (%1$d messages). It may contain requests already sent or cancelled.</item>
+        <item quantity="one">Saved queue copy (%1$d message). It may contain requests already sent or cancelled.</item>
+        <item quantity="other">Saved queue copy (%1$d messages). It may contain requests already sent or cancelled.</item>
     </plurals>
     <string name="cli_queue_recovery_links">Live references: %1$d. Select them again for a new request.</string>
     <string name="cli_queue_recovery_copy">Copy text to draft</string>

@@ -135,14 +135,14 @@ class DocumentStore(private val vfs: Vfs, private val dir: String) {
     private data class RecoverySource(val review: RecoveryReview, val versions: List<ByteArray?>)
 
     /** Только чтение: возвращаем старую версию для сверки человеком, не продвигаем её. */
-    fun reviewLastKnownGood(key: String): Outcome<RecoveryReview> = synchronized(lock) {
-        when (val source = recoverySource(key)) {
+    fun reviewLastKnownGood(key: String, acceptCurrent: (JsonObject) -> Boolean = { false }): Outcome<RecoveryReview> = synchronized(lock) {
+        when (val source = recoverySource(key, acceptCurrent)) {
             is Outcome.Failure -> source
             is Outcome.Success -> Outcome.success(source.value.review)
         }
     }
 
-    private fun recoverySource(key: String): Outcome<RecoverySource> {
+    private fun recoverySource(key: String, acceptCurrent: (JsonObject) -> Boolean): Outcome<RecoverySource> {
         checkKey(key)?.let { return it }
         val main = Vfs.join(dir, key)
         return try {
@@ -154,14 +154,15 @@ class DocumentStore(private val vfs: Vfs, private val dir: String) {
                     return Outcome.failure(DiagCode.JSON_TOO_LARGE, "версия слишком велика для ручной сверки", key)
                 bytes
             }
-            val previous = decode(versions[2])
-            if (decode(versions[0]) != null || decode(versions[1]) != null || previous == null) {
-                Outcome.failure(DiagCode.STATE_CONFLICT, "нет однозначной прежней читаемой версии", key)
+            val current = decode(versions[0]) ?: decode(versions[1])
+            val candidate = if (current == null) decode(versions[2]) else current.takeIf { acceptCurrent(it.first) }
+            if (candidate == null) {
+                Outcome.failure(DiagCode.STATE_CONFLICT, "нет версии, допустимой для ручной сверки", key)
             } else {
                 val revision = Hashing.sha256(key + "\n" + versions.joinToString("\n") {
                     it?.let { bytes -> Hashing.sha256(bytes).hex } ?: "-"
                 }).hex
-                Outcome.success(RecoverySource(RecoveryReview(revision, previous.first), versions))
+                Outcome.success(RecoverySource(RecoveryReview(revision, candidate.first), versions))
             }
         } catch (e: IOException) {
             Outcome.failure(Diagnostic.fromThrowable(DiagCode.STORAGE_IO_FAILED, "сверка версий не удалась", e, key))
@@ -174,8 +175,9 @@ class DocumentStore(private val vfs: Vfs, private val dir: String) {
      * одной промежуточной точке не должна стать текущей.
      * Ревизия защищает от смены даже нечитаемой основной версии после просмотра.
      */
-    fun replaceLastKnownGood(key: String, revision: String, replacement: JsonObject): Outcome<ContentHash> = synchronized(lock) {
-        val source = when (val read = recoverySource(key)) {
+    fun replaceLastKnownGood(key: String, revision: String, replacement: JsonObject,
+                             acceptCurrent: (JsonObject) -> Boolean = { false }): Outcome<ContentHash> = synchronized(lock) {
+        val source = when (val read = recoverySource(key, acceptCurrent)) {
             is Outcome.Failure -> return@synchronized read
             is Outcome.Success -> read.value
         }
@@ -210,7 +212,7 @@ class DocumentStore(private val vfs: Vfs, private val dir: String) {
             }
             vfs.fsyncDir(archive)
             // Повторная сверка непосредственно перед заменой; не трогаем .prev.
-            val current = when (val read = recoverySource(key)) {
+            val current = when (val read = recoverySource(key, acceptCurrent)) {
                 is Outcome.Failure -> return@synchronized read
                 is Outcome.Success -> read.value
             }
