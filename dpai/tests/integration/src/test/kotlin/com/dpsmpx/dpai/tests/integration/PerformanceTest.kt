@@ -101,10 +101,54 @@ class PerformanceTest {
             maxNs = 0L
         }
 
+        val elapsedNs: Long get() = sumNs
+
         fun report(): String = String.format(Locale.ROOT,
             "долговечных записей %d, всего %.1f мс, максимум %.1f мс", count, sumNs / 1e6, maxNs / 1e6)
     }
 
+
+    /** Только диагностика замера: реальные операции Vfs не заменяются и не повторяются. */
+    private class StorageTiming(private val disk: Vfs, private val clock: Clock) : Vfs by disk {
+        enum class Op { MKDIRS, WRITE, FSYNC, EXISTS, READ, RENAME, FSYNC_DIR, DELETE, WRITE_FRESH }
+        data class Sample(val osMs: Double, val totalMs: Double, val ns: LongArray, val counts: IntArray) {
+            val ioMs: Double get() = ns.sum() / 1e6
+        }
+
+        private val ns = LongArray(Op.entries.size)
+        private val counts = IntArray(Op.entries.size)
+
+        private inline fun <T> timed(op: Op, body: () -> T): T {
+            val start = clock.monotonicNanos()
+            try {
+                return body()
+            } finally {
+                ns[op.ordinal] += clock.monotonicNanos() - start
+                counts[op.ordinal]++
+            }
+        }
+
+        override fun mkdirs(dir: String) = timed(Op.MKDIRS) { disk.mkdirs(dir) }
+        override fun write(path: String, bytes: ByteArray) = timed(Op.WRITE) { disk.write(path, bytes) }
+        override fun writeFresh(path: String, bytes: ByteArray) = timed(Op.WRITE_FRESH) { disk.writeFresh(path, bytes) }
+        override fun fsync(path: String) = timed(Op.FSYNC) { disk.fsync(path) }
+        override fun exists(path: String): Boolean = timed(Op.EXISTS) { disk.exists(path) }
+        override fun read(path: String): ByteArray? = timed(Op.READ) { disk.read(path) }
+        override fun rename(from: String, to: String) = timed(Op.RENAME) { disk.rename(from, to) }
+        override fun fsyncDir(dir: String) = timed(Op.FSYNC_DIR) { disk.fsyncDir(dir) }
+        override fun delete(path: String) = timed(Op.DELETE) { disk.delete(path) }
+
+        fun reset() {
+            ns.fill(0L)
+            counts.fill(0)
+        }
+
+        fun take(osMs: Double, totalMs: Double): Sample {
+            val result = Sample(osMs, totalMs, ns.copyOf(), counts.copyOf())
+            reset()
+            return result
+        }
+    }
 
     /** [warmup] прогонов без учёта, затем [n] замеров. */
     private fun measure(name: String, n: Int, warmup: Int = 20, body: (Int) -> Unit): Stat {
@@ -126,11 +170,21 @@ class PerformanceTest {
      * планировщика ОС приходится на обе серии, а не на одну — сравнение
      * «код против ОС» не зависит от того, какая серия шла во время всплеска.
      */
-    private fun measurePair(a: String, b: String, n: Int, warmup: Int = 20, bodyA: () -> Unit, bodyB: () -> Unit): Pair<Stat, Stat> {
+    private fun measurePair(
+        a: String,
+        b: String,
+        n: Int,
+        warmup: Int = 20,
+        bodyA: () -> Unit,
+        bodyB: () -> Unit,
+        afterWarmup: () -> Unit = {},
+        afterPair: (Double, Double) -> Unit = { _, _ -> },
+    ): Pair<Stat, Stat> {
         repeat(warmup) {
             bodyA()
             bodyB()
         }
+        afterWarmup()
         val xa = DoubleArray(n)
         val xb = DoubleArray(n)
         for (i in 0 until n) {
@@ -141,6 +195,7 @@ class PerformanceTest {
             val t2 = real.monotonicNanos()
             xa[i] = (t1 - t0) / 1_000_000.0
             xb[i] = (t2 - t1) / 1_000_000.0
+            afterPair(xa[i], xb[i])
         }
         fun stat(name: String, xs: DoubleArray): Stat {
             xs.sort()
@@ -251,7 +306,9 @@ class PerformanceTest {
      */
     @Test
     fun storageWrite() {
-        val store = DocumentStore(NioVfs(Files.createTempDirectory(dir, "docs")), "d")
+        val disk = StorageTiming(NioVfs(Files.createTempDirectory(dir, "docs")), real)
+        val store = DocumentStore(disk, "d")
+        val samples = ArrayList<StorageTiming.Sample>(300)
         val doc = JsonObject.of("payload" to JsonString("x".repeat(4096)))
         val raw = Files.createTempDirectory(dir, "raw")
         val bytes = ByteArray(4200) { 'x'.code.toByte() }
@@ -266,7 +323,34 @@ class PerformanceTest {
                 Files.move(tmp, raw.resolve("doc"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             },
             bodyB = { check(store.write("doc", doc).isSuccess) },
+            afterWarmup = disk::reset,
+            afterPair = { osMs, totalMs -> samples.add(disk.take(osMs, totalMs)) },
         )
+        // Диагностика не меняет ни порядок пар, ни критерии приёмки.
+        // Время Vfs включает ожидание ОС; остаток также включает планировщик и GC.
+        for (op in StorageTiming.Op.entries) {
+            val calls = samples.sumOf { it.counts[op.ordinal] }
+            if (calls == 0) continue
+            val ms = samples.map { it.ns[op.ordinal] / 1e6 }.sorted()
+            note(String.format(Locale.ROOT,
+                "  Vfs %-12s вызовов=%d всего=%.3f мс p99/запись=%.3f мс max/запись=%.3f мс",
+                op.name, calls, ms.sum(), ms[((ms.size - 1) * 0.99).toInt()], ms.last()))
+        }
+        val remaining = samples.map { (it.totalMs - it.ioMs).coerceAtLeast(0.0) }.sorted()
+        note(String.format(Locale.ROOT, "  вне измеренных вызовов Vfs: avg=%.3f мс p99=%.3f мс max=%.3f мс",
+            remaining.average(), remaining[((remaining.size - 1) * 0.99).toInt()], remaining.last()))
+        samples.sortedByDescending { it.totalMs }.take(5).forEach { sample ->
+            val stages = StorageTiming.Op.entries.filter { sample.counts[it.ordinal] > 0 }.joinToString(", ") {
+                String.format(Locale.ROOT, "%s=%.3f", it.name, sample.ns[it.ordinal] / 1e6)
+            }
+            note(String.format(Locale.ROOT, "  медленная пара: ОС=%.3f мс запись=%.3f мс Vfs=%.3f мс (%s)",
+                sample.osMs, sample.totalMs, sample.ioMs, stages))
+        }
+        assertEquals(300, samples.size)
+        assertTrue(samples.all { it.counts[StorageTiming.Op.FSYNC.ordinal] > 0 &&
+            it.counts[StorageTiming.Op.FSYNC_DIR.ordinal] > 0 && it.counts[StorageTiming.Op.RENAME.ordinal] > 0 },
+            "в каждом замере ожидаются fsync файла, переименование и вызов fsync каталога")
+        assertEquals(doc, store.read("doc").valueOrNull()?.content)
         assertTrue(s.p99Ms <= 10.0 || s.p99Ms - os.p99Ms <= 10.0, "атомарная запись p99 ${s.p99Ms} мс, ОС p99 ${os.p99Ms} мс: доля кода > 10 мс")
         assertTrue(s.avgMs <= 10.0, "атомарная запись в среднем ${s.avgMs} мс > 10")
     }
@@ -337,14 +421,22 @@ class PerformanceTest {
         val heap0 = rt.totalMemory() - rt.freeMemory()
         var maxParallel = 0
         var worstTick = 0.0
+        var worstTickJournalMs = 0.0
+        var worstOutsideJournalMs = 0.0
         var totalMs = 0.0
         var ticks = 0
         disk.reset()
         while (all.any { o.tasks.tasks.getValue(it).state != TaskState.DONE } && ticks < 2000) {
+            val journalBefore = disk.elapsedNs
             val t0 = real.monotonicNanos()
             o.tick()
             val ms = (real.monotonicNanos() - t0) / 1_000_000.0
-            worstTick = maxOf(worstTick, ms)
+            val journalMs = (disk.elapsedNs - journalBefore) / 1e6
+            if (ms > worstTick) {
+                worstTick = ms
+                worstTickJournalMs = journalMs
+            }
+            worstOutsideJournalMs = maxOf(worstOutsideJournalMs, (ms - journalMs).coerceAtLeast(0.0))
             totalMs += ms
             maxParallel = maxOf(maxParallel, o.sessions.sessions.values.count { !it.terminal })
             ticks++
@@ -360,6 +452,9 @@ class PerformanceTest {
         val perLaunch = totalMs / launched
         note(String.format(Locale.ROOT, "$name: задач $tasks, слотов $slots, targets $targets; тактов $ticks, худший такт %.1f мс, на запуск сессии %.2f мс, параллельно до $maxParallel сессий, событий ${j.records().size}, журнал ${journalBytes / 1024} КиБ, прирост кучи ${(heap1 - heap0) / (1 shl 20)} МиБ", worstTick, perLaunch))
         note("$name: ${disk.report()}")
+        note(String.format(Locale.ROOT,
+            "%s: журнал в худшем такте %.3f мс; максимум вне appendDurably %.3f мс; сумма вне appendDurably %.3f мс",
+            name, worstTickJournalMs, worstOutsideJournalMs, (totalMs - disk.elapsedNs / 1e6).coerceAtLeast(0.0)))
         assertTrue(all.all { o.tasks.tasks.getValue(it).state == TaskState.DONE }, "$name: не все задачи DONE")
         assertTrue(maxParallel >= minOf(slots, targets * perTarget, 20), "$name: параллельно только $maxParallel")
         assertTrue(o.problems.isEmpty(), o.problems.toString())
