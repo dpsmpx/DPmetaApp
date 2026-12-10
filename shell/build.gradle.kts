@@ -184,6 +184,19 @@ if (screenshots) {
         from(robolectricImage)
         into(imageDirectory)
     }
+    // Resolve only external artifacts, not project outputs or test execution.
+    // Task inputs are resolved/verified by Gradle before its action.
+    val screenshotLibraries = listOf("debugUnitTestCompileClasspath", "debugUnitTestRuntimeClasspath").map { name ->
+        configurations.named(name).map { configuration ->
+            configuration.incoming.artifactView {
+                componentFilter { it is org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+            }.files
+        }
+    }
+    tasks.register("prepareScreenshotDependencies") {
+        inputs.files(screenshotLibraries)
+        doLast { println("Screenshot compile and runtime dependencies verified") }
+    }
     tasks.withType<Test>().configureEach {
         useJUnitPlatform()
         inputs.files(prepareImage)

@@ -77,7 +77,12 @@ jobs:
             ~/.gradle/caches/modules-2/metadata-*
             !~/.gradle/caches/modules-2/files-2.1/org.robolectric/android-all-instrumented
             !~/.gradle/caches/modules-2/files-2.1/org.robolectric/nativeruntime-dist-compat
-          key: gradle-verified-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/gradle/wrapper/gradle-wrapper.properties', '**/gradle/verification-metadata.xml', '**/gradle/libs.versions.toml', '**/settings.gradle.kts', '**/build.gradle.kts', '**/gradle.properties') }}
+          key: gradle-verified-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/gradle/wrapper/gradle-wrapper.properties', '**/gradle/verification-metadata.xml', '**/gradle/libs.versions.toml', '**/settings.gradle.kts', '**/build.gradle.kts', '**/gradle.properties') }}
+          # Migration: the old exact cache lacks the optional UI classpath.
+          # Gradle still verifies all restored artifacts against pinned checksums.
+          restore-keys: |
+            gradle-verified-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/gradle/wrapper/gradle-wrapper.properties', '**/gradle/verification-metadata.xml', '**/gradle/libs.versions.toml', '**/settings.gradle.kts', '**/build.gradle.kts', '**/gradle.properties') }}
+            gradle-verified-v1-Linux-X64-baf4dc5bcd3212d13163d104eefb8935552b1714f0dfd5f71763add63e42e017
       - name: Full repository verification
         id: strict
         continue-on-error: true
@@ -88,18 +93,6 @@ jobs:
           set -euo pipefail
           mkdir -p build/check
           tools/check/run.sh full --strict --verbose 2>&1 | tee build/check/full-strict.log
-      - name: Save verified Gradle dependencies
-        if: steps.strict.outcome == 'success' && steps.gradle-dependencies-cache.outputs.cache-hit != 'true' && steps.gradle-dependencies-cache.outputs.cache-primary-key != ''
-        continue-on-error: true
-        timeout-minutes: 5
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5, Node 24
-        with:
-          path: |
-            ~/.gradle/caches/modules-2/files-2.1
-            ~/.gradle/caches/modules-2/metadata-*
-            !~/.gradle/caches/modules-2/files-2.1/org.robolectric/android-all-instrumented
-            !~/.gradle/caches/modules-2/files-2.1/org.robolectric/nativeruntime-dist-compat
-          key: ${{ steps.gradle-dependencies-cache.outputs.cache-primary-key }}
       - name: Keep sequential performance measurements
         if: always() && hashFiles('dpai/tests/integration/build/perf/results.txt') != ''
         uses: actions/upload-artifact@v4
@@ -142,27 +135,27 @@ jobs:
           key: robolectric-runtime-${{ runner.os }}-${{ hashFiles('dpai/gradle/libs.versions.toml', 'gradle/verification-metadata.xml') }}
       - name: Verify interface themes and render screens
         id: interface
-        timeout-minutes: 8
+        timeout-minutes: 15
         continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
           interface_out="$GITHUB_WORKSPACE/build/interface-screenshots"
           mkdir -p "$interface_out/reports"
-          python3 tools/prepare-screenshots.py --log-dir "$interface_out/preparation"
+          python3 tools/prepare-screenshots.py --offline-first --log-dir "$interface_out/preparation"
           echo 'image_ready=true' >> "$GITHUB_OUTPUT"
           appearance_status=0
-          ./gradlew --console=plain :shell:testDebugUnitTest \
+          ./gradlew --offline --console=plain :shell:testDebugUnitTest \
             -Pdpmeta.screenshots "-Pdpmeta.screenshots.dir=$interface_out" \
             --tests 'com.dpsmpx.dpmeta.shell.AppearanceTest' \
-            --tests 'com.dpsmpx.dpmeta.shell.NotificationPolicyTest' || appearance_status=$?
+            --tests 'com.dpsmpx.dpmeta.shell.NotificationPolicyTest' 2>&1 | tee "$interface_out/appearance.log" || appearance_status=$?
           for result in shell/build/test-results/testDebugUnitTest/TEST-*AppearanceTest.xml shell/build/test-results/testDebugUnitTest/TEST-*NotificationPolicyTest.xml; do
             if test -f "$result"; then cp "$result" "$interface_out/reports/"; fi
           done
           screenshots_status=0
-          ./gradlew --console=plain :shell:testDebugUnitTest \
+          ./gradlew --offline --console=plain :shell:testDebugUnitTest \
             -Pdpmeta.screenshots "-Pdpmeta.screenshots.dir=$interface_out" \
-            --tests 'com.dpsmpx.dpmeta.shell.ScreenshotsTest' || screenshots_status=$?
+            --tests 'com.dpsmpx.dpmeta.shell.ScreenshotsTest' 2>&1 | tee "$interface_out/screenshots.log" || screenshots_status=$?
           for result in shell/build/test-results/testDebugUnitTest/TEST-*ScreenshotsTest.xml; do
             if test -f "$result"; then cp "$result" "$interface_out/reports/"; fi
           done
@@ -189,6 +182,18 @@ jobs:
         with:
           path: ~/.gradle/caches/modules-2/files-2.1/org.robolectric/nativeruntime-dist-compat
           key: robolectric-runtime-${{ runner.os }}-${{ hashFiles('dpai/gradle/libs.versions.toml', 'gradle/verification-metadata.xml') }}
+      - name: Save verified Gradle dependencies
+        if: always() && steps.strict.outcome == 'success' && steps.interface.outcome == 'success' && steps.gradle-dependencies-cache.outputs.cache-hit != 'true' && steps.gradle-dependencies-cache.outputs.cache-primary-key != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5, Node 24
+        with:
+          path: |
+            ~/.gradle/caches/modules-2/files-2.1
+            ~/.gradle/caches/modules-2/metadata-*
+            !~/.gradle/caches/modules-2/files-2.1/org.robolectric/android-all-instrumented
+            !~/.gradle/caches/modules-2/files-2.1/org.robolectric/nativeruntime-dist-compat
+          key: ${{ steps.gradle-dependencies-cache.outputs.cache-primary-key }}
       - name: Upload interface screenshots
         if: always()
         uses: actions/upload-artifact@v4

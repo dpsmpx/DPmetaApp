@@ -16,7 +16,7 @@ SPEC.loader.exec_module(PREPARATION)
 
 
 class PreparationTest(unittest.TestCase):
-    def run_preparation(self, results):
+    def run_preparation(self, results, offline_first=False):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
@@ -26,7 +26,10 @@ class PreparationTest(unittest.TestCase):
 import json
 from pathlib import Path
 import sys
-assert sys.argv[1:] == ["--console=plain", ":shell:prepareRobolectricImage", "-Pdpmeta.screenshots"]
+expected = ["--console=plain", ":shell:prepareRobolectricImage", ":shell:prepareScreenshotDependencies", "-Pdpmeta.screenshots"]
+assert sys.argv[1:] in (expected, expected + ["--offline"])
+with Path("modes").open("a") as modes:
+    modes.write(("offline" if "--offline" in sys.argv else "online") + "\\n")
 count = Path("calls")
 attempt = int(count.read_text()) if count.exists() else 0
 count.write_text(str(attempt + 1))
@@ -37,13 +40,35 @@ sys.exit(code)
         gradlew.chmod(0o700)
         delays = []
         with contextlib.redirect_stdout(io.StringIO()):
-            code = PREPARATION.prepare(root, root / "logs", sleep=delays.append)
+            code = PREPARATION.prepare(root, root / "logs", sleep=delays.append, offline_first=offline_first)
+        self.modes = (root / "modes").read_text().splitlines()
         logs = [p.read_text(encoding="utf-8") for p in sorted((root / "logs").glob("*.log"))]
         return code, int((root / "calls").read_text()), delays, logs
 
     def test_success_needs_one_preparation(self):
         self.assertEqual(self.run_preparation([(0, "UP-TO-DATE")]),
                          (0, 1, [], ["UP-TO-DATE\n"]))
+
+    def test_offline_cache_hit_never_uses_network(self):
+        self.assertEqual(self.run_preparation([(0, "verified")], offline_first=True)[:3], (0, 1, []))
+        self.assertEqual(self.modes, ["offline"])
+
+    def test_offline_miss_then_transient_http_then_success(self):
+        missing = "No cached version of org.robolectric:robolectric:4.17 available for offline mode."
+        failure = "Received status code 429 from server: Too Many Requests"
+        code, calls, delays, logs = self.run_preparation([(1, missing), (1, failure), (0, "verified")], offline_first=True)
+        self.assertEqual((code, calls, delays), (0, 3, [15]))
+        self.assertEqual(self.modes, ["offline", "online", "online"])
+        self.assertEqual(logs, [missing + "\n", failure + "\n", "verified\n"])
+
+    def test_offline_checksum_failure_never_goes_online(self):
+        output = "No cached version available for offline mode\nDependency verification failed"
+        self.assertEqual(self.run_preparation([(2, output)], offline_first=True)[:3], (2, 1, []))
+        self.assertEqual(self.modes, ["offline"])
+
+    def test_offline_unrelated_failure_never_goes_online(self):
+        self.assertEqual(self.run_preparation([(2, "Script compilation error")], offline_first=True)[:3], (2, 1, []))
+        self.assertEqual(self.modes, ["offline"])
 
     def test_rate_limit_then_success_preserves_both_logs(self):
         failure = "Received status code 429 from server: Too Many Requests"
