@@ -158,7 +158,7 @@ class ExperimentsTest(unittest.TestCase):
 
 
     def test_blank_labels_rejected(self):
-        for value in ("", " ", "\\t", "\\x85", "\\ud800"):
+        for value in ("", " ", chr(9), chr(0x85), chr(0xD800)):
             with self.subTest(value=repr(value)), self.assertRaises(ValueError):
                 MODULE.compare([dict(row("A"), case=value)])
 
