@@ -67,6 +67,8 @@ data class StepEvidence(
     /** Выжимка вывода непрошедшего шага ([OutputDigest]) — то, что увидит следующий исполнитель (D-40). */
     val digest: List<String> = emptyList(),
     val stage: VerifyStage = VerifyStage.INSTRUMENTAL,
+    /** Только полный вывод с разделением stdout и stderr допускает исключение базовой линии. */
+    internal val baselineOutputHash: ContentHash? = null,
 )
 
 /**
@@ -170,8 +172,21 @@ data class VerificationReport(
     }
 }
 
-/** Базовая линия (`baseline`): какие шаги падали на исходном коммите — до правки. */
-data class Baseline(val commit: String?, val failing: Set<String>)
+/** Наблюдавшийся отказ конкретной конфигурации шага. */
+data class BaselineFailure(val step: VerifyStep, val exitCode: Int, val outputHash: ContentHash)
+
+/** Базовая линия: отказ должен принадлежать тому же проекту, уровню и шагу. */
+data class Baseline(
+    val commit: String?,
+    val failing: Set<String>,
+    val project: ProjectId? = null,
+    val level: VerifyLevel? = null,
+    val evidence: Map<String, BaselineFailure> = emptyMap(),
+) {
+    internal fun matches(project: ProjectId?, level: VerifyLevel, step: VerifyStep, exitCode: Int, outputHash: ContentHash): Boolean =
+        !commit.isNullOrBlank() && project != null && this.project == project && this.level == level &&
+            step.name in failing && evidence[step.name] == BaselineFailure(step, exitCode, outputHash)
+}
 
 /**
  * Проверка рабочего дерева по профилю (ТЗ, §32, §33; уровни
@@ -204,9 +219,14 @@ class Verifier(private val runner: StepRunner, private val clock: Clock) {
                 is Outcome.Success -> {
                     val done = r.value
                     val output = (done.stdout + done.stderr).joinToString("\n")
+                    val outputHash = Hashing.sha256(output)
+                    val baselineOutputHash = if (done.truncated) null else Hashing.sha256(JsonObject.of(
+                        "stdout" to JsonArray(done.stdout.map(::JsonString)),
+                        "stderr" to JsonArray(done.stderr.map(::JsonString)),
+                    ))
                     val result = when {
                         done.ok -> StepResult.PASSED
-                        baseline != null && step.name in baseline.failing -> StepResult.PRE_EXISTING
+                        baselineOutputHash != null && baseline?.matches(project, level, step, done.exitCode, baselineOutputHash) == true -> StepResult.PRE_EXISTING
                         else -> StepResult.FAILED
                     }
                     if (result == StepResult.PRE_EXISTING) {
@@ -214,7 +234,7 @@ class Verifier(private val runner: StepRunner, private val clock: Clock) {
                     }
                     val all = done.stdout + done.stderr
                     val digest = if (result == StepResult.PASSED) emptyList() else OutputDigest.digest(all).lines
-                    StepEvidence(step.name, step.command, step.required, result, done.exitCode, Hashing.sha256(output), duration, startedAt, all.takeLast(20), digest, step.stage)
+                    StepEvidence(step.name, step.command, step.required, result, done.exitCode, outputHash, duration, startedAt, all.takeLast(20), digest, step.stage, baselineOutputHash)
                 }
             }
         }
@@ -231,10 +251,18 @@ class Verifier(private val runner: StepRunner, private val clock: Clock) {
         return VerificationReport(project, level, commit, evidence, verdict, notes)
     }
 
-    /** Базовая линия: проверка исходного коммита, запоминаются упавшие шаги. */
+    /** Базовая линия: сохраняются только наблюдавшиеся отказы исходной проверки. */
     fun baseline(profile: VerificationProfile?, level: VerifyLevel, worktree: String, commit: String?): Baseline {
+        val configured = profile?.levels?.get(level).orEmpty().associateBy { it.name }
         val r = verify(profile, level, worktree, commit)
-        return Baseline(commit, r.steps.filter { it.result == StepResult.FAILED }.map { it.name }.toSet())
+        val failures = r.steps.filter { it.result == StepResult.FAILED }
+        val evidence = failures.mapNotNull { failure ->
+            val step = configured[failure.name] ?: return@mapNotNull null
+            val exitCode = failure.exitCode ?: return@mapNotNull null
+            val outputHash = failure.baselineOutputHash ?: return@mapNotNull null
+            failure.name to BaselineFailure(step.copy(command = step.command.toList()), exitCode, outputHash)
+        }.toMap()
+        return Baseline(commit, failures.map { it.name }.toSet(), profile?.project, level, evidence)
     }
 
 }
