@@ -7,7 +7,7 @@
 
   PASS     все тесты-доказательства прошли;
   FAIL     хотя бы один упал;
-  SKIPPED  тест пропущен (нужен настоящий target или Claude — запуск со
+  SKIPPED  хотя бы один тест-доказательство пропущен (нужен настоящий target или Claude — запуск со
            свойствами dpai.test.*, docs/TESTING.md);
   DEVICE   проверка только на устройстве (D-28, D-33) — не засчитывается;
   N/A      пункт не применим к V1 — с причиной;
@@ -29,6 +29,7 @@ import json
 import os
 import re
 import sys
+import xml.etree.ElementTree as ET
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT = os.path.join(ROOT, "build", "audits", "final-stability")
@@ -140,22 +141,36 @@ MAP = {
 }
 
 
+STATUS_ORDER = {"PASS": 0, "SKIPPED": 1, "FAIL": 2}
+
+
+def read_junit(path, results):
+    """JUnit XML: порядок атрибутов и текст вывода не определяют итог."""
+    root = ET.parse(path).getroot()
+    if root.tag not in ("testsuite", "testsuites"):
+        raise ValueError("неизвестный корень JUnit")
+    for case in root.iter("testcase"):
+        name = case.get("name", "").split("(", 1)[0].strip()
+        cls = case.get("classname", "").split(".")[-1]
+        if not name or not cls:
+            raise ValueError("JUnit testcase без имени или класса")
+        if cls == "PerformanceTest" and os.path.basename(os.path.dirname(path)) != "performanceTest":
+            continue
+        tags = {child.tag for child in case}
+        status = "FAIL" if tags & {"failure", "error"} else "SKIPPED" if "skipped" in tags else "PASS"
+        key = f"{cls}.{name}"
+        # Повторный результат не стирает отказ или пропуск.
+        if key not in results or STATUS_ORDER[status] > STATUS_ORDER[results[key]]:
+            results[key] = status
+
+
 def load_results():
     results = {}
     files = glob.glob(os.path.join(ROOT, "*", "build", "test-results", "test", "*.xml")) + \
         glob.glob(os.path.join(ROOT, "tests", "*", "build", "test-results", "test", "*.xml")) + \
         glob.glob(os.path.join(ROOT, "tests", "integration", "build", "test-results", "performanceTest", "*.xml"))
-    for f in files:
-        with open(f, encoding="utf-8") as source:
-            s = source.read()
-        for m in re.finditer(r'<testcase name="([^"(]+)[^"]*" classname="([^"]+)"[^>]*?(/>|>(.*?)</testcase>)', s, re.S):
-            name, cls, body = m.group(1), m.group(2).split(".")[-1], m.group(4) or ""
-            # Старый test/ мог остаться от сборки до D-121. Доказательство
-            # бюджетов теперь принимается только от отдельного шага замеров.
-            if cls == "PerformanceTest" and os.path.basename(os.path.dirname(f)) != "performanceTest":
-                continue
-            status = "FAIL" if "<failure" in body or "<error" in body else "SKIPPED" if "<skipped" in body else "PASS"
-            results[f"{cls}.{name}"] = status
+    for path in sorted(set(files)):
+        read_junit(path, results)
     return results
 
 
@@ -169,31 +184,49 @@ def evidence_status(evidence, results):
         statuses += hits
     if "FAIL" in statuses:
         return "FAIL"
-    if all(s == "SKIPPED" for s in statuses):
+    if "SKIPPED" in statuses:
         return "SKIPPED"
     return "PASS"
 
 
 def endurance_status(content):
     """Снимок в процессе или короткий smoke не доказывают 24 часа."""
-    duration = re.search(r"^# Выносливость — (\d+) мин ", content, re.M)
-    statuses = re.findall(r"^Статус: (RUNNING|PASS|FAIL)$", content, re.M)
-    if statuses == ["FAIL"]:
+    durations = re.findall(r"^# Выносливость — ([0-9]{1,4}) мин ", content, re.M)
+    statuses = re.findall(r"^Статус:[ \t]*(.*)$", content, re.M)
+    if "FAIL" in statuses:
         return "FAIL"
-    if not duration or statuses != ["PASS"] or not 1440 <= int(duration.group(1)) <= 2880:
+    if len(durations) != 1 or statuses != ["PASS"] or not 1440 <= int(durations[0]) <= 2880:
         return "GAP"
+    duration = int(durations[0])
+    chaos = re.findall(r"^Тактов: ([0-9]{1,19}); обрывов: ([0-9]{1,19}); восстановлений: ([0-9]{1,19})$", content, re.M)
+    if len(chaos) != 1:
+        return "GAP"
+    ticks, disconnects, reconnects = map(int, chaos[0])
+    if not 0 < reconnects == disconnects <= ticks:
+        return "FAIL"
     rows = []
     for line in content.splitlines():
-        if re.match(r"^\|\s*\d", line):
-            fields = line.strip("|").split("|")
-            if len(fields) != 13 or any(not re.fullmatch(r"\s*\d+\s*", f) for f in fields):
-                return "GAP"
-            rows.append([int(f) for f in fields])
-    if len(rows) < 2 or rows[0][0] != 0 or rows[-1][0] < int(duration.group(1)):
+        if not line.startswith("|"):
+            continue
+        if line.startswith("| мин |") or line.startswith("|---|"):
+            continue
+        fields = line.strip("|").split("|")
+        if len(fields) != 13 or any(not re.fullmatch(r"[ \t]*[0-9]{1,19}[ \t]*", f) for f in fields):
+            return "GAP"
+        rows.append([int(f) for f in fields])
+    if len(rows) < 2 or rows[0][0] != 0 or rows[-1][0] < duration:
         return "GAP"
+    # Длинный прогон обязан содержать промежуточные замеры, а не только начало и конец.
+    period = min(60, max(1, duration // 24))
+    if any(b[0] - a[0] > period + 1 for a, b in zip(rows, rows[1:])):
+        return "GAP"
+    if not 0 < rows[-1][10] <= ticks:
+        return "FAIL"
     if any(row[11] != 0 for row in rows) or rows[-1][12] != 0:
         return "FAIL"
     if any(b[0] <= a[0] or b[4] <= a[4] for a, b in zip(rows, rows[1:])):
+        return "FAIL"
+    if any(b[i] < a[i] for a, b in zip(rows, rows[1:]) for i in (3, 8, 10)):
         return "FAIL"
     return "PASS"
 
@@ -202,7 +235,11 @@ def main():
     endurance = None
     if "--endurance" in sys.argv:
         endurance = sys.argv[sys.argv.index("--endurance") + 1]
-    results = load_results()
+    try:
+        results = load_results()
+    except (OSError, ValueError, ET.ParseError) as error:
+        print(f"не удалось прочитать JUnit: {error}", file=sys.stderr)
+        return 2
     if not results:
         print("нет результатов JUnit: сначала tools/verify/run.sh full")
         return 2
