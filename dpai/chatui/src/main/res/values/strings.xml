@@ -14,8 +14,8 @@
     <string name="chat_attachment_text_only">Поддерживаются текстовые файлы UTF-8, UTF-16 и UTF-32 (с BOM для UTF-16/32). Выбранный текст добавится к сообщению.</string>
     <string name="chat_attachment_project">Из проекта</string>
     <string name="chat_attachment_device">С устройства</string>
-    <string name="chat_attachment_image">Изображение</string>
-    <string name="chat_attachment_pdf">Документ PDF</string>
+    <string name="chat_attachment_image">Изображения</string>
+    <string name="chat_attachment_pdf">Документы PDF</string>
     <string name="chat_no_browser">Нет приложения для ссылки — адрес скопирован</string>
     <string name="chat_controls">Действия чата</string>
     <string name="chat_artifact_preview">Предпросмотр</string>
