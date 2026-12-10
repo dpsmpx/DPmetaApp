@@ -19,6 +19,40 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class ChatFileAttachmentsTest {
+    @Test fun binaryDraftAcceptsMultipleFilesAndRetainsThemOnLimitFailure() {
+        val state = ChatFileAttachments(2000)
+        fun image(name: String) = com.dpsmpx.dpai.providers.ChatImage.fromBytes(name, "image/jpeg", 16, 32,
+            byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 1)).valueOrNull()!!
+        fun pdf(name: String, pages: Int) = com.dpsmpx.dpai.providers.ChatPdf.fromBytes(name, pages,
+            "%PDF-1.7".toByteArray()).valueOrNull()!!
+        val first = image("first.jpg")
+        val second = image("second.jpg")
+        val report = pdf("report.pdf", 10)
+        state.addImage(Outcome.success(first))
+        state.addImage(Outcome.success(second))
+        state.addPdf(Outcome.success(report))
+        state.addPdf(Outcome.success(pdf("too-many-pages.pdf", 7)))
+        assertTrue(state.error != null)
+        assertEquals(listOf(report), state.pdfs)
+        val appendix = pdf("appendix.pdf", 6)
+        state.addPdf(Outcome.success(appendix))
+        assertEquals(null, state.error)
+        state.addImage(Outcome.success(image("overflow.jpg")))
+        assertTrue(state.error != null)
+        assertEquals(listOf(first, second), state.images)
+        assertEquals(listOf(report, appendix), state.pdfs)
+        assertEquals("Опиши приложенные файлы.", state.message("").valueOrNull())
+        state.removeImage(first)
+        state.removePdf(appendix)
+        assertEquals(listOf(second), state.images)
+        assertEquals(listOf(report), state.pdfs)
+        state.restore(emptyList(), listOf(first, second), listOf(report, appendix))
+        assertEquals(2, state.images.size)
+        assertEquals(2, state.pdfs.size)
+        state.clear()
+        assertTrue(state.images.isEmpty() && state.pdfs.isEmpty())
+    }
+
     @Test fun changedTreeOrContextRefusesOnlyTheStaleProjectAttachment() {
         val ids = IdGenerator(ManualClock(), RandomSource.seeded(55))
         val target = TargetEntry(ids.next(IdKinds.TARGET), "Linux", "localhost", 22, "user", TargetPlatform.POSIX, "dpai", inApp = true)
