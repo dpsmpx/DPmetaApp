@@ -575,6 +575,8 @@ class GradleTest(unittest.TestCase):
     def test_marker_retry_never_masks_task_or_compiler_failure(self):
         for out in (self.missing_kotlin_dsl() + "\n> Task :core:test FAILED",
                     self.missing_kotlin_dsl() + "\ne: file:///src/Main.kt:1:1 error",
+                    self.missing_kotlin_dsl() + "\nDependency verification failed for configuration ':classpath'",
+                    self.missing_kotlin_dsl() + "\nChecksum mismatch",
                     self.missing_kotlin_dsl().replace("could not resolve plugin artifact", "other failure"),
                     self.missing_kotlin_dsl().replace("org.gradle.kotlin.kotlin-dsl", "example.plugin")):
             calls = []
