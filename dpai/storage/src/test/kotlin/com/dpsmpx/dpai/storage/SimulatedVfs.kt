@@ -42,6 +42,12 @@ class SimulatedVfs(private val random: RandomSource = RandomSource.seeded(1)) : 
 
     override fun list(dir: String): List<String> = ns.keys.filter { Vfs.parentOf(it) == dir }.map { it.substringAfterLast('/') }.sorted()
 
+    override fun listDirectories(dir: String): List<String> {
+        val prefix = if (dir.isEmpty()) "" else "$dir/"
+        return ns.keys.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
+            .filter { '/' in it }.map { it.substringBefore('/') }.distinct().sorted()
+    }
+
     override fun write(path: String, bytes: ByteArray) {
         val fail = step()
         val data = if (fail) bytes.copyOf(random.nextInt(bytes.size + 1)) else bytes.copyOf()

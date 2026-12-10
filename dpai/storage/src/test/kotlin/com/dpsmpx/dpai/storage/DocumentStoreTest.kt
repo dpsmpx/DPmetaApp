@@ -324,6 +324,69 @@ class DocumentStoreTest {
         }
     }
 
+    private fun archiveFixture(vfs: SimulatedVfs): String {
+        unreadableQueue(vfs)
+        val store = DocumentStore(vfs, "data")
+        val revision = store.reviewLastKnownGood("queue", allowUnreadable = true).valueOrNull()!!.revision
+        assertTrue(store.replaceLastKnownGood("queue", revision, v2, allowUnreadable = true).isSuccess)
+        return revision
+    }
+
+    @Test
+    fun recoveryArchiveExportPreservesRawBytesAndManifest() {
+        val vfs = SimulatedVfs()
+        val revision = archiveFixture(vfs)
+        val store = DocumentStore(vfs, "data")
+        assertEquals(listOf(revision), store.recoveryArchives("queue").valueOrNull())
+        assertEquals(emptyList(), store.recoveryArchives("other").valueOrNull())
+        val bytes = store.exportRecoveryArchive("queue", revision).valueOrNull()!!
+        val entries = mutableMapOf<String, ByteArray>()
+        java.util.zip.ZipInputStream(bytes.inputStream()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                entries[entry.name] = zip.readBytes()
+                zip.closeEntry()
+            }
+        }
+        assertEquals(setOf("manifest.txt", "main", "tmp", "prev"), entries.keys)
+        assertTrue(byteArrayOf(1, 2).contentEquals(entries.getValue("main")))
+        assertTrue(byteArrayOf().contentEquals(entries.getValue("tmp")))
+        assertTrue(byteArrayOf(3, 4, 5).contentEquals(entries.getValue("prev")))
+        assertTrue("revision=$revision" in entries.getValue("manifest.txt").decodeToString())
+        assertEquals(v2, store.read("queue").valueOrNull()!!.content)
+    }
+
+    @Test
+    fun recoveryArchiveRejectsInvalidPathsMissingAndTamperedVersions() {
+        val vfs = SimulatedVfs()
+        val revision = archiveFixture(vfs)
+        val store = DocumentStore(vfs, "data")
+        assertIs<Outcome.Failure>(store.exportRecoveryArchive("../queue", revision))
+        assertIs<Outcome.Failure>(store.exportRecoveryArchive("queue", "../main"))
+        assertIs<Outcome.Failure>(store.exportRecoveryArchive("other", revision))
+        assertIs<Outcome.Failure>(store.exportRecoveryArchive("queue", "0".repeat(64)))
+        val archive = "data/queue.recovery-$revision"
+        vfs.corrupt("$archive/main", 0)
+        assertIs<Outcome.Failure>(store.exportRecoveryArchive("queue", revision))
+        vfs.corrupt("$archive/main", 0)
+        vfs.delete("$archive/tmp")
+        assertIs<Outcome.Failure>(store.exportRecoveryArchive("queue", revision))
+        assertEquals(v2, store.read("queue").valueOrNull()!!.content)
+    }
+
+    @Test
+    fun recoveryArchiveRejectsOversizeAndIgnoresUnrelatedDirectories() {
+        val vfs = SimulatedVfs()
+        val revision = archiveFixture(vfs)
+        val store = DocumentStore(vfs, "data")
+        vfs.write("data/queue.recovery-invalid/main", byteArrayOf(1))
+        vfs.write("data/other.recovery-$revision/main", byteArrayOf(1))
+        assertEquals(listOf(revision), store.recoveryArchives("queue").valueOrNull())
+        vfs.write("data/queue.recovery-$revision/main", ByteArray(2 * 1024 * 1024 + 1))
+        assertEquals(DiagCode.JSON_TOO_LARGE, assertIs<Outcome.Failure>(
+            store.exportRecoveryArchive("queue", revision)).errors.single().code)
+    }
+
     @Test
     fun nothingIntactIsAnError() {
         val vfs = SimulatedVfs()

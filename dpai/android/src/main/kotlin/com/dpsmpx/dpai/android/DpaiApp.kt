@@ -1029,6 +1029,10 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
     var effort by remember(screen.session) { mutableStateOf("") }
     var params by remember(screen.session) { mutableStateOf(false) }
     var showQueue by remember(screen.session) { mutableStateOf(false) }
+    var showQueueArchives by remember(screen.session) { mutableStateOf(false) }
+    if (showQueueArchives) screen.task?.let { task ->
+        QueueArchivesDialog(screen.session, task, model) { showQueueArchives = false }
+    }
     var confirmQueueRecovery by remember(screen.session) { mutableStateOf<String?>(null) }
     var status by remember(screen.session) { mutableStateOf<String?>(null) }
     var busy by remember(screen.session) { mutableStateOf(false) }
@@ -1227,6 +1231,9 @@ private fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: androi
                     if (screen.queueUnavailable || screen.queued.isNotEmpty()) TextButton(enabled = !busy, onClick = { showQueue = true }) {
                         Text(if (screen.queueUnavailable) stringResource(R.string.cli_queue_problem)
                             else stringResource(R.string.cli_queue_count, screen.queued.size))
+                    }
+                    if (screen.task != null) TextButton(enabled = !busy, onClick = { showQueueArchives = true }) {
+                        Text(stringResource(R.string.cli_queue_archives))
                     }
                     val tunable = com.dpsmpx.dpai.ui.ExecutorOptions.models(screen.executor).isNotEmpty() || com.dpsmpx.dpai.ui.ExecutorOptions.efforts(screen.executor).isNotEmpty()
                     if (tunable) TextButton(onClick = { params = true }) { Text("Модель и усилие") }

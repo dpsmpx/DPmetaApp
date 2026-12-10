@@ -451,6 +451,12 @@
     <string name="cli_queue_recovery_archive">Архивировать и открыть пустую очередь</string>
     <string name="cli_queue_recovery_unreadable">Читаемой прежней копии нет или формат неизвестен. Исходные данные не изменены.</string>
     <string name="cli_queue_recovery_raw">Ни одна версия не читается. Можно сохранить все исходные байты в приватном архиве и открыть пустую очередь. Восстановление текста не гарантируется.</string>
+    <string name="cli_queue_archives">Архивы очереди</string>
+    <string name="cli_queue_archives_empty">Архивов нет.</string>
+    <string name="cli_queue_archives_warning">ZIP содержит исходные данные, включая возможные секреты. Сохраните его только в доверенное место. Архив останется в приложении.</string>
+    <string name="cli_queue_archives_export">Сохранить ZIP</string>
+    <string name="cli_queue_archives_saved">ZIP сохранён.</string>
+    <string name="cli_queue_archives_error">Не удалось прочитать или сохранить архив. Исходные данные не изменены.</string>
     <string name="cli_queue_recovery_raw_sizes">Размеры (байт): основной — %1$s; временный — %2$s; предыдущий — %3$s.</string>
     <string name="cli_queue_recovery_title">Завершить сверку очереди?</string>
     <string name="cli_queue_recovery_confirm">Все исходные версии будут сохранены в локальном архиве, а активная очередь станет пустой. Старые сообщения не будут отправлены автоматически. Черновик останется.</string>

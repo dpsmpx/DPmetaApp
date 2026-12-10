@@ -1089,6 +1089,20 @@ class DemoModel(
         built?.orchestrator?.agentMessages(task, before)
             ?: Outcome.failure(DiagCode.STATE_CONFLICT, "контур задачи недоступен")
 
+    internal fun queueArchives(session: SessionId, task: TaskId): Outcome<List<String>> = lock.withLock {
+        val view = built as? LiveSystem ?: return@withLock Outcome.failure(DiagCode.STATE_CONFLICT, "контур задачи недоступен")
+        if (controller.project()?.project != view.orchestrator.projectConfig.project)
+            return@withLock Outcome.failure(DiagCode.STATE_CONFLICT, "выбран другой проект")
+        view.orchestrator.queueArchives(session, task)
+    }
+
+    internal fun exportQueueArchive(session: SessionId, task: TaskId, revision: String): Outcome<ByteArray> = lock.withLock {
+        val view = built as? LiveSystem ?: return@withLock Outcome.failure(DiagCode.STATE_CONFLICT, "контур задачи недоступен")
+        if (controller.project()?.project != view.orchestrator.projectConfig.project)
+            return@withLock Outcome.failure(DiagCode.STATE_CONFLICT, "выбран другой проект")
+        view.orchestrator.exportQueueArchive(session, task, revision)
+    }
+
     internal fun proposeArchitectureDecision(task: TaskId, draft: com.dpsmpx.dpai.contexts.ArchitectureDecision): Outcome<Unit> = lock.withLock {
         val view = built as? LiveSystem ?: return@withLock Outcome.failure(DiagCode.STATE_CONFLICT, "контур задачи недоступен")
         val project = controller.project()

@@ -132,6 +132,72 @@ class DocumentStore(private val vfs: Vfs, private val dir: String) {
         }
     }
 
+    /** Только имена архивов заданного документа; содержимое читается по явному выбору. */
+    fun recoveryArchives(key: String): Outcome<List<String>> = synchronized(lock) {
+        checkKey(key)?.let { return@synchronized it }
+        val prefix = "$key.recovery-"
+        try {
+            val revisions = vfs.listDirectories(dir).filter { it.startsWith(prefix) }
+                .map { it.removePrefix(prefix) }.filter { REVISION.matches(it) }.distinct().sorted()
+            Outcome.success(revisions)
+        } catch (e: IOException) {
+            Outcome.failure(Diagnostic.fromThrowable(DiagCode.STORAGE_IO_FAILED, "список архивов недоступен", e, key))
+        }
+    }
+
+    /** Проверяем все исходные версии по ревизии до выдачи ZIP. Неполные архивы не выгружаются. */
+    fun exportRecoveryArchive(key: String, revision: String): Outcome<ByteArray> = synchronized(lock) {
+        checkKey(key)?.let { return@synchronized it }
+        if (!REVISION.matches(revision))
+            return@synchronized Outcome.failure(DiagCode.VALUE_INVALID, "неверная ревизия архива", key)
+        val archive = Vfs.join(dir, "$key.recovery-$revision")
+        val names = listOf("main", "tmp", "prev")
+        try {
+            if (vfs.isSymlink(archive))
+                return@synchronized Outcome.failure(DiagCode.STORAGE_CORRUPTED, "архив является ссылкой", key)
+            val versions = names.map { name ->
+                val path = Vfs.join(archive, name)
+                if (vfs.isSymlink(path))
+                    return@synchronized Outcome.failure(DiagCode.STORAGE_CORRUPTED, "версия архива является ссылкой", key)
+                if ((vfs.size(path) ?: 0L) > MAX_RECOVERY_BYTES.toLong())
+                    return@synchronized Outcome.failure(DiagCode.JSON_TOO_LARGE, "версия архива превышает предел", key)
+                val bytes = vfs.readRange(path, 0, MAX_RECOVERY_BYTES + 1)
+                if (bytes != null && bytes.size > MAX_RECOVERY_BYTES)
+                    return@synchronized Outcome.failure(DiagCode.JSON_TOO_LARGE, "версия архива превышает предел", key)
+                bytes
+            }
+            if (versions.all { it == null } || recoveryRevision(key, versions) != revision)
+                return@synchronized Outcome.failure(DiagCode.STORAGE_CORRUPTED, "архив неполон или изменён", key)
+            val out = java.io.ByteArrayOutputStream()
+            java.util.zip.ZipOutputStream(out).use { zip ->
+                fun entry(name: String, bytes: ByteArray) {
+                    zip.putNextEntry(java.util.zip.ZipEntry(name))
+                    zip.write(bytes)
+                    zip.closeEntry()
+                }
+                val manifest = buildString {
+                    appendLine("dpai.queue-recovery-export v1")
+                    appendLine("key=$key")
+                    appendLine("revision=$revision")
+                    for ((i, name) in names.withIndex()) {
+                        val bytes = versions[i]
+                        appendLine("$name " + (bytes?.let { "${it.size} ${Hashing.sha256(it).hex}" } ?: "absent"))
+                    }
+                }
+                entry("manifest.txt", manifest.encodeToByteArray())
+                for ((i, name) in names.withIndex()) versions[i]?.let { entry(name, it) }
+            }
+            Outcome.success(out.toByteArray())
+        } catch (e: IOException) {
+            Outcome.failure(Diagnostic.fromThrowable(DiagCode.STORAGE_IO_FAILED, "выгрузка архива не завершена", e, key))
+        }
+    }
+
+    private fun recoveryRevision(key: String, versions: List<ByteArray?>): String =
+        Hashing.sha256(key + "\n" + versions.joinToString("\n") {
+            it?.let { bytes -> Hashing.sha256(bytes).hex } ?: "-"
+        }).hex
+
     private data class RecoverySource(val review: RecoveryReview, val versions: List<ByteArray?>)
 
     /** Только чтение: возвращаем старую версию для сверки человеком, не продвигаем её. */
@@ -163,9 +229,7 @@ class DocumentStore(private val vfs: Vfs, private val dir: String) {
             if (candidate == null && !rawOnly) {
                 Outcome.failure(DiagCode.STATE_CONFLICT, "нет версии, допустимой для ручной сверки", key)
             } else {
-                val revision = Hashing.sha256(key + "\n" + versions.joinToString("\n") {
-                    it?.let { bytes -> Hashing.sha256(bytes).hex } ?: "-"
-                }).hex
+                val revision = recoveryRevision(key, versions)
                 Outcome.success(RecoverySource(RecoveryReview(revision, candidate?.first, versions.map { it?.size }), versions))
             }
         } catch (e: IOException) {
@@ -301,6 +365,7 @@ class DocumentStore(private val vfs: Vfs, private val dir: String) {
         private const val PREV = ".prev"
         private const val MAX_RECOVERY_BYTES = 2 * 1024 * 1024
         private val KEY = Regex("[a-z0-9][a-z0-9_-]{0,63}")
+        private val REVISION = Regex("[0-9a-f]{64}")
 
         /** С учётом внешнего конверта; остановка до рекурсии канонического writer. */
         private fun withinDepth(value: JsonValue, remaining: Int): Boolean = when (value) {

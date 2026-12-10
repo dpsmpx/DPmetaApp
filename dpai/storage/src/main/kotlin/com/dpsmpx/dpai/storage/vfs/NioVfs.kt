@@ -79,6 +79,14 @@ class NioVfs(private val root: Path) : Vfs {
         return Files.list(d).use { s -> s.iterator().asSequence().filter { Files.isRegularFile(it) }.map { it.fileName.toString() }.sorted().toList() }
     }
 
+    override fun listDirectories(dir: String): List<String> {
+        val d = p(dir)
+        if (!Files.isDirectory(d, LinkOption.NOFOLLOW_LINKS)) return emptyList()
+        return Files.list(d).use { s -> s.iterator().asSequence()
+            .filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
+            .map { it.fileName.toString() }.sorted().toList() }
+    }
+
     override fun write(path: String, bytes: ByteArray) {
         FileChannel.open(p(path), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE).use {
             writeFully(it, bytes)

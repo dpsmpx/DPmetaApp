@@ -4694,6 +4694,25 @@ class Orchestrator(
         }
     }
 
+    /** Локальный просмотр и экспорт архивов последней рабочей CLI-сессии; не команды агента. */
+    private fun queueArchiveTask(session: SessionId, task: TaskId): Boolean {
+        val record = sessions.sessions[session] ?: return false
+        return record.task == task && record.apiModel == null && record.review == null &&
+            lastWork(task)?.id == session && tasks.tasks[task]?.archived == false
+    }
+
+    fun queueArchives(session: SessionId, task: TaskId): Outcome<List<String>> {
+        if (!queueArchiveTask(session, task)) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "архив другой сессии")
+        return documents?.recoveryArchives(docKey("queued", task))
+            ?: Outcome.failure(DiagCode.STORAGE_UNAVAILABLE, "хранилище недоступно")
+    }
+
+    fun exportQueueArchive(session: SessionId, task: TaskId, revision: String): Outcome<ByteArray> {
+        if (!queueArchiveTask(session, task)) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "архив другой сессии")
+        return documents?.exportRecoveryArchive(docKey("queued", task), revision)
+            ?: Outcome.failure(DiagCode.STORAGE_UNAVAILABLE, "хранилище недоступно")
+    }
+
     /** Только явная сверка: прежние сообщения архивируются, но не становятся активными. */
     private fun acknowledgeQueueRecovery(session: SessionId, revision: String): Outcome<Unit> {
         val record = sessions.sessions[session] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой сессии")

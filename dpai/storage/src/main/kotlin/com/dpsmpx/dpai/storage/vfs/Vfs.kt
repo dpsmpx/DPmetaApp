@@ -44,6 +44,10 @@ interface Vfs {
     @Throws(IOException::class)
     fun list(dir: String): List<String>
 
+    /** Прямые дочерние каталоги, без символьных ссылок. */
+    @Throws(IOException::class)
+    fun listDirectories(dir: String): List<String> = throw IOException("перечисление каталогов не поддерживается")
+
     /** Создать или усечь файл и записать [bytes]. Не долговечно до [fsync]. */
     @Throws(IOException::class)
     fun write(path: String, bytes: ByteArray)
