@@ -86,7 +86,7 @@ jobs:
           DPMETA_GRADLE_MARKER_RETRY: '1'
         run: tools/check/run.sh full --strict --verbose
       - name: Save verified Gradle dependencies
-        if: steps.strict.outcome == 'success' && steps.gradle-dependencies-cache.outputs.cache-hit != 'true'
+        if: steps.strict.outcome == 'success' && steps.gradle-dependencies-cache.outputs.cache-hit != 'true' && steps.gradle-dependencies-cache.outputs.cache-primary-key != ''
         continue-on-error: true
         timeout-minutes: 5
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5, Node 24
@@ -96,7 +96,7 @@ jobs:
             ~/.gradle/caches/modules-2/metadata-*
             !~/.gradle/caches/modules-2/files-2.1/org.robolectric/android-all-instrumented
             !~/.gradle/caches/modules-2/files-2.1/org.robolectric/nativeruntime-dist-compat
-          key: gradle-verified-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/gradle/wrapper/gradle-wrapper.properties', '**/gradle/verification-metadata.xml', '**/gradle/libs.versions.toml', '**/settings.gradle.kts', '**/build.gradle.kts', '**/gradle.properties') }}
+          key: ${{ steps.gradle-dependencies-cache.outputs.cache-primary-key }}
       - name: Keep sequential performance measurements
         if: always() && hashFiles('dpai/tests/integration/build/perf/results.txt') != ''
         uses: actions/upload-artifact@v4
