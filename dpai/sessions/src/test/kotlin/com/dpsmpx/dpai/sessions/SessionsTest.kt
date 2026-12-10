@@ -116,6 +116,63 @@ class SessionsTest {
         assertEquals(original, before.sessions.getValue(id))
     }
 
+    @Test
+    fun taskIndexMatchesFullScanAcrossEventsAndSnapshots() {
+        val at = clock.now()
+        val a = ids.next(IdKinds.TASK)
+        val b = ids.next(IdKinds.TASK)
+        val unknown = ids.next(IdKinds.TASK)
+        val target = ids.next(IdKinds.TARGET)
+        fun created(task: TaskId, review: String? = null): SessionEvent.Created =
+            SessionEvent.Created(ids.next(IdKinds.SESSION), "indexed-" + ids.next(IdKinds.OPERATION).value,
+                task, ids.next(IdKinds.ACCOUNT), ids.next(IdKinds.SUBSCRIPTION), target, "/config",
+                ProviderSessionId.newUuid(RandomSource.seeded(task.value.hashCode().toLong())), null, at, review)
+        fun checkIndex(state: SessionsState) {
+            for (task in listOf(a, b, unknown)) {
+                val expected = state.sessions.values.filter { it.task == task }
+                assertEquals(expected, state.forTask(task))
+                assertEquals(expected.size, state.countForTask(task))
+            }
+        }
+        val first = created(a)
+        val second = created(b)
+        val review = created(a, "SECURITY")
+        val initial = Sessions.applyAll(SessionsState.EMPTY, listOf(first, second))
+        checkIndex(initial)
+        val extended = Sessions.applyAll(initial, listOf(review, created(b)))
+        checkIndex(extended)
+        assertEquals(listOf(first.session, review.session), extended.forTask(a).map { it.id })
+        val heartbeat = Sessions.applyAll(extended, listOf(SessionEvent.Heartbeat(first.session, at + 1.seconds, 3)))
+        checkIndex(heartbeat)
+        assertEquals(3L, heartbeat.forTask(a).first().agentSequence)
+        assertEquals(0L, extended.forTask(a).first().agentSequence)
+        checkIndex(initial)
+        checkIndex(extended)
+        val decoded = SessionCodec.decodeState(SessionCodec.encodeState(heartbeat)).valueOrNull()!!
+        checkIndex(decoded)
+        assertEquals(heartbeat, decoded)
+        val copied = heartbeat.copy(sessions = heartbeat.sessions - first.session)
+        checkIndex(copied)
+        assertEquals(1, copied.countForTask(a))
+    }
+
+    @Test
+    fun taskIndexRebuildsOnReplacedCreatedIdAndKeepsPreviousSnapshot() {
+        val at = clock.now()
+        val a = ids.next(IdKinds.TASK)
+        val b = ids.next(IdKinds.TASK)
+        val first = SessionEvent.Created(ids.next(IdKinds.SESSION), "replace", a,
+            ids.next(IdKinds.ACCOUNT), ids.next(IdKinds.SUBSCRIPTION), ids.next(IdKinds.TARGET), "/config",
+            ProviderSessionId.newUuid(RandomSource.seeded(44)), null, at)
+        val before = Sessions.applyAll(SessionsState.EMPTY, listOf(first))
+        assertEquals(1, before.countForTask(a))
+        val after = Sessions.applyAll(before, listOf(first.copy(task = b)))
+        assertEquals(emptyList(), after.forTask(a))
+        assertEquals(listOf(first.session), after.forTask(b).map { it.id })
+        assertEquals(listOf(first.session), before.forTask(a).map { it.id })
+        assertEquals(0, before.countForTask(b))
+    }
+
     private val clock = ManualClock()
     private val ids = IdGenerator(clock, RandomSource.seeded(21))
     private val accountsLogic = Accounts()

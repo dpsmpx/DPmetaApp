@@ -178,7 +178,7 @@ class Sessions(val policy: SessionPolicy = SessionPolicy()) {
             if (events.isEmpty()) return state
             val sessions = state.sessions.toMutableMap()
             for (e in events) applyTo(sessions, e)
-            return SessionsState(sessions)
+            return state.withRecords(sessions, events.filterIsInstance<SessionEvent.Created>().map { it.session })
         }
 
         private fun applyTo(sessions: MutableMap<SessionId, SessionRecord>, e: SessionEvent) {

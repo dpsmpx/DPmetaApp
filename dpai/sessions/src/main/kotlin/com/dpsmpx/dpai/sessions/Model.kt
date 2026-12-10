@@ -62,6 +62,42 @@ internal fun validSessionBinding(slot: AccountId?, subscription: SubscriptionId?
 
 /** Все сессии: производное от событий (D-12). */
 data class SessionsState(val sessions: Map<SessionId, SessionRecord> = emptyMap()) {
+    // Производный индекс идентификаторов, не часть равенства, формата
+    // снимка или событий. Опубликованная карта и списки не меняются.
+    @Volatile
+    private var taskIndex: Map<TaskId, List<SessionId>>? = null
+
+    private fun taskIds(): Map<TaskId, List<SessionId>> {
+        taskIndex?.let { return it }
+        val built = sessions.entries.groupBy({ it.value.task }, { it.key })
+        taskIndex = built
+        return built
+    }
+
+    /** Сессии конкретной задачи в исходном порядке карты, с актуальными полями. */
+    fun forTask(task: TaskId): List<SessionRecord> =
+        taskIds()[task].orEmpty().map(sessions::getValue)
+
+    fun countForTask(task: TaskId): Int = taskIds()[task]?.size ?: 0
+
+    /** Индекс разделяется при обновлении полей; новые ID добавляются в копию.
+     * Повторный Created для существующего ID требует перестроения из карты.
+     */
+    internal fun withRecords(records: Map<SessionId, SessionRecord>, created: List<SessionId>): SessionsState {
+        val next = SessionsState(records)
+        val index = taskIndex ?: return next
+        if (created.isEmpty()) {
+            next.taskIndex = index
+        } else if (created.none { it in sessions } && created.distinct().size == created.size) {
+            val changed = index.toMutableMap()
+            for ((task, additions) in created.groupBy { records.getValue(it).task }) {
+                changed[task] = index[task].orEmpty() + additions
+            }
+            next.taskIndex = changed
+        }
+        return next
+    }
+
     /** Занятость targets за один проход; ждущие сверки и блокированные также держат место. */
     fun activeCountsByTarget(): Map<ExecutionTargetId, Int> {
         val active = HashMap<ExecutionTargetId, Int>()

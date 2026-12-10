@@ -605,7 +605,7 @@ class Orchestrator(
 
     fun agentContext(task: TaskId, role: String = "NEXT", maxChars: Int = 8_000): ContextSource? {
         if (task !in tasks.tasks) return null
-        val own = sessions.sessions.values.filter { it.task == task }
+        val own = sessions.forTask(task)
         val inquiries = requests.requests.values.filter { it.task == task }
         // Первая сессия без решений и предварительных шагов не перечитывает общий журнал.
         if (own.none { it.terminal } && inquiries.isEmpty() && tasks.tasks[task]?.verification == null) return null
@@ -640,7 +640,7 @@ class Orchestrator(
         if (why.isBlank()) return Outcome.failure(DiagCode.VALUE_INVALID, "укажите, зачем нужен контекст")
         if (evidence != null && IdKinds.EVENT.parse(evidence).valueOrNull() == null && !TaskCommit.HASH.matches(evidence))
             return Outcome.failure(DiagCode.VALUE_INVALID, "нужен идентификатор события или точный хеш")
-        val page = when (val history = communication.page(s.task, listOf(s) + sessions.sessions.values.filter { it.task == s.task && it.id != session },
+        val page = when (val history = communication.page(s.task, listOf(s) + sessions.forTask(s.task).filter { it.id != session },
             requests.requests.values.filter { it.task == s.task }, limit = 16, usefulOnly = true, evidence = evidence)) {
             is Outcome.Failure -> return history
             is Outcome.Success -> history.value
@@ -773,7 +773,7 @@ class Orchestrator(
         // документов контекст живёт только в памяти — и остаётся там.
         for (id in es.map { it.task }.toSet()) {
             if (tasks.tasks[id]?.terminal == true) {
-                for (session in sessions.sessions.values) if (session.task == id) driver.forget(session.id)
+                for (session in sessions.forTask(id)) driver.forget(session.id)
                 if (documents != null) contextOf.remove(id)
                 lastOverlap.remove(id)
                 lastWaiting.remove(id)
@@ -2188,7 +2188,7 @@ class Orchestrator(
                 waiting(task, quota.errors.first().message, DiagCode.RUN_BUDGET_EXHAUSTED)
                 return
             }
-            val attempt = sessions.sessions.values.count { it.task == task } + 1
+            val attempt = sessions.countForTask(task) + 1
             // Пачка 1 — до вызова target: аренда и сессия с id провайдера (сверка после сбоя узнаёт поток).
             batch {
                 commitAccounts(lease.valueOrNull()!!.events)
@@ -2196,7 +2196,7 @@ class Orchestrator(
                     ?.also { commitSessions(it.events) }
             } ?: return releaseLease(session)
             val workDir = prepareWorktree(task, session, worktreeBase) ?: return failLaunch(task, session, DiagCode.WORKTREE_MISSING)
-            val window = sessions.sessions.values.filter { it.task == task && it.review == null }.mapNotNull { it.usage.contextWindow }.maxOrNull()
+            val window = sessions.forTask(task).asSequence().filter { it.review == null }.mapNotNull { it.usage.contextWindow }.maxOrNull()
             // Версия, которую видела продолжаемая сессия (а не последняя собранная); неизвестна — полный prompt.
             val seen = if (plan.mode == PromptMode.DELTA) continues?.let { sentContext(task, it) } else null
             val promptMode = if (plan.mode == PromptMode.DELTA && seen == null) PromptMode.FULL else plan.mode
@@ -2418,7 +2418,7 @@ class Orchestrator(
                 binding.paths.joinToString("\n") { com.dpsmpx.dpai.core.serialization.CanonicalJson.write(JsonString(it)) })
         }
         // Свежая сессия после прошлых (другой слот, перенос, контрольная точка — D-66): переписка и фоновые процессы.
-        val fresh = workingSet && sessions.sessions.values.count { it.task == task } > 1
+        val fresh = workingSet && sessions.countForTask(task) > 1
         val carried = if (fresh) listOfNotNull(transcriptSource(task), backgroundSource(task)) else emptyList()
         val sources = config.sources(task) + material + stamp + listOfNotNull(environment(), handoffSource, toolOf[task],
             codeMapSource(task), agentContext(task, record.policy.apiRole.name, 6_000)) + carried
@@ -2619,7 +2619,7 @@ class Orchestrator(
     }
 
     /** Последняя рабочая сессия задачи — не ревью (D-73): её продолжают, ей пишут запросы. */
-    private fun lastWork(task: TaskId): com.dpsmpx.dpai.sessions.SessionRecord? = sessions.sessions.values.asSequence().filter { it.task == task && it.review == null }
+    private fun lastWork(task: TaskId): com.dpsmpx.dpai.sessions.SessionRecord? = sessions.forTask(task).asSequence().filter { it.review == null }
         .maxWithOrNull(compareBy<com.dpsmpx.dpai.sessions.SessionRecord>({ it.createdAt.epochMillis }, { it.turn }, { it.id.value }))
 
     private fun verifiedHead(task: TaskId, tree: com.dpsmpx.dpai.git.Worktree): String? {
@@ -2825,7 +2825,7 @@ class Orchestrator(
     }
 
     private fun apiImplementers(task: TaskId): Set<AiModelRef> =
-        sessions.sessions.values.filter { it.task == task && it.review == null }.mapNotNull { it.apiModel }.toSet()
+        sessions.forTask(task).filter { it.review == null }.mapNotNull { it.apiModel }.toSet()
 
     /**
      * Итог ревью (D-73, п. 3): блокирующее — повтор с выжимкой; без итога и
@@ -3591,7 +3591,7 @@ class Orchestrator(
         val stuck = tasks.tasks.values.filter { (it.state == TaskState.RUNNING || it.state == TaskState.VERIFIED) && it.id !in live }
         for (t in stuck.sortedBy { it.id.value }) {
             if (apiRecoveryWaiting(t.id)) continue
-            val last = sessions.sessions.values.filter { it.task == t.id }
+            val last = sessions.forTask(t.id)
                 .maxWithOrNull(compareBy<com.dpsmpx.dpai.sessions.SessionRecord>({ it.createdAt.epochMillis }, { it.turn }, { it.id.value }))
             if (last?.state != SessionState.COMPLETED || last.apiModel != null) continue
             if (t.state == TaskState.RUNNING) {
@@ -4444,7 +4444,7 @@ class Orchestrator(
     }
 
     /** Ждущие (не конечные) сессии задачи — их снимает решение человека. */
-    private fun openSessions(task: TaskId) = sessions.sessions.values.filter { it.task == task && !it.terminal }.sortedBy { it.id.value }
+    private fun openSessions(task: TaskId) = sessions.forTask(task).filter { !it.terminal }.sortedBy { it.id.value }
 
     private fun resolveBlocked(task: TaskId, option: String, text: String?): Outcome<String> {
         if (openSessions(task).any { it.apiModel != null } || apiRecoveryReason(task) != null)
@@ -4605,7 +4605,7 @@ class Orchestrator(
                 is Outcome.Success -> stored.value?.let { TaskChat.origin(it.content).valueOrNull() ?: ChatTokens(incomplete = true) }
             }
         } ?: ChatTokens()
-        val own = sessions.sessions.values.filter { it.task == task }
+        val own = sessions.forTask(task)
         val legacy = own.filter { it.apiModel != null && it.review == null && it.turn == 0 && it.usage.chatTokens.empty }.mapTo(hashSetOf()) { it.id }
         val initial = if (legacy.isEmpty()) origin else chat(task).asSequence().filter { it.session in legacy }
             .mapNotNull { it.work?.tokens }.fold(origin, ChatTokens::plus)
