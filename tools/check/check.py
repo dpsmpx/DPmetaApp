@@ -776,19 +776,40 @@ def gradle_failure_summary(out):
 # Не считаем его доказанной сетевой ошибкой и не повторяем компиляцию/тесты.
 KOTLIN_DSL_MARKER = re.compile(
     r"Plugin \[id: 'org\.gradle\.kotlin\.kotlin-dsl', version: '[0-9.]+'] was not found")
-KOTLIN_DSL_ARTIFACT = "could not resolve plugin artifact 'org.gradle.kotlin.kotlin-dsl:org.gradle.kotlin.kotlin-dsl.gradle.plugin:"
+KOTLIN_DSL_ARTIFACTS = (
+    "could not resolve plugin artifact 'org.gradle.kotlin.kotlin-dsl:org.gradle.kotlin.kotlin-dsl.gradle.plugin:",
+    "could not resolve plugin artifact 'org.gradle.kotlin:gradle-kotlin-dsl-plugins:",
+)
 GRADLE_TASK_FAILURE = re.compile(r"^\s*(?:> Task .* FAILED|Execution failed for task|e: file:|.*tests completed, .*failed)", re.M)
 
 
 def gradle_with_marker_retry(cmd, cwd, run, enabled, notes):
     rc, out = run(cmd, cwd)
     if (rc == 0 or not enabled or not KOTLIN_DSL_MARKER.search(out)
-            or KOTLIN_DSL_ARTIFACT not in out or GRADLE_TASK_FAILURE.search(out)):
+            or not any(artifact in out for artifact in KOTLIN_DSL_ARTIFACTS) or GRADLE_TASK_FAILURE.search(out)):
         return rc, out
     notes.append("Первый запуск: " + KOTLIN_DSL_MARKER.search(out).group(0))
     notes.append("Один повтор с --refresh-dependencies; версии и проверка SHA-256 не изменены.")
-    rc, out = run(cmd + ["--refresh-dependencies"], cwd)
+    rc, out = run(cmd + ["--refresh-dependencies", "--info"], cwd)
     notes.append(f"Повтор разрешения зависимостей: код {rc}")
+    if rc != 0:
+        # Только факты о публичных адресах Gradle/Maven, без query, userinfo,
+        # заголовков, произвольных URL и полного --info журнала.
+        pattern = re.compile(
+            r"(?:https://(?:plugins\.gradle\.org|repo\.maven\.apache\.org|plugins-artifacts\.gradle\.org))"
+            r"/[A-Za-z0-9._/-]*gradle-kotlin-dsl[A-Za-z0-9._/-]*")
+        seen = set()
+        for line in out.splitlines():
+            if not any(marker in line for marker in ("Resource missing", "Failed to get resource", "Could not GET", "Could not HEAD")):
+                continue
+            for match in pattern.finditer(line):
+                url = match.group(0)
+                status = re.search(r"(?:HTTP |status code )(\d{3})\b", line)
+                detail = "HTTP " + status.group(1) if status else "ресурс не получен"
+                entry = f"{detail}: {url}"
+                if entry not in seen and len(seen) < 8:
+                    notes.append(entry)
+                    seen.add(entry)
     return rc, out
 
 
