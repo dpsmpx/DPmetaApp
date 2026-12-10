@@ -68,17 +68,34 @@ internal class ChatFileAttachments(private val limit: Int) {
     fun message(text: String, resolveProject: (() -> Outcome<ChatProjectFiles>)? = resolve): Outcome<String> =
         buildMessage(text, resolveProject, null)
 
-    /** Ссылки не являются снимками; очередь и явная свежая сессия пока не принимают их. */
-    fun cliMessage(text: String, queued: Boolean, fresh: Boolean,
-                   verify: (ChatProjectFiles, List<Entry>) -> Outcome<Unit>): Outcome<String> =
-        buildMessage(text, resolve, if (queued || fresh) null else verify)
+    data class CliSubmission(val text: String, val binding: com.dpsmpx.dpai.contexts.CliFileBinding?)
+
+    /** Ссылки передаются отдельно от текста: очередь и handoff сохраняют привязку, не абсолютные пути. */
+    fun cliSubmission(text: String, verify: (ChatProjectFiles, List<Entry>) -> Outcome<Unit>): Outcome<CliSubmission> {
+        val references = files.filter(Entry::reference)
+        val checked = buildMessage(text, resolve, verify, includeReferences = false)
+        return checked.then { message ->
+            if (references.isEmpty()) Outcome.success(CliSubmission(message, null))
+            else {
+                val revision = references.first().projectRevision
+                    ?: return@then Outcome.failure(DiagCode.STATE_CONFLICT, "ссылка без привязки")
+                val binding = try {
+                    com.dpsmpx.dpai.contexts.CliFileBinding(revision, references.map { it.name }.distinct())
+                } catch (_: IllegalArgumentException) {
+                    return@then Outcome.failure(DiagCode.VALUE_INVALID, "неверная привязка ссылки")
+                }
+                Outcome.success(CliSubmission(message.ifBlank { "Прочитай приложенные файлы." }, binding))
+            }
+        }
+    }
 
     private fun buildMessage(text: String, resolveProject: (() -> Outcome<ChatProjectFiles>)?,
-                             verify: ((ChatProjectFiles, List<Entry>) -> Outcome<Unit>)?): Outcome<String> {
+                             verify: ((ChatProjectFiles, List<Entry>) -> Outcome<Unit>)?,
+                             includeReferences: Boolean = true): Outcome<String> {
         val parts = files
         val references = parts.filter(Entry::reference)
         if (references.isNotEmpty() && (verify == null || references.any { it.projectRevision == null }))
-            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "ссылки на файлы доступны только при обычной отправке в CLI; уберите ссылки или дождитесь конца хода")
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "живые ссылки требуют привязки CLI; выберите файлы заново")
         val project = parts.firstNotNullOfOrNull(Entry::projectRevision)
         if (project != null) {
             val place = when (val result = resolveProject?.invoke()) {
@@ -97,7 +114,8 @@ internal class ChatFileAttachments(private val limit: Int) {
                 }
             }
         }
-        return ChatAttachments.checkedMessage(chatQuestion(text, images, pdfs), parts.map(Entry::part), limit)
+        return ChatAttachments.checkedMessage(chatQuestion(text, images, pdfs),
+            parts.filter { includeReferences || !it.reference }.map(Entry::part), limit)
     }
 
     fun add(result: Outcome<Entry>) {
@@ -254,6 +272,19 @@ internal fun projectFileReference(place: ChatProjectFiles, tree: com.dpsmpx.dpai
         Outcome.success(ChatFileAttachments.Entry(path,
             "Ссылка на существующий файл, не снимок содержимого. Корень рабочего дерева: $root. Относительный путь: $name. Размер при выборе: ${entry.size} байт. Прочитай нужные части штатными инструментами CLI только в этом дереве; если дерево или файл недоступны, сообщи об этом, не подменяй другим файлом.",
             place.revision, reference = true))
+    }
+}
+
+internal fun verifyBoundChatReferences(context: Context, place: ChatProjectFiles,
+                                      binding: com.dpsmpx.dpai.contexts.CliFileBinding): Outcome<Unit> {
+    if (place.revision != binding.revision)
+        return Outcome.failure(DiagCode.STATE_CONFLICT, "место или профиль ссылок изменились")
+    return place.read(context) { tree ->
+        for (path in binding.paths) {
+            val checked = projectFileReference(place, tree, path)
+            if (checked is Outcome.Failure) return@read checked
+        }
+        Outcome.success(Unit)
     }
 }
 

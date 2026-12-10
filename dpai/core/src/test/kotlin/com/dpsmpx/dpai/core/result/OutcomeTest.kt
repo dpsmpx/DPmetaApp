@@ -57,6 +57,15 @@ class OutcomeTest {
     }
 
     @Test
+    fun wrapFailureWithWarningCodeStillReturnsAnError() {
+        val inner = Outcome.Failure(listOf(warn, err))
+        val outer = assertIs<Outcome.Failure>(inner.wrapFailure(DiagCode.STATE_CONFLICT, "нужна сверка"))
+        assertEquals(DiagCode.STATE_CONFLICT, outer.errors.single().code)
+        assertEquals(listOf(err), outer.errors.single().causes)
+        assertEquals(listOf(warn), outer.warnings)
+    }
+
+    @Test
     fun combineCollectsAllFindings() {
         assertEquals(Outcome.success(listOf(1, 2)), listOf(Outcome.success(1), Outcome.success(2)).combine())
         val failed = listOf(Outcome.success(1), Outcome.failure(err), Outcome.failure(err)).combine()

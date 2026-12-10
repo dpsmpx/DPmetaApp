@@ -95,6 +95,7 @@ object CommandCodec {
             is Command.SendToSession -> {
                 id("session", c.session); str("text", c.text); str("model", c.model); str("effort", c.effort)
                 c.afterCurrent?.let { f["afterCurrent"] = JsonBool(it) }
+                c.fileBinding?.let { f["fileBinding"] = it.json() }
             }
             is Command.AnswerChatPoll -> {
                 id("session", c.session); id("poll", c.poll); str("text", c.text)
@@ -232,7 +233,8 @@ object CommandCodec {
             "task.run-first" -> task()?.let { Command.RunFirst(it, key) }
             "session.reassign" -> session()?.let { Command.Reassign(it, key) }
             "session.send", "session.fresh" -> session()?.let {
-                Command.SendToSession(it, f.optString("text"), f.optString("model"), f.optString("effort"), name == "session.fresh", key, f.optBoolean("afterCurrent"))
+                val binding = if (f.has("fileBinding")) f.obj("fileBinding")?.let { com.dpsmpx.dpai.contexts.CliFileBinding.read(it) } else null
+                Command.SendToSession(it, f.optString("text"), f.optString("model"), f.optString("effort"), name == "session.fresh", key, f.optBoolean("afterCurrent"), binding)
             }
             "session.answer-poll" -> session()?.let { id ->
                 val poll = f.string("poll")?.let { IdKinds.OPERATION.parse(it).valueOrNull() }

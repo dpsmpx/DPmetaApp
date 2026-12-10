@@ -157,6 +157,19 @@ class SessionCommandsTest {
         assertEquals(before, o.chat(t))
         assertEquals(TaskState.DONE, o.tasks.tasks.getValue(t).state)
         assertEquals(1, sessionsOf(o, t).size)
+        val policyBefore = o.tasks.tasks.getValue(t).policy
+        for (invalid in listOf(
+            Command.SendToSession(first.id, "не отправлять", model = "bad model"),
+            Command.SendToSession(first.id, "не отправлять", effort = "bad effort", fresh = true),
+        )) {
+            assertEquals(DiagCode.VALUE_INVALID, o.run(invalid).diagnostics.single().code)
+            assertEquals(before, o.chat(t))
+            assertEquals(TaskState.DONE, o.tasks.tasks.getValue(t).state)
+            assertEquals(policyBefore, o.tasks.tasks.getValue(t).policy)
+            assertTrue(o.queued(t).isEmpty())
+            o.tick()
+            assertEquals(1, sessionsOf(o, t).size, "отказ не планирует следующий ход")
+        }
         val r = o.run(Command.SendToSession(first.id, "добавь ещё одну проверку", model = "haiku", effort = "low"))
         assertEquals(OperationStatus.SUCCEEDED, r.status, r.diagnostics.toString())
         advance(o, runner, 3)
@@ -199,6 +212,17 @@ class SessionCommandsTest {
         assertEquals(DiagCode.VALUE_INVALID, o.run(Command.SendToSession(s.id, "я".repeat(limit + 1), afterCurrent = true)).diagnostics.single().code)
         assertEquals(before, o.chat(t))
         assertTrue(o.queued(t).isEmpty())
+        val policyBefore = o.tasks.tasks.getValue(t).policy
+        for (invalid in listOf(
+            Command.SendToSession(s.id, "не ставить в очередь", model = "bad model", afterCurrent = true),
+            Command.SendToSession(s.id, "не ставить в очередь", effort = "bad effort", afterCurrent = true),
+        )) {
+            assertEquals(DiagCode.VALUE_INVALID, o.run(invalid).diagnostics.single().code)
+            assertEquals(before, o.chat(t))
+            assertEquals(policyBefore, o.tasks.tasks.getValue(t).policy)
+            assertTrue(o.queued(t).isEmpty())
+            assertEquals(setOf(run), host.runIds())
+        }
         val boundary = "я".repeat(limit - 1) + "!"
         assertEquals(OperationStatus.SUCCEEDED, o.run(Command.SendToSession(s.id, boundary, afterCurrent = true)).status)
         assertEquals(listOf(boundary), o.queued(t).map { it.text })
@@ -209,6 +233,54 @@ class SessionCommandsTest {
         assertEquals(setOf(run), host.runIds(), "процесс хода тот же: ход не прерван, нового запуска нет")
         assertTrue(o.live(s.id) != null, "ход идёт")
         assertEquals(DiagCode.OPERATION_NOT_ALLOWED, o.run(Command.SendToSession(s.id, null, fresh = true)).diagnostics.single().code, "свежая сессия — после хода")
+    }
+
+    @Test
+    fun unreadableQueueIsNotOverwrittenByANewMessageAfterRestart() {
+        scenario = MockScenario.SLOW_OUTPUT
+        val (first, _) = boot()
+        val task = first.addTask("долгая", "цель").valueOrNull()!!
+        first.tick()
+        val session = sessionsOf(first, task).single().id
+        assertEquals(OperationStatus.SUCCEEDED, first.run(Command.SendToSession(session, "сохранённый вопрос", afterCurrent = true)).status)
+        val store = DocumentStore(NioVfs(dir), "docs")
+        val key = store.keys().single { it.startsWith("queued") }
+        val original = store.read(key).valueOrNull()!!.content
+        val future = JsonObject(original.fields + ("version" to JsonNumber.of(QueuedMessages.VERSION + 1)))
+        assertTrue(store.write(key, future).isSuccess)
+        val (restored, _) = boot()
+        assertTrue(restored.queued(task).isEmpty())
+        assertTrue(restored.queueUnavailableFor(session))
+        val result = restored.run(Command.SendToSession(session, "не заменять очередь", afterCurrent = true))
+        assertEquals(DiagCode.FORMAT_VERSION_NEWER, result.diagnostics.single().code)
+        assertEquals(future, store.read(key).valueOrNull()!!.content)
+    }
+
+    @Test
+    fun recoveredOlderQueueDoesNotReplayAWithdrawnMessage() {
+        scenario = MockScenario.SLOW_OUTPUT
+        val (first, _) = boot()
+        val task = first.addTask("долгая", "цель").valueOrNull()!!
+        first.tick()
+        val session = sessionsOf(first, task).single().id
+        assertEquals(OperationStatus.SUCCEEDED, first.run(Command.SendToSession(session, "отозванный вопрос", afterCurrent = true)).status)
+        val revision = QueuedMessages.revision(first.queued(task))
+        assertEquals(OperationStatus.SUCCEEDED, first.run(Command.WithdrawQueuedMessage(session, revision, 0)).status)
+        val store = DocumentStore(NioVfs(dir), "docs")
+        val key = "queued-${task.value.lowercase()}"
+        val primary = dir.resolve("docs").resolve(key)
+        java.nio.file.Files.writeString(primary, "broken")
+        assertTrue(store.read(key).valueOrNull()!!.fromLastKnownGood)
+        val (restored, runner) = boot()
+        assertTrue(restored.queueUnavailableFor(session))
+        assertTrue(restored.queued(task).isEmpty())
+        val result = restored.run(Command.SendToSession(session, "не заменять", afterCurrent = true))
+        assertEquals(DiagCode.STORAGE_CORRUPTED, result.diagnostics.single().code)
+        assertEquals("broken", java.nio.file.Files.readString(primary))
+        scenario = MockScenario.SUCCESS
+        advance(restored, runner, 4)
+        assertFalse(restored.chat(task).any { it.role == ChatRole.USER && "отозванный вопрос" in it.text })
+        assertEquals(1, sessionsOf(restored, task).size)
     }
 
     @Test

@@ -29,7 +29,7 @@ import com.dpsmpx.dpai.security.Sensitivity
 enum class HandoffReason { NEAR_LIMIT, MANUAL, TARGET_FAILED, ACCOUNT_EXHAUSTED, APP_STOPPED, PAUSED, TURN_FINISHED, VERIFICATION_FAILED, CONTEXT_OVERFLOW }
 
 /**
- * Handoff (`dpai.handoff` v3; ТЗ, §27; `docs/CONTEXT_MODEL.md`, §5):
+ * Handoff (`dpai.handoff` v3/v4; ТЗ, §27; `docs/CONTEXT_MODEL.md`, §5):
  * неизменяемый, хешируемый; минимум полей ТЗ. Всё, что в нём «сделано»
  * или «проверено», — заявление исполнителя, пока его не подтвердила
  * проверка (D-23).
@@ -65,10 +65,11 @@ data class Handoff(
     val createdAt: Timestamp,
     val relevantFiles: List<String> = emptyList(),
     val summary: String? = null,
+    val fileBinding: CliFileBinding? = null,
 ) {
     val hash: ContentHash get() = Hashing.sha256(toJson().fields.filterKeys { it != "hash" }.let(::JsonObject))
 
-    fun toJson(): JsonObject = toJson(VERSION)
+    fun toJson(): JsonObject = toJson(if (fileBinding == null) 3 else VERSION)
 
     /** Документ в виде формата [format]: handoff v1 сверяется со своим хешем (`ContextCodec`). */
     internal fun toJson(format: Int): JsonObject {
@@ -89,6 +90,7 @@ data class Handoff(
                     put("relevantFiles", list(relevantFiles))
                     put("summary", opt(summary))
                 }
+                if (format >= 4) put("fileBinding", requireNotNull(fileBinding).json())
             },
         )
         return JsonObject(LinkedHashMap(body.fields).apply { put("hash", JsonString(Hashing.sha256(body).toString())) })
@@ -136,11 +138,12 @@ data class Handoff(
     companion object {
         const val FORMAT = "dpai.handoff"
         /**
+         * v4: явная привязка живых файловых ссылок (без ссылок сохраняется v3).
          * v3: рабочий набор `relevantFiles` и итог хода `summary` (D-41); v2:
          * причины `VERIFICATION_FAILED`, `CONTEXT_OVERFLOW` (D-40); v1 и v2
          * читаются.
          */
-        const val VERSION = 3
+        const val VERSION = 4
     }
 }
 
@@ -165,7 +168,8 @@ class Handoffs {
         fun frozen(items: List<String>): List<String> = java.util.Collections.unmodifiableList(ArrayList(items))
         val stored = h.copy(completed = frozen(h.completed), verified = frozen(h.verified), failed = frozen(h.failed),
             warnings = frozen(h.warnings), openProblems = frozen(h.openProblems), modifiedFiles = frozen(h.modifiedFiles),
-            relevantFiles = frozen(h.relevantFiles))
+            relevantFiles = frozen(h.relevantFiles),
+            fileBinding = h.fileBinding?.let { it.copy(paths = frozen(it.paths)) })
         byKey[h.key] = stored
         return Outcome.success(stored)
     }

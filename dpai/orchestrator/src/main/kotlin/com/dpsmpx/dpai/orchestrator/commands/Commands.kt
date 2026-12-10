@@ -171,6 +171,7 @@ sealed interface Command {
         val fresh: Boolean = false,
         override val key: String? = null,
         val afterCurrent: Boolean? = null,
+        val fileBinding: com.dpsmpx.dpai.contexts.CliFileBinding? = null,
     ) : Command {
         override val operation: String get() = if (fresh) "session.fresh" else "session.send"
     }

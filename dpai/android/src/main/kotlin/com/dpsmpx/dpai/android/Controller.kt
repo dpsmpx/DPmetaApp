@@ -414,6 +414,7 @@ class Controller(private val root: File, val version: String?, workspaceCopyRoot
         automationGate: com.dpsmpx.dpai.automation.AutomationGate = com.dpsmpx.dpai.automation.AutomationGate.NONE,
         contextProfile: () -> Outcome<com.dpsmpx.dpai.contexts.ContextProfile> = { Outcome.success(com.dpsmpx.dpai.contexts.ContextProfile()) },
         contextSources: (com.dpsmpx.dpai.tasks.TaskRecord, String?) -> Outcome<List<com.dpsmpx.dpai.contexts.ContextSource>> = { _, _ -> Outcome.success(emptyList()) },
+        chatFileReferences: ((com.dpsmpx.dpai.core.ids.TaskId, com.dpsmpx.dpai.git.Worktree, com.dpsmpx.dpai.contexts.ContextProfile, com.dpsmpx.dpai.contexts.CliFileBinding) -> Outcome<Unit>)? = null,
     ): LiveSystem {
         // Журнал контура — свой у каждого рабочего проекта; первый (прежний) — в `live/` (D-179).
         val dir = NioVfs(File(root, project?.let { projects().journalDir(it.project) } ?: "live").apply { mkdirs() }.toPath())
@@ -433,7 +434,7 @@ class Controller(private val root: File, val version: String?, workspaceCopyRoot
             externalPause = { manualProfiles.blocked || project?.let { workspaceChanges.blocked(it.project.value) } == true },
             neighbours = neighbours,
             automationGate = automationGate,
-            contextProfile = contextProfile, contextSources = contextSources,
+            contextProfile = contextProfile, contextSources = contextSources, chatFileReferences = chatFileReferences,
         ).also { if (confirmed) runCatching { dir.delete(QUARANTINE_CONFIRMED) } }
     }
 
