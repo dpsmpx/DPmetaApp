@@ -269,23 +269,42 @@ class Accounts(val policy: AccountPolicy = AccountPolicy()) {
         // Подписка задачи у этого исполнителя (D-100): переход к другому исполнителю — у предела или
         // ревьюером по выбору — не переход подписки D-57, его правила к нему не применяются.
         val previous = s1.taskSubscription[task]?.get(executor ?: Executor.CLAUDE)
-        val candidates = s1.slots.values
-            .filter { (requiredSlot == null || it.id == requiredSlot) && it.state == AccountState.AVAILABLE && (target == null || it.targetId == target) && it.id != exclude && (executor == null || it.executor == executor) }
-            .filter { slot ->
-                val sub = s1.subscriptions.getValue(slot.subscriptionId)
-                // Чужую задачу подписка у предела не берёт и срочную (D-57): переход ради того, чтобы сразу
-                // упереться снова, не нужен; своя срочная задача у предела начинается (D-45).
-                val foreign = previous != null && previous != sub.id
-                policy.startNewTasksWhenNear || !sub.nearAt(now) || previous == sub.id || (urgent && !foreign)
-            }
-        val own = if (previous == null) emptyList() else candidates.filter { it.subscriptionId == previous }
-        val switching = previous != null && own.isEmpty()
-        val pool = when {
-            previous == null -> candidates
-            own.isNotEmpty() -> own
-            else -> candidates.filter { s1.subscriptions.getValue(it.subscriptionId).rotationAllowed }
+        // Один проход: два минимума вместо материализации нескольких списков.
+        // Факты подписки действуют только для этого снимка и этого now.
+        val near = HashMap<SubscriptionId, Boolean>()
+        val ranks = HashMap<SubscriptionId, SubscriptionRank>()
+        fun rank(slot: SlotState): SubscriptionRank = ranks.getOrPut(slot.subscriptionId) {
+            val sub = s1.subscriptions.getValue(slot.subscriptionId)
+            val load = LimitWindow.entries.mapNotNull { sub.window(it).utilization }.maxOrNull()?.let { (it * 10).toInt() }
+            SubscriptionRank(load, active[slot.subscriptionId.value] ?: 0)
         }
-        if (pool.isEmpty()) return Outcome.failure(DiagCode.ACCOUNT_NONE_AVAILABLE, explainNone(s1, now, previous, target, urgent, executor), "task $task")
+        fun better(candidate: SlotState, incumbent: SlotState?): Boolean {
+            if (incumbent == null) return true
+            val order = rank(candidate).compareTo(rank(incumbent))
+            if (order != 0) return order < 0
+            val sessions = candidate.sessions.size.compareTo(incumbent.sessions.size)
+            return if (sessions != 0) sessions < 0 else candidate.id.value < incumbent.id.value
+        }
+        var own: SlotState? = null
+        var other: SlotState? = null
+        val slots = if (requiredSlot == null) s1.slots.values else listOfNotNull(s1.slots[requiredSlot])
+        for (slot in slots) {
+            if (slot.state != AccountState.AVAILABLE || (target != null && slot.targetId != target) ||
+                slot.id == exclude || (executor != null && slot.executor != executor)) continue
+            val sub = s1.subscriptions.getValue(slot.subscriptionId)
+            val foreign = previous != null && previous != sub.id
+            // Чужую задачу у предела не берём даже срочную, свою — берём.
+            if (!policy.startNewTasksWhenNear && previous != sub.id && !(urgent && !foreign) &&
+                near.getOrPut(sub.id) { sub.nearAt(now) }) continue
+            if (previous == sub.id) {
+                if (better(slot, own)) own = slot
+            } else if (previous == null || sub.rotationAllowed) {
+                if (better(slot, other)) other = slot
+            }
+        }
+        val chosen = own ?: other ?: return Outcome.failure(DiagCode.ACCOUNT_NONE_AVAILABLE,
+            explainNone(s1, now, previous, target, urgent, executor), "task $task")
+        val switching = previous != null && own == null
         val limit = policy.maxSwitchesPerTask
         if (switching && limit != null) {
             val recent = s1.switches[task].orEmpty().count { it > now - policy.switchWindow }
@@ -296,18 +315,6 @@ class Accounts(val policy: AccountPolicy = AccountPolicy()) {
                     "task $task",
                 )
             }
-        }
-        // Больше запаса — раньше (D-57): известная загрузка окон десятками процентов, неизвестная — после
-        // известной (D-13: не ноль); внутри одного десятка — меньше сессий, как раньше.
-        // Нагрузка окна одинакова для всех слотов подписки. Считаем её
-        // один раз, включая неизвестный расход (не ноль).
-        val chosen = if (pool.size == 1) pool.single() else {
-            val loads = pool.map { it.subscriptionId }.distinct().associateWith { id ->
-                val sub = s1.subscriptions.getValue(id)
-                LimitWindow.entries.mapNotNull { sub.window(it).utilization }.maxOrNull()?.let { (it * 10).toInt() }
-            }
-            pool.minWith(compareBy<SlotState>({ loads[it.subscriptionId] == null }, { loads[it.subscriptionId] ?: 0 },
-                { active[it.subscriptionId.value] ?: 0 }, { it.sessions.size }, { it.id.value }))
         }
         val facts = buildList {
             add(SessionLeased(chosen.id, session, task, now))
@@ -325,6 +332,16 @@ class Accounts(val policy: AccountPolicy = AccountPolicy()) {
         return Outcome.success(Lease(chosen.id, chosen.subscriptionId, ticked + facts))
     }
 
+    /** Известная загрузка раньше неизвестной; затем общая занятость подписки. */
+    private data class SubscriptionRank(val load: Int?, val active: Int) : Comparable<SubscriptionRank> {
+        override fun compareTo(other: SubscriptionRank): Int {
+            val known = (load == null).compareTo(other.load == null)
+            if (known != 0) return known
+            val windows = (load ?: 0).compareTo(other.load ?: 0)
+            return if (windows != 0) windows else active.compareTo(other.active)
+        }
+    }
+
     /**
      * У исполнителя [executor] предел: слоты есть, и все включённые упёрлись
      * в предел подписки (`RATE_LIMITED` или окно исчерпано). Тогда задача
@@ -332,17 +349,31 @@ class Accounts(val policy: AccountPolicy = AccountPolicy()) {
      * задача ждёт своего исполнителя.
      */
     fun exhausted(state: AccountsState, executor: Executor, now: Timestamp): Boolean {
-        val own = state.slots.values.filter { it.executor == executor && !it.disabled }
-        return own.isNotEmpty() && own.all { it.state == AccountState.RATE_LIMITED || state.subscriptions.getValue(it.subscriptionId).limitedAt(now) }
+        var found = false
+        val limited = HashMap<SubscriptionId, Boolean>()
+        for (slot in state.slots.values) {
+            if (slot.executor != executor || slot.disabled) continue
+            found = true
+            if (slot.state != AccountState.RATE_LIMITED &&
+                !limited.getOrPut(slot.subscriptionId) { state.subscriptions.getValue(slot.subscriptionId).limitedAt(now) }) return false
+        }
+        return found
     }
 
     /**
      * Кому можно передать задачу у предела её исполнителя (D-165): другие исполнители,
      * у которых есть включённый слот и которые сами не у предела, — по кругу от [from].
      */
-    fun handoverCandidates(state: AccountsState, from: Executor, now: Timestamp): List<Executor> =
-        ExecutorHandover.after(Executor.entries, from)
-            .filter { x -> state.slots.values.any { it.executor == x && !it.disabled } && !exhausted(state, x, now) }
+    fun handoverCandidates(state: AccountsState, from: Executor, now: Timestamp): List<Executor> {
+        val available = HashSet<Executor>()
+        val limited = HashMap<SubscriptionId, Boolean>()
+        for (slot in state.slots.values) {
+            if (slot.disabled || slot.executor == from || slot.executor in available || slot.state == AccountState.RATE_LIMITED) continue
+            if (!limited.getOrPut(slot.subscriptionId) { state.subscriptions.getValue(slot.subscriptionId).limitedAt(now) })
+                available += slot.executor
+        }
+        return ExecutorHandover.after(Executor.entries, from).filter { it in available }
+    }
 
     fun release(state: AccountsState, session: SessionId, now: Timestamp): Outcome<List<AccountEvent>> {
         val slot = state.slotOf(session) ?: return Outcome.success(emptyList())
@@ -368,9 +399,13 @@ class Accounts(val policy: AccountPolicy = AccountPolicy()) {
 
     /** Когда планировщику вызвать [tick]: ближайший сброс окна или конец паузы; нечего ждать — `null`. */
     fun nextWakeUp(state: AccountsState, now: Timestamp): Timestamp? {
-        val times = state.subscriptions.values.flatMap { sub -> LimitWindow.entries.mapNotNull { sub.window(it).clearsAt(it) } } +
-            state.slots.values.mapNotNull { it.cooldownUntil }
-        return times.filter { it > now }.minOrNull()
+        var next: Timestamp? = null
+        fun consider(at: Timestamp?) {
+            if (at != null && at > now && (next?.let { at < it } != false)) next = at
+        }
+        for (sub in state.subscriptions.values) for (window in LimitWindow.entries) consider(sub.window(window).clearsAt(window))
+        for (slot in state.slots.values) consider(slot.cooldownUntil)
+        return next
     }
 
     /** Подписки на пределе без известного времени сброса, для которых пора пробный запрос (§3). */

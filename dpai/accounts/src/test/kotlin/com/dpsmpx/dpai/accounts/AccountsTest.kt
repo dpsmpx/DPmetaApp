@@ -42,6 +42,98 @@ class AccountsTest {
         assertTrue(before.slots.values.all { it.sessions.isEmpty() })
     }
 
+    @Test
+    fun singlePassLeaseMatchesPreviousRankingAndFilters() {
+        val f = Fixture()
+        val a = f.subscription("A", max = 4, rotation = false)
+        val b = f.subscription("B", max = 4, rotation = true)
+        val c = f.subscription("C", max = 4, rotation = true)
+        val targetA = f.target()
+        val targetB = f.target()
+        val slotsA = listOf(f.slot(a, targetA, "/a1"), f.slot(a, targetB, "/a2"))
+        val slotsB = listOf(f.slot(b, targetA, "/b1"), f.slot(b, targetB, "/b2"))
+        val slotsC = listOf(f.slot(c, targetA, "/c1"), f.slot(c, targetB, "/c2"))
+        for ((slots, email) in listOf(slotsA to "a@example.org", slotsB to "b@example.org", slotsC to "c@example.org")) {
+            for (slot in slots) f.login(slot, email = email)
+        }
+        val task = f.task()
+        val executor = com.dpsmpx.dpai.core.ids.Executor.CLAUDE
+        val session = f.ids.next(IdKinds.SESSION)
+        val windows = f.state.subscriptions.mapValues { (id, sub) ->
+            val utilization = when (id) { a -> 0.9; b -> 0.2; else -> null }
+            sub.copy(windows = sub.windows + (LimitWindow.SESSION to WindowState(utilization = utilization)))
+        }
+        val base = f.state.copy(subscriptions = windows)
+        for (previous in listOf(null, a, b, c)) {
+            val snapshot = base.copy(taskSubscription = if (previous == null) emptyMap() else mapOf(task to mapOf(executor to previous)))
+            for (target in listOf(null, targetA, targetB)) for (urgent in listOf(false, true)) {
+                for (required in listOf(null, slotsA.first(), slotsB.last(), slotsC.first())) {
+                    val exclude = slotsB.first()
+                    val candidates = snapshot.slots.values.filter {
+                        (required == null || it.id == required) && it.state == AccountState.AVAILABLE &&
+                            (target == null || it.targetId == target) && it.id != exclude && it.executor == executor
+                    }.filter {
+                        val sub = snapshot.subscriptions.getValue(it.subscriptionId)
+                        !sub.nearAt(f.now) || previous == sub.id || (urgent && previous == null)
+                    }
+                    val own = candidates.filter { it.subscriptionId == previous }
+                    val pool = if (previous == null) candidates else own.ifEmpty {
+                        candidates.filter { snapshot.subscriptions.getValue(it.subscriptionId).rotationAllowed }
+                    }
+                    fun load(slot: SlotState): Int? = LimitWindow.entries.mapNotNull {
+                        snapshot.subscriptions.getValue(slot.subscriptionId).window(it).utilization
+                    }.maxOrNull()?.let { (it * 10).toInt() }
+                    val expected = pool.minWithOrNull(compareBy<SlotState>({ load(it) == null }, { load(it) ?: 0 },
+                        { snapshot.activeSessions(it.subscriptionId) }, { it.sessions.size }, { it.id.value }))
+                    val actual = f.accounts.lease(snapshot, session, task, f.now, target, urgent, exclude, executor, required)
+                    assertEquals(expected?.id, actual.valueOrNull()?.slot)
+                    if (expected == null) assertEquals(DiagCode.ACCOUNT_NONE_AVAILABLE, failure(actual))
+                    else {
+                        val events = actual.valueOrNull()!!.events
+                        assertEquals(previous != null && previous != expected.subscriptionId,
+                            events.any { it is AccountEvent.SubscriptionSwitched })
+                        assertEquals(emptyList(), f.accounts.normalize(Accounts.applyAll(snapshot, events), f.now))
+                    }
+                }
+            }
+        }
+        assertTrue(base.slots.values.all { it.sessions.isEmpty() })
+    }
+
+    @Test
+    fun singlePassLeasePrefersKnownUsageAndUsesStableIdTieBreak() {
+        val f = Fixture()
+        val a = f.subscription("known", max = 4)
+        val b = f.subscription("unknown", max = 4)
+        val s1 = f.slot(a).also { f.login(it, email = "a@example.org") }
+        val s2 = f.slot(a).also { f.login(it, email = "a@example.org") }
+        f.slot(b).also { f.login(it, email = "b@example.org") }
+        val known = f.state.subscriptions.getValue(a)
+        val state = f.state.copy(subscriptions = f.state.subscriptions + (a to known.copy(
+            windows = known.windows + (LimitWindow.SESSION to WindowState(utilization = 0.3)))))
+        val reversed = state.copy(slots = state.slots.entries.reversed().associate { it.toPair() })
+        val session = f.ids.next(IdKinds.SESSION)
+        val task = f.task()
+        val expected = listOf(s1, s2).minBy { it.value }
+        assertEquals(expected, f.accounts.lease(state, session, task, f.now).valueOrNull()?.slot)
+        assertEquals(expected, f.accounts.lease(reversed, session, task, f.now).valueOrNull()?.slot)
+    }
+
+    @Test
+    fun nextWakeUpSkipsExpiredAndChoosesEarliestAcrossWindowsAndSlots() {
+        val f = Fixture()
+        val a = f.subscription()
+        val slot = f.slot(a)
+        val sub = f.state.subscriptions.getValue(a)
+        val windows = mapOf(LimitWindow.SESSION to WindowState(LimitLevel.NEAR, f.now + 2.hours),
+            LimitWindow.WEEKLY to WindowState(LimitLevel.REACHED, f.now))
+        val snapshot = f.state.copy(subscriptions = mapOf(a to sub.copy(windows = windows)),
+            slots = mapOf(slot to f.state.slots.getValue(slot).copy(cooldownUntil = f.now + 1.hours)))
+        assertEquals(f.now + 1.hours, f.accounts.nextWakeUp(snapshot, f.now))
+        assertEquals(f.now + 2.hours, f.accounts.nextWakeUp(snapshot, f.now + 1.hours))
+        assertNull(f.accounts.nextWakeUp(snapshot, f.now + 2.hours))
+    }
+
     private fun Fixture.stateOf(slot: com.dpsmpx.dpai.core.ids.AccountId) = state.slots.getValue(slot).state
 
     private fun failure(r: Outcome<*>): DiagCode = assertIs<Outcome.Failure>(r).errors.single().code
