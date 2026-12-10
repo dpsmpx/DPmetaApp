@@ -499,6 +499,26 @@ class GradleTest(unittest.TestCase):
         self.assertEqual([], r.findings)
         self.assertEqual(3, quiet_report([r]))
 
+    def test_direct_kotlin_dsl_implementation_is_verified_in_both_builds(self):
+        import xml.etree.ElementTree as ET
+        path = os.path.join(ROOT, "dpai", "build-logic", "settings.gradle.kts")
+        with open(path, encoding="utf-8") as stream:
+            settings = stream.read()
+        self.assertIn('requested.version == "6.7.6"', settings)
+        self.assertIn('useModule("org.gradle.kotlin:gradle-kotlin-dsl-plugins:${requested.version}")', settings)
+        hashes = []
+        for prefix in ("", "dpai"):
+            metadata = ET.parse(os.path.join(ROOT, prefix, "gradle", "verification-metadata.xml")).getroot()
+            self.assertEqual("true", metadata.findtext("{*}configuration/{*}verify-metadata"))
+            component = next(c for c in metadata.findall("{*}components/{*}component")
+                             if c.get("group") == "org.gradle.kotlin" and c.get("name") == "gradle-kotlin-dsl-plugins"
+                             and c.get("version") == "6.7.6")
+            artifacts = {a.get("name"): a.find("{*}sha256").get("value") for a in component.findall("{*}artifact")}
+            for suffix in (".jar", ".module"):
+                self.assertRegex(artifacts["gradle-kotlin-dsl-plugins-6.7.6" + suffix], r"^[0-9a-f]{64}$")
+            hashes.append(artifacts)
+        self.assertEqual(hashes[0], hashes[1])
+
     @staticmethod
     def missing_kotlin_dsl():
         return ("Plugin [id: 'org.gradle.kotlin.kotlin-dsl', version: '6.7.6'] was not found\n"
