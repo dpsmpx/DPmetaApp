@@ -156,8 +156,16 @@ online-подготовка успешно разрешила 119 внешних
 повторная offline-подготовка подтвердила те же количества. Все три
 UI-класса прошли и сохранили 19 PNG. Обе APK собраны. Общий CI красный
 (strict 23/24): NameError в Python-тесте workflow, не в UI или Gradle.
-Assertion ключа кеша возвращён в правильный метод. Сохранение кеша v2
-было пропущено из-за strict; повторное использование ещё не подтверждено.
+Assertion ключа кеша возвращён в правильный метод. Первый прогон
+`fd2e106` в `main` сохранил кеш Gradle v2 после strict и подготовки UI.
+[Прогон на main](https://github.com/dpsmpx/DPmetaApp/actions/runs/48813726885/attempts/1).
+
+Повтор того же SHA на `main` восстановил кеш по точному ключу v2.
+Первая offline-подготовка за 6 с проверила 119 внешних и
+218 runtime-файлов. В артефакте один журнал подготовки
+`prepare-0-offline.log`, отчёты трёх UI-классов и 19 PNG.
+[Повтор](https://github.com/dpsmpx/DPmetaApp/actions/runs/48813726885/attempts/2) ·
+[Артефакт](https://github.com/dpsmpx/DPmetaApp/actions/runs/48813726885/artifacts/16565285439).
 
 ### Проверка зеркала и кэша — 28 ноября 2026
 
