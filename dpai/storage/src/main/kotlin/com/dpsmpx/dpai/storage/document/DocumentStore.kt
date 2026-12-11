@@ -214,9 +214,11 @@ class DocumentStore(private val vfs: Vfs, private val dir: String) {
         val main = Vfs.join(dir, key)
         return try {
             val versions = listOf(main, "$main$TMP", "$main$PREV").map { path ->
+                if (vfs.isSymlink(path) || vfs.isDirectory(path))
+                    return Outcome.failure(DiagCode.STORAGE_CORRUPTED, "версия не является обычным файлом", key)
                 if ((vfs.size(path) ?: 0L) > MAX_RECOVERY_BYTES.toLong())
                     return Outcome.failure(DiagCode.JSON_TOO_LARGE, "версия слишком велика для ручной сверки", key)
-                val bytes = vfs.read(path)
+                val bytes = vfs.readRange(path, 0, MAX_RECOVERY_BYTES + 1)
                 if (bytes != null && bytes.size > MAX_RECOVERY_BYTES)
                     return Outcome.failure(DiagCode.JSON_TOO_LARGE, "версия слишком велика для ручной сверки", key)
                 bytes
@@ -263,22 +265,46 @@ class DocumentStore(private val vfs: Vfs, private val dir: String) {
         val main = Vfs.join(dir, key)
         val archive = "$main.recovery-$revision"
         try {
+            if (vfs.isSymlink(archive) || vfs.exists(archive))
+                return@synchronized Outcome.failure(DiagCode.STORAGE_CORRUPTED, "архив сверки не является каталогом", key)
             vfs.mkdirs(archive)
             vfs.fsyncDir(dir)
-            for ((index, name) in listOf("main", "tmp", "prev").withIndex()) {
-                val original = source.versions[index] ?: continue
+            val names = listOf("main", "tmp", "prev")
+            for ((index, name) in names.withIndex()) {
+                val original = source.versions[index]
                 val path = Vfs.join(archive, name)
-                val saved = vfs.read(path)
-                if (saved != null && !saved.contentEquals(original))
+                val part = "$path.part"
+                if (vfs.isSymlink(path) || vfs.isDirectory(path) || vfs.isSymlink(part) || vfs.isDirectory(part))
+                    return@synchronized Outcome.failure(DiagCode.STORAGE_CORRUPTED, "архив содержит ссылку или каталог вместо файла", key)
+                if ((vfs.size(path) ?: 0L) > MAX_RECOVERY_BYTES.toLong())
+                    return@synchronized Outcome.failure(DiagCode.JSON_TOO_LARGE, "версия архива превышает предел", key)
+                val saved = vfs.readRange(path, 0, MAX_RECOVERY_BYTES + 1)
+                if (saved != null && (original == null || !saved.contentEquals(original)))
                     return@synchronized Outcome.failure(DiagCode.STATE_CONFLICT, "архив сверки не совпадает; исходник не изменён", key)
+                if (original == null) continue
                 if (saved == null) {
-                    vfs.write("$path.part", original)
-                    vfs.fsync("$path.part")
-                    vfs.rename("$path.part", path)
+                    vfs.write(part, original)
+                    vfs.fsync(part)
+                    vfs.rename(part, path)
                 }
                 vfs.fsync(path)
             }
             vfs.fsyncDir(archive)
+            // Даже успешный write/fsync не заменяет проверку точных байтов.
+            // Проверяем также отсутствие версий, которых не было в источнике.
+            if (vfs.isSymlink(archive))
+                return@synchronized Outcome.failure(DiagCode.STORAGE_CORRUPTED, "архив сверки стал ссылкой", key)
+            for ((index, name) in names.withIndex()) {
+                val path = Vfs.join(archive, name)
+                if (vfs.isSymlink(path) || vfs.isDirectory(path))
+                    return@synchronized Outcome.failure(DiagCode.STORAGE_CORRUPTED, "версия архива не является обычным файлом", key)
+                if ((vfs.size(path) ?: 0L) > MAX_RECOVERY_BYTES.toLong())
+                    return@synchronized Outcome.failure(DiagCode.JSON_TOO_LARGE, "версия архива превышает предел", key)
+                val actual = vfs.readRange(path, 0, MAX_RECOVERY_BYTES + 1)
+                val original = source.versions[index]
+                if (if (original == null) actual != null else actual == null || !actual.contentEquals(original))
+                    return@synchronized Outcome.failure(DiagCode.STORAGE_CORRUPTED, "повторная проверка архива не прошла; исходник не заменён", key)
+            }
             // Повторная сверка непосредственно перед заменой; не трогаем .prev.
             val current = when (val read = recoverySource(key, acceptCurrent, allowUnreadable)) {
                 is Outcome.Failure -> return@synchronized read

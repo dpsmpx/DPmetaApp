@@ -202,6 +202,78 @@ class DocumentStoreTest {
     }
 
     @Test
+    fun recoveryRejectsSilentlyCorruptedArchiveBeforeReplacingSource() {
+        val delegate = SimulatedVfs().also(::damagedQueue)
+        val vfs = object : com.dpsmpx.dpai.storage.vfs.Vfs by delegate {
+            override fun rename(from: String, to: String) {
+                delegate.rename(from, to)
+                if (to.contains(".recovery-") && to.endsWith("/main")) delegate.corrupt(to, 0)
+            }
+        }
+        val store = DocumentStore(vfs, "data")
+        val review = store.reviewLastKnownGood("queue").valueOrNull()!!
+        val original = listOf("", ".tmp", ".prev").map { delegate.read("data/queue$it")!! }
+        assertEquals(DiagCode.STORAGE_CORRUPTED, assertIs<Outcome.Failure>(
+            store.replaceLastKnownGood("queue", review.revision, v2)).errors.single().code)
+        for ((index, suffix) in listOf("", ".tmp", ".prev").withIndex())
+            assertTrue(original[index].contentEquals(delegate.read("data/queue$suffix")!!))
+        assertEquals(review.revision, store.reviewLastKnownGood("queue").valueOrNull()!!.revision)
+    }
+
+    @Test
+    fun recoveryRejectsUnexpectedArchiveVersionEvenWhenEmpty() {
+        val vfs = SimulatedVfs().also(::damagedQueue)
+        vfs.delete("data/queue.tmp")
+        val store = DocumentStore(vfs, "data")
+        val review = store.reviewLastKnownGood("queue").valueOrNull()!!
+        vfs.write("data/queue.recovery-${review.revision}/tmp", byteArrayOf())
+        assertEquals(DiagCode.STATE_CONFLICT, assertIs<Outcome.Failure>(
+            store.replaceLastKnownGood("queue", review.revision, v2)).errors.single().code)
+        assertEquals(review.revision, store.reviewLastKnownGood("queue").valueOrNull()!!.revision)
+    }
+
+    @Test
+    fun recoveryRejectsArchiveLinksBeforeWriting() {
+        val delegate = SimulatedVfs().also(::damagedQueue)
+        val review = DocumentStore(delegate, "data").reviewLastKnownGood("queue").valueOrNull()!!
+        val archive = "data/queue.recovery-${review.revision}"
+        for (link in listOf(archive, "$archive/main", "$archive/main.part")) {
+            val vfs = object : com.dpsmpx.dpai.storage.vfs.Vfs by delegate {
+                override fun isSymlink(path: String): Boolean = path == link
+            }
+            val store = DocumentStore(vfs, "data")
+            assertEquals(DiagCode.STORAGE_CORRUPTED, assertIs<Outcome.Failure>(
+                store.replaceLastKnownGood("queue", review.revision, v2)).errors.single().code)
+            assertEquals(review.revision, store.reviewLastKnownGood("queue").valueOrNull()!!.revision)
+        }
+    }
+
+    @Test
+    fun recoveryRejectsSourceLinksAndUsesBoundedReads() {
+        val delegate = SimulatedVfs().also(::damagedQueue)
+        var reads = 0
+        val vfs = object : com.dpsmpx.dpai.storage.vfs.Vfs by delegate {
+            override fun size(path: String): Long? = delegate.size(path)
+            override fun read(path: String): ByteArray? = error("неограниченное чтение при сверке")
+            override fun readRange(path: String, offset: Long, length: Int): ByteArray? {
+                assertEquals(0L, offset)
+                assertEquals(2 * 1024 * 1024 + 1, length)
+                reads++
+                return delegate.readRange(path, offset, length)
+            }
+        }
+        val store = DocumentStore(vfs, "data")
+        val review = store.reviewLastKnownGood("queue").valueOrNull()!!
+        assertEquals(3, reads)
+        val linked = object : com.dpsmpx.dpai.storage.vfs.Vfs by vfs {
+            override fun isSymlink(path: String): Boolean = path == "data/queue.tmp"
+        }
+        assertEquals(DiagCode.STORAGE_CORRUPTED, assertIs<Outcome.Failure>(
+            DocumentStore(linked, "data").replaceLastKnownGood("queue", review.revision, v2)).errors.single().code)
+        assertEquals(review.revision, store.reviewLastKnownGood("queue").valueOrNull()!!.revision)
+    }
+
+    @Test
     fun manualRecoveryNeverPromotesOldQueueAcrossCrashPoints() {
         crashEverywhere(::damagedQueue, { vfs ->
             val store = DocumentStore(vfs, "data")

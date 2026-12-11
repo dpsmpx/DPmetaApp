@@ -78,6 +78,7 @@ sys.exit(exit_code)
         self.assertIn("steps.strict.outcome == 'success'", save)
         self.assertIn("steps.interface.outputs.dependencies_ready == 'true'", save)
         self.assertNotIn("configuration-cache", save)
+        self.assertIn("cache-primary-key", save)
         self.assertLess(interface_script().index("prepare-screenshots.py"),
                         interface_script().index("dependencies_ready=true"))
         self.assertLess(interface_script().index("dependencies_ready=true"),
@@ -96,7 +97,6 @@ sys.exit(exit_code)
         self.assertNotIn("testDebugUnitTest", dependencies)
         self.assertIn("uiTest.classpath", preparation)
         self.assertIn("uiTest.testClassesDirs", preparation)
-        self.assertIn("cache-primary-key", save)
 
     def test_ui_repository_is_fixed_and_regular_build_keeps_central(self):
         settings = (ROOT / "settings.gradle.kts").read_text(encoding="utf-8")
