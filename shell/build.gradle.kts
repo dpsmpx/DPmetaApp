@@ -184,10 +184,18 @@ if (screenshots) {
         from(robolectricImage)
         into(imageDirectory)
     }
-    // AGP creates the unit-test configurations during variant finalization.
-    // Resolve their external artifacts only when this task is configured,
-    // not while evaluating the build script. Do not execute UI tests here.
+    // Prepare the actual debug unit-test build, not just its declared external
+    // libraries: compiler plugins, generated resources and transformed runtime
+    // artifacts also need repository metadata before the offline test invocation.
+    // AGP creates these configurations/tasks during variant finalization.
     tasks.register("prepareScreenshotDependencies") {
+        dependsOn(
+            prepareImage,
+            "compileDebugUnitTestKotlin",
+            "compileDebugUnitTestJavaWithJavac",
+            "processDebugUnitTestJavaRes",
+            "generateDebugUnitTestConfig",
+        )
         val libraries = objects.fileCollection()
         for (name in listOf("debugUnitTestCompileClasspath", "debugUnitTestRuntimeClasspath")) {
             val configuration = configurations.getByName(name)
@@ -195,12 +203,16 @@ if (screenshots) {
                 componentFilter { it is org.gradle.api.artifacts.component.ModuleComponentIdentifier }
             }.files)
         }
-        inputs.files(libraries)
+        // Read the file collections, not a Provider derived from the Test task:
+        // the latter would introduce an implicit dependency on executing tests.
+        val uiTest = tasks.named<Test>("testDebugUnitTest").get()
+        val runtime = objects.fileCollection().from(uiTest.classpath, uiTest.testClassesDirs)
+        inputs.files(libraries, runtime)
         doLast {
-            // Explicitly consume the artifacts, even though this task has no outputs.
             val count = libraries.files.size
-            check(count > 0) { "Screenshot dependency classpath is empty" }
-            println("Screenshot compile and runtime dependencies verified: $count files")
+            val runtimeCount = runtime.files.size
+            check(count > 0 && runtimeCount > 0) { "Screenshot dependency classpath is empty" }
+            println("Screenshot compile and runtime dependencies verified: $count external, $runtimeCount runtime files")
         }
     }
     tasks.withType<Test>().configureEach {

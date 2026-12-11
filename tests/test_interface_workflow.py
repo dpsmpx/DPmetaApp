@@ -66,17 +66,36 @@ sys.exit(exit_code)
         result, outputs, calls = self.run_step()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("image_ready=true\n", outputs)
+        self.assertIn("dependencies_ready=true\n", outputs)
         self.assertEqual(calls.splitlines(), ["AppearanceTest", "NotificationPolicyTest", "ScreenshotsTest"])
 
-    def test_dependency_cache_is_saved_only_after_both_verified_checks(self):
+    def test_dependency_cache_requires_strict_and_verified_preparation(self):
         workflow = (ROOT / ".github/workflows/apk.yml").read_text(encoding="utf-8")
         start = workflow.index("      - name: Save verified Gradle dependencies")
         end = workflow.index("\n      - name:", start + 1)
         save = workflow[start:end]
         self.assertGreater(start, workflow.index("      - name: Verify interface themes and render screens"))
         self.assertIn("steps.strict.outcome == 'success'", save)
-        self.assertIn("steps.interface.outcome == 'success'", save)
+        self.assertIn("steps.interface.outputs.dependencies_ready == 'true'", save)
         self.assertNotIn("configuration-cache", save)
+        self.assertLess(interface_script().index("prepare-screenshots.py"),
+                        interface_script().index("dependencies_ready=true"))
+        self.assertLess(interface_script().index("dependencies_ready=true"),
+                        interface_script().index(":shell:testDebugUnitTest"))
+        guard = workflow[workflow.index("      - name: Require green interface result"):]
+        self.assertIn("steps.interface.outcome != 'success'", guard)
+
+    def test_preparation_builds_test_inputs_without_running_tests(self):
+        script = (ROOT / "shell/build.gradle.kts").read_text(encoding="utf-8")
+        preparation = script.split('tasks.register("prepareScreenshotDependencies")', 1)[1]
+        preparation = preparation.split("tasks.withType<Test>()", 1)[0]
+        for task in ("compileDebugUnitTestKotlin", "compileDebugUnitTestJavaWithJavac",
+                     "processDebugUnitTestJavaRes", "generateDebugUnitTestConfig"):
+            self.assertIn('"' + task + '"', preparation)
+        dependencies = preparation.split("dependsOn(", 1)[1].split(")", 1)[0]
+        self.assertNotIn("testDebugUnitTest", dependencies)
+        self.assertIn("uiTest.classpath", preparation)
+        self.assertIn("uiTest.testClassesDirs", preparation)
         self.assertIn("cache-primary-key", save)
 
     def test_ui_repository_is_fixed_and_regular_build_keeps_central(self):
@@ -102,6 +121,7 @@ sys.exit(exit_code)
                 result, outputs, calls = self.run_step(**{case + "_EXIT": 1})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("image_ready=true\n", outputs)
+                self.assertIn("dependencies_ready=true\n", outputs)
                 self.assertEqual(len(calls.splitlines()), 3)
 
     def test_missing_frame_fails_with_successful_test_processes(self):

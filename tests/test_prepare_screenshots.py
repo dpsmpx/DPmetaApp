@@ -56,10 +56,19 @@ sys.exit(code)
     def test_offline_miss_then_transient_http_then_success(self):
         missing = "No cached version of org.robolectric:robolectric:4.17 available for offline mode."
         failure = "Received status code 429 from server: Too Many Requests"
-        code, calls, delays, logs = self.run_preparation([(1, missing), (1, failure), (0, "verified")], offline_first=True)
-        self.assertEqual((code, calls, delays), (0, 3, [15]))
-        self.assertEqual(self.modes, ["offline", "online", "online"])
-        self.assertEqual(logs, [missing + "\n", failure + "\n", "verified\n"])
+        code, calls, delays, logs = self.run_preparation(
+            [(1, missing), (1, failure), (0, "verified"), (0, "offline verified")], offline_first=True)
+        self.assertEqual((code, calls, delays), (0, 4, [15]))
+        self.assertEqual(self.modes, ["offline", "online", "online", "offline"])
+        self.assertEqual(logs, [missing + "\n", failure + "\n", "verified\n", "offline verified\n"])
+
+    def test_online_success_without_reproducible_offline_preparation_fails(self):
+        missing = "No cached version available for offline mode"
+        code, calls, delays, logs = self.run_preparation(
+            [(1, missing), (0, "verified"), (2, missing)], offline_first=True)
+        self.assertEqual((code, calls, delays), (2, 3, []))
+        self.assertEqual(self.modes, ["offline", "online", "offline"])
+        self.assertEqual(logs[-1], missing + "\n")
 
     def test_offline_checksum_failure_never_goes_online(self):
         output = "No cached version available for offline mode\nDependency verification failed"

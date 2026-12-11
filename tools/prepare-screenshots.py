@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Подготовка проверенного образа и classpath Robolectric до запуска тестов."""
+"""Подготовка образа, компиляции и runtime classpath Robolectric до запуска тестов."""
 import argparse
 from pathlib import Path
 import re
@@ -53,7 +53,13 @@ def prepare(root: Path, logs: Path, sleep=time.sleep, offline_first=False) -> in
         print(f"Robolectric: preparation {attempt}/3", flush=True)
         code, output = attempt_preparation(root, logs / f"prepare-{attempt}.log")
         if code == 0:
-            return 0
+            if not offline_first:
+                return 0
+            # Verify that the complete preparation is reproducible without a
+            # network before handing control to the actual test processes.
+            print("Robolectric: confirming prepared dependencies offline", flush=True)
+            verified, _ = attempt_preparation(root, logs / "prepare-verified-offline.log", offline=True)
+            return verified if verified >= 0 else 1
         if attempt == 3 or not TRANSIENT.search(output) or PERMANENT.search(output):
             return code if code > 0 else 1
         delay = 15 * attempt
