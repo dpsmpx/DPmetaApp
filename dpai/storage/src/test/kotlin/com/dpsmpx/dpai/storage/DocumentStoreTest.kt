@@ -9,7 +9,9 @@ import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.core.serialization.json
 import com.dpsmpx.dpai.storage.document.DocumentStore
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -218,6 +220,39 @@ class DocumentStoreTest {
         for ((index, suffix) in listOf("", ".tmp", ".prev").withIndex())
             assertTrue(original[index].contentEquals(delegate.read("data/queue$suffix")!!))
         assertEquals(review.revision, store.reviewLastKnownGood("queue").valueOrNull()!!.revision)
+    }
+
+    @Test
+    fun recoveryCanRetryAfterCorruptionOfAnUnpublishedArchiveVersion() {
+        val delegate = SimulatedVfs().also(::damagedQueue)
+        val review = DocumentStore(delegate, "data").reviewLastKnownGood("queue").valueOrNull()!!
+        val archive = "data/queue.recovery-${review.revision}"
+        val originalVersions = listOf("", ".tmp", ".prev").map { delegate.read("data/queue$it")!! }
+        var damaged = false
+        val vfs = object : com.dpsmpx.dpai.storage.vfs.Vfs by delegate {
+            override fun fsync(path: String) {
+                if (!damaged && path == "$archive/tmp.part") {
+                    damaged = true
+                    delegate.corrupt(path, 0)
+                }
+                delegate.fsync(path)
+            }
+        }
+        val store = DocumentStore(vfs, "data")
+        val failure = assertIs<Outcome.Failure>(store.replaceLastKnownGood("queue", review.revision, v2))
+        assertEquals(DiagCode.STORAGE_CORRUPTED, failure.errors.single().code)
+        assertNull(delegate.read("$archive/tmp"))
+        assertEquals(review.revision, store.reviewLastKnownGood("queue").valueOrNull()!!.revision)
+        assertTrue(store.read("queue").valueOrNull()!!.fromLastKnownGood)
+
+        assertTrue(store.replaceLastKnownGood("queue", review.revision, v2).isSuccess)
+        delegate.crash()
+        val read = store.read("queue").valueOrNull()!!
+        assertEquals(v2, read.content)
+        assertFalse(read.fromLastKnownGood)
+        for ((name, original) in listOf("main", "tmp", "prev").zip(originalVersions)) {
+            assertContentEquals(original, delegate.read("$archive/$name"))
+        }
     }
 
     @Test

@@ -285,6 +285,9 @@ class DocumentStore(private val vfs: Vfs, private val dir: String) {
                 if (saved == null) {
                     vfs.write(part, original)
                     vfs.fsync(part)
+                    val written = vfs.readRange(part, 0, MAX_RECOVERY_BYTES + 1)
+                    if (written == null || !written.contentEquals(original))
+                        return@synchronized Outcome.failure(DiagCode.STORAGE_CORRUPTED, "временная копия архива не совпадает; исходник не изменён", key)
                     vfs.rename(part, path)
                 }
                 vfs.fsync(path)
