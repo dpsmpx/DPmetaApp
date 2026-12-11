@@ -107,7 +107,9 @@ class SftpTree(
      * OpenSSH) — прежний файл удаляется и временный переименовывается; не встал на место —
      * временный остаётся (в нём новая версия) и назван в отказе. Прочий отказ — временный убран.
      */
-    override fun write(path: String, bytes: ByteArray): Outcome<FileMeta> {
+    override fun write(path: String, bytes: ByteArray): Outcome<FileMeta> = writeFrom(path, bytes.inputStream())
+
+    override fun writeFrom(path: String, input: InputStream): Outcome<FileMeta> {
         if (!writable) return readOnly(path)
         if (path.isEmpty()) return Outcome.failure(DiagCode.VALUE_INVALID, "не файл", path)
         val target = when (val r = abs(path)) {
@@ -121,7 +123,7 @@ class SftpTree(
             if (before != null && (before.link || before.dir)) throw SftpOps.Refused("на месте файла — ссылка или каталог")
             val tmp = freshTemp(parent, FileNames.name(path))
             try {
-                ops.write(tmp, bytes.inputStream())
+                ops.write(tmp, input)
                 // Скрипт не теряет +x, файл с правами 600 не становится читаемым всем; сервер без
                 // прав POSIX (Windows) может отказать — запись от этого не отменяется.
                 before?.mode?.let { m -> try { ops.chmod(tmp, m) } catch (_: SftpOps.Refused) { } }
@@ -210,7 +212,7 @@ class SftpTree(
      * Скопировать файл [path] в [sink] кусками до [CHUNK] байт; файл больше [maxBytes] —
      * отказ до чтения; [cancelled] — прервать между кусками. Итог — число байт.
      */
-    fun copy(path: String, maxBytes: Long, cancelled: () -> Boolean = { false }, sink: (ByteArray, Int) -> Unit): Outcome<Long> {
+    override fun copy(path: String, maxBytes: Long, cancelled: () -> Boolean, sink: (ByteArray, Int) -> Unit): Outcome<Long> {
         val p = when (val r = abs(path)) {
             is Outcome.Failure -> return r
             is Outcome.Success -> r.value

@@ -250,6 +250,21 @@ class SftpTreeTest {
         assertTrue(tmp.substringAfterLast('/') in kept.diagnostics.first().message, kept.diagnostics.first().message)
     }
 
+    @Test
+    fun streamedUploadOpensTemporaryPathAndReturnsExactReadBack() {
+        val fake = FakeSftp(mapOf("/srv/p/old" to byteArrayOf(3)))
+        val tree = SftpTree(fake, "/srv/p", TargetPlatform.POSIX, writable = true)
+        val data = byteArrayOf(1, 0, -1, 42)
+        assertEquals(data.size.toLong(), ok(tree.writeFrom("data.bin", data.inputStream())).size)
+        assertTrue(fake.calls.any { it.startsWith("write /srv/p/.dpai-tmp-data.bin-") })
+        val actual = java.io.ByteArrayOutputStream()
+        assertEquals(data.size.toLong(), ok(tree.copy("data.bin", data.size.toLong()) { bytes, n ->
+            actual.write(bytes, 0, n)
+        }))
+        assertTrue(actual.toByteArray().contentEquals(data))
+        assertEquals(setOf("/srv/p/old", "/srv/p/data.bin"), fake.files.keys)
+    }
+
     /** Одно подключение на экран и переподключение после обрыва (D-166). */
     @Test
     fun reopeningTreeReconnectsOnceAfterDrop() {

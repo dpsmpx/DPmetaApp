@@ -2,6 +2,8 @@ package com.dpsmpx.dpai.files
 
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
+import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.AfterTest
@@ -79,6 +81,24 @@ class LocalTreeTest {
         t.write("binary", byteArrayOf(0, -1, 42)).valueOrNull()!!
         assertTrue(t.read("binary", 3).valueOrNull()!!.contentEquals(byteArrayOf(0, -1, 42)))
         assertEquals(DiagCode.VALUE_INVALID, code(t.read("binary", 2)))
+    }
+
+    @Test
+    fun sourceFailureDiscardsTemporaryWriteAndPreservesCurrentFile() {
+        val target = Files.writeString(root.resolve("data"), "original")
+        val source = object : InputStream() {
+            var read = false
+            override fun read(): Int = error("ожидается чтение буфером")
+            override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                if (read) throw IOException("источник недоступен")
+                read = true
+                bytes[offset] = 42
+                return 1
+            }
+        }
+        assertEquals(DiagCode.STORAGE_IO_FAILED, code(LocalTree(root).writeFrom("data", source)))
+        assertEquals("original", Files.readString(target))
+        assertEquals(listOf("data"), root.toFile().list()!!.toList())
     }
 
     @Test

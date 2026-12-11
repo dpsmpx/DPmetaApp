@@ -20,6 +20,7 @@ import com.dpsmpx.dpai.files.FileTree
 import com.dpsmpx.dpai.files.TextFile
 import com.dpsmpx.dpai.security.Origin
 import com.dpsmpx.dpai.security.Sensitivity
+import java.io.InputStream
 
 /** Один фильтр для чтения, обзора и записи. Чужая область не маскируется пустым успешным файлом. */
 class ContextTree(private val source: FileTree, val profile: ContextProfile, private val reports: Boolean = false) : FileTree {
@@ -38,6 +39,10 @@ class ContextTree(private val source: FileTree, val profile: ContextProfile, pri
         if (safe(path) && profile.canRead(path)) source.read(path, maxBytes) else denied()
     override fun write(path: String, bytes: ByteArray): Outcome<FileMeta> =
         if (safe(path) && !ApiProjectFiles.hidden(path) && profile.allowed(path)) source.write(path, bytes) else denied()
+    override fun writeFrom(path: String, input: InputStream): Outcome<FileMeta> =
+        if (safe(path) && !ApiProjectFiles.hidden(path) && profile.allowed(path)) source.writeFrom(path, input) else denied()
+    override fun copy(path: String, maxBytes: Long, cancelled: () -> Boolean, sink: (ByteArray, Int) -> Unit): Outcome<Long> =
+        if (safe(path) && profile.canRead(path)) source.copy(path, maxBytes, cancelled, sink) else denied()
     override fun delete(path: String): Outcome<Unit> = if (safe(path) && !ApiProjectFiles.hidden(path) && profile.allowed(path)) source.delete(path) else denied()
     private fun <T> denied(): Outcome<T> = Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "путь вне профиля контекста или относится к секретным/служебным файлам")
 }

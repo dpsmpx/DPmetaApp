@@ -32,8 +32,16 @@ class ContentHash private constructor(val algorithm: String, val hex: String) {
 }
 
 object Hashing {
-    fun sha256(bytes: ByteArray): ContentHash {
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+    fun sha256(bytes: ByteArray): ContentHash = contentHash(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+    /** Хеш для данных, которые поступают по частям. После finish начинается новый расчёт. */
+    class Sha256 {
+        private val digest = MessageDigest.getInstance("SHA-256")
+        fun update(bytes: ByteArray, length: Int) = digest.update(bytes, 0, length)
+        fun finish(): ContentHash = contentHash(digest.digest())
+    }
+
+    private fun contentHash(digest: ByteArray): ContentHash {
         val sb = StringBuilder(64)
         for (b in digest) {
             val v = b.toInt() and 0xff

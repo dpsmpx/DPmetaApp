@@ -3,7 +3,9 @@ package com.dpsmpx.dpai.files
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.storage.vfs.NioVfs
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -68,6 +70,14 @@ class LocalTree(private val root: Path, private val hidden: (String) -> Boolean 
     }
 
     override fun read(path: String, maxBytes: Long): Outcome<ByteArray> {
+        val out = ByteArrayOutputStream()
+        return when (val result = copy(path, maxBytes) { bytes, n -> out.write(bytes, 0, n) }) {
+            is Outcome.Failure -> result
+            is Outcome.Success -> Outcome.success(out.toByteArray())
+        }
+    }
+
+    override fun copy(path: String, maxBytes: Long, cancelled: () -> Boolean, sink: (ByteArray, Int) -> Unit): Outcome<Long> {
         val p = when (val r = resolve(path)) {
             is Outcome.Failure -> return r
             is Outcome.Success -> r.value
@@ -77,10 +87,8 @@ class LocalTree(private val root: Path, private val hidden: (String) -> Boolean 
             when {
                 !a.isRegularFile -> Outcome.failure(DiagCode.VALUE_INVALID, "не файл", path)
                 a.size() > maxBytes -> Outcome.failure(DiagCode.VALUE_INVALID, "файл больше ${maxBytes / 1024} КиБ", path)
-                else -> {
-                    val bytes = Files.newInputStream(p, LinkOption.NOFOLLOW_LINKS).use { FileTrees.readLimited(it, maxBytes) }
-                    if (bytes == null) Outcome.failure(DiagCode.VALUE_INVALID, "файл больше ${maxBytes / 1024} КиБ", path)
-                    else Outcome.success(bytes)
+                else -> Files.newInputStream(p, LinkOption.NOFOLLOW_LINKS).use { input ->
+                    FileTrees.copyStream(input, maxBytes, cancelled, path, sink)
                 }
             }
         } catch (e: IOException) {
@@ -88,7 +96,9 @@ class LocalTree(private val root: Path, private val hidden: (String) -> Boolean 
         }
     }
 
-    override fun write(path: String, bytes: ByteArray): Outcome<FileMeta> {
+    override fun write(path: String, bytes: ByteArray): Outcome<FileMeta> = writeFrom(path, bytes.inputStream())
+
+    override fun writeFrom(path: String, input: InputStream): Outcome<FileMeta> {
         if (path.isEmpty()) return Outcome.failure(DiagCode.VALUE_INVALID, "путь пуст", path)
         val p = when (val r = resolve(path, leafMayBeMissing = true)) {
             is Outcome.Failure -> return r
@@ -105,7 +115,8 @@ class LocalTree(private val root: Path, private val hidden: (String) -> Boolean 
             // На месте временного файла может стоять ссылка из репозитория (или остаток прошлой
             // записи): убирается сама запись каталога, не цель ссылки, а файл создаётся заново
             // без перехода по ссылкам (CREATE_NEW) — запись не уходит за корень дерева.
-            vfs.writeFresh(tmp, bytes)
+            vfs.delete(tmp)
+            vfs.openNew(tmp).use { output -> input.copyTo(output) }
             if (permissions != null) {
                 Files.getFileAttributeView(root.resolve(tmp), java.nio.file.attribute.PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)?.setPermissions(permissions)
             }

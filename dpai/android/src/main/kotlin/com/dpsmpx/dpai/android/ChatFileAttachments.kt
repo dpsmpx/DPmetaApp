@@ -33,8 +33,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dpsmpx.dpai.chatui.ChatAttachmentSource
-import com.dpsmpx.dpai.chatui.readChatDocument
 import com.dpsmpx.dpai.chatui.ChatDocument
+import com.dpsmpx.dpai.chatui.readChatDocument
+import com.dpsmpx.dpai.chatui.withChatDocument
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.result.map
@@ -46,6 +47,7 @@ import com.dpsmpx.dpai.providers.ApiChatOptions
 import com.dpsmpx.dpai.providers.ChatImage
 import com.dpsmpx.dpai.providers.ChatPdf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -184,7 +186,7 @@ internal fun chatQuestion(text: String, images: List<ChatImage>, pdfs: List<Chat
 internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: (() -> Outcome<ChatProjectFiles>)? = null,
                                     imageTypes: Set<String> = emptySet(), allowPdf: Boolean = false,
                                     allowProjectReferences: Boolean = false,
-                                    copyDevice: ((ChatProjectFiles, ChatDocument, List<ChatFileAttachments.Entry>) -> Outcome<ChatFileAttachments.Entry>)? = null): ChatFileAttachments {
+                                    copyDevice: ((ChatProjectFiles, CliImportFile, List<ChatFileAttachments.Entry>, () -> Boolean) -> Outcome<ChatFileAttachments.Entry>)? = null): ChatFileAttachments {
     val state = remember(key, limit) { ChatFileAttachments(limit) }
     state.resolve = resolveProject
     val context = LocalContext.current.applicationContext
@@ -259,7 +261,12 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
             try {
                 val existing = state.files
                 state.add(withContext(Dispatchers.IO) {
-                    readChatDocument(context, uri, CLI_DEVICE_IMPORT_BYTES).then { file -> copyDevice(expected, file, existing) }
+                    val cancelled = { !isActive }
+                    withChatDocument(context, uri) { name, input ->
+                        stageCliDeviceFile(context.cacheDir, name, input, cancelled) { file ->
+                            copyDevice(expected, file, existing, cancelled)
+                        }
+                    }
                 })
             } finally { state.reading = false }
         }

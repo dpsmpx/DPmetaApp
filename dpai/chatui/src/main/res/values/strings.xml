@@ -93,5 +93,5 @@
     <string name="chat_access_cli">Проект привязан к задаче. Доступ к файлам и командам определяют исполнитель и настройки задачи.</string>
     <string name="chat_access_pult">Доступно чтение срезов проектов и приложенных снимков файлов.</string>
     <string name="chat_attachment_copy_device">Скопировать файл в рабочее дерево</string>
-    <string name="chat_attachment_copy_device_hint">До 8 МиБ, только в свободное дерево. Копия остаётся на target после удаления ссылки из черновика и может попасть в Git.</string>
+    <string name="chat_attachment_copy_device_hint">До 64 МиБ, только в свободное дерево. Копия остаётся на target после удаления ссылки из черновика и может попасть в Git.</string>
 </resources>

@@ -11,6 +11,7 @@ import com.dpsmpx.dpai.core.result.then
 import com.dpsmpx.dpai.files.ChatAttachments
 import com.dpsmpx.dpai.files.FileTrees
 import java.io.IOException
+import java.io.InputStream
 
 data class ChatTextDocument(val name: String, val text: String)
 data class ChatDocument(val name: String, val bytes: ByteArray)
@@ -23,21 +24,30 @@ fun readChatTextDocument(context: Context, uri: Uri): Outcome<ChatTextDocument> 
     }
 
 @WorkerThread
-fun readChatDocument(context: Context, uri: Uri, max: Long): Outcome<ChatDocument> {
+fun readChatDocument(context: Context, uri: Uri, max: Long): Outcome<ChatDocument> = withChatDocument(context, uri) { name, input ->
+    val bytes = FileTrees.readLimited(input, max)
+        ?: return@withChatDocument Outcome.failure(DiagCode.VALUE_INVALID, "файл больше ${max / 1024} КиБ", name)
+    Outcome.success(ChatDocument(name, bytes))
+}
+
+/** Доступ SAF и время жизни потока одинаковы для снимка и копирования файла. */
+@WorkerThread
+fun <T> withChatDocument(context: Context, uri: Uri, use: (String, InputStream) -> Outcome<T>): Outcome<T> {
     val name = try {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
     } catch (_: SecurityException) { null }
     catch (_: IllegalArgumentException) { null }
     val label = name.orEmpty().filterNot(Char::isISOControl).take(255).ifBlank { "файл" }
-    val bytes = try {
-        context.contentResolver.openInputStream(uri)?.use { FileTrees.readLimited(it, max) }
+    return try {
+        val input = context.contentResolver.openInputStream(uri)
+            ?: return Outcome.failure(DiagCode.VALUE_INVALID, "файл недоступен", label)
+        input.use { use(label, it) }
     } catch (e: IOException) {
-        return Outcome.failure(DiagCode.STORAGE_IO_FAILED, "не прочитан: ${e.javaClass.simpleName}", label)
+        Outcome.failure(DiagCode.STORAGE_IO_FAILED, "не прочитан: ${e.javaClass.simpleName}", label)
     } catch (e: SecurityException) {
-        return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "нет доступа: ${e.javaClass.simpleName}", label)
+        Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "нет доступа: ${e.javaClass.simpleName}", label)
     } catch (_: IllegalArgumentException) {
-        return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "адрес файла недоступен", label)
-    } ?: return Outcome.failure(DiagCode.VALUE_INVALID, "файл недоступен или больше ${max / 1024} КиБ", label)
-    return Outcome.success(ChatDocument(label, bytes))
+        Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "адрес файла недоступен", label)
+    }
 }

@@ -45,14 +45,15 @@ internal data class ChatProjectFiles(val project: ProjectEntry, val target: Targ
 
     /** Явный перенос только под блокировкой записи исходной сессии. */
     fun importDevice(context: Context, model: DemoModel, session: SessionId, task: TaskId,
-                     file: com.dpsmpx.dpai.chatui.ChatDocument, existing: List<ChatFileAttachments.Entry>): Outcome<ChatFileAttachments.Entry> =
+                     file: CliImportFile, existing: List<ChatFileAttachments.Entry>,
+                     cancelled: () -> Boolean): Outcome<ChatFileAttachments.Entry> =
         model.workspaceAccess(project, location, true) {
             when (val current = Companion.session(context, model, session, task)) {
                 is Outcome.Failure -> current
                 is Outcome.Success -> if (current.value.revision != revision) {
                     Outcome.failure(DiagCode.STATE_CONFLICT, "проект, target или профиль изменились; выберите файл заново")
                 } else open(context, writable = true) { tree ->
-                    copyCliDeviceFile(this, tree, file, cliDeviceImportFolder(), existing)
+                    copyCliDeviceFile(this, tree, file, cliDeviceImportFolder(), existing, cancelled)
                 }
             }
         }

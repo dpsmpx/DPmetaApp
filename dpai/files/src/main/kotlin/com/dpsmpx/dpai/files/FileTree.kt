@@ -29,6 +29,15 @@ interface FileTree {
     /** Записать файл, создав недостающие каталоги; итог — сведения о записанном. */
     fun write(path: String, bytes: ByteArray): Outcome<FileMeta>
 
+    /** Записать поток во временный файл перед заменой. Поток закрывает вызывающий. */
+    fun writeFrom(path: String, input: InputStream): Outcome<FileMeta> =
+        Outcome.failure(DiagCode.UNSUPPORTED, "потоковая запись недоступна", path)
+
+    /** Прочитать файл кусками, с пределом на фактическое число байт. */
+    fun copy(path: String, maxBytes: Long, cancelled: () -> Boolean = { false },
+             sink: (ByteArray, Int) -> Unit): Outcome<Long> =
+        Outcome.failure(DiagCode.UNSUPPORTED, "потоковое чтение недоступно", path)
+
     fun delete(path: String): Outcome<Unit>
 }
 
@@ -42,6 +51,21 @@ object FileTrees {
             if (count < 0) return out.toByteArray()
             if (out.size().toLong() + count > max) return null
             out.write(buffer, 0, count)
+        }
+    }
+
+    /** Чтение и запись одного куска завершаются до повторного использования буфера. */
+    fun copyStream(input: InputStream, maxBytes: Long, cancelled: () -> Boolean, subject: String,
+                   sink: (ByteArray, Int) -> Unit): Outcome<Long> {
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            if (cancelled()) return Outcome.failure(DiagCode.CANCELLED_BY_USER, "копирование отменено", subject)
+            val n = input.read(buffer)
+            if (n < 0) return Outcome.success(total)
+            if (n > maxBytes - total) return Outcome.failure(DiagCode.VALUE_INVALID, "файл больше ${maxBytes / 1024} КиБ", subject)
+            sink(buffer, n)
+            total += n
         }
     }
 

@@ -5,6 +5,7 @@ import com.dpsmpx.dpai.contexts.ContextProfile
 import com.dpsmpx.dpai.core.clock.ManualClock
 import com.dpsmpx.dpai.core.clock.RandomSource
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.hashing.Hashing
 import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.result.Outcome
@@ -12,6 +13,7 @@ import com.dpsmpx.dpai.execution.target.TargetPlatform
 import com.dpsmpx.dpai.ui.ProjectEntry
 import com.dpsmpx.dpai.ui.TargetEntry
 import com.dpsmpx.dpai.ui.WorkspaceLocation
+import java.io.InputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -114,30 +116,35 @@ class ChatFileAttachmentsTest {
                 Outcome.success(imported.keys.map { it.substringBefore('/') }.distinct().map {
                     com.dpsmpx.dpai.files.FileEntry(it, true, 0, 1)
                 })
-            override fun read(path: String, maxBytes: Long): Outcome<ByteArray> {
+            override fun read(path: String, maxBytes: Long): Outcome<ByteArray> = error("импорт читает потоком")
+            override fun copy(path: String, maxBytes: Long, cancelled: () -> Boolean, sink: (ByteArray, Int) -> Unit): Outcome<Long> {
                 val bytes = imported.getValue(path)
                 assertEquals(bytes.size.toLong(), maxBytes)
-                return Outcome.success(bytes.copyOf())
+                sink(bytes, bytes.size)
+                return Outcome.success(bytes.size.toLong())
             }
-            override fun write(path: String, bytes: ByteArray): Outcome<com.dpsmpx.dpai.files.FileMeta> {
-                imported[path] = bytes.copyOf()
+            override fun write(path: String, bytes: ByteArray): Outcome<com.dpsmpx.dpai.files.FileMeta> = error("импорт пишет потоком")
+            override fun writeFrom(path: String, input: InputStream): Outcome<com.dpsmpx.dpai.files.FileMeta> {
+                val bytes = input.readBytes()
+                imported[path] = bytes
                 return Outcome.success(com.dpsmpx.dpai.files.FileMeta(bytes.size.toLong(), 1))
             }
             override fun delete(path: String): Outcome<Unit> = error("импорт не удаляет файлы")
         }
-        val binary = com.dpsmpx.dpai.chatui.ChatDocument("data.bin", byteArrayOf(0, 1, -1))
+        val bytes = byteArrayOf(0, 1, -1)
+        val binary = CliImportFile("data.bin", bytes.size.toLong(), Hashing.sha256(bytes), bytes::inputStream)
         val folder = "dpai-chat-import-test"
         val copied = copyCliDeviceFile(place, destination, binary, folder, emptyList()).valueOrNull()!!
         assertEquals("$folder/data.bin", copied.name)
         assertTrue(copied.reference)
         assertEquals(place.revision, copied.projectRevision)
-        assertTrue(imported.getValue(copied.name).contentEquals(binary.bytes))
+        assertTrue(imported.getValue(copied.name).contentEquals(bytes))
         assertIs<Outcome.Failure>(copyCliDeviceFile(place, destination, binary, folder, emptyList()))
         assertIs<Outcome.Failure>(copyCliDeviceFile(scoped, destination, binary, "dpai-chat-import-other", emptyList()))
         for (invalid in listOf("../bad", ".env", "private.key", "a/b")) {
             assertIs<Outcome.Failure>(copyCliDeviceFile(place, destination, binary.copy(name = invalid), "dpai-chat-import-other", emptyList()))
         }
-        assertIs<Outcome.Failure>(copyCliDeviceFile(place, destination, binary.copy(bytes = ByteArray(CLI_DEVICE_IMPORT_BYTES.toInt() + 1)), "dpai-chat-import-other", emptyList()))
+        assertIs<Outcome.Failure>(copyCliDeviceFile(place, destination, binary.copy(size = CLI_DEVICE_IMPORT_BYTES + 1), "dpai-chat-import-other", emptyList()))
         assertIs<Outcome.Failure>(copyCliDeviceFile(place, destination, binary, "dpai-chat-import-other",
             listOf(ChatFileAttachments.Entry("old.txt", "a".repeat(2000)))))
         assertEquals(1, imported.size)
