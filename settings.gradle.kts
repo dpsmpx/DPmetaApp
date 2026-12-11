@@ -29,22 +29,31 @@ dependencyResolutionManagement {
                 includeGroupByRegex("""com\.google\.(android|testing)\..*""")
             }
         }
-        // Большие артефакты JVM-снимков с отдельного зеркала Maven Central:
-        // образ Android и нативная библиотека графики Robolectric.
-        // Версии и SHA-256 по-прежнему задаёт реестр проверки Gradle.
-        exclusiveContent {
-            forRepository {
-                maven {
-                    name = "RobolectricImage"
-                    url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+        // UI-режим разрешает весь classpath корневой сборки через то же
+        // зеркало Maven Central, что и образ Robolectric. Иначе 429 на
+        // JUnit/POM отключает MavenRepo и блокирует даже другие артефакты.
+        // Обычные сборки, включённый dpai и pluginManagement не меняются.
+        // URL зеркала фиксирован; версии и SHA-256 остаются закреплёнными.
+        if (providers.gradleProperty("dpmeta.screenshots").isPresent) {
+            maven {
+                name = "RobolectricImage"
+                url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+            }
+        } else {
+            exclusiveContent {
+                forRepository {
+                    maven {
+                        name = "RobolectricImage"
+                        url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+                    }
+                }
+                filter {
+                    includeModule("org.robolectric", "android-all-instrumented")
+                    includeModule("org.robolectric", "nativeruntime-dist-compat")
                 }
             }
-            filter {
-                includeModule("org.robolectric", "android-all-instrumented")
-                includeModule("org.robolectric", "nativeruntime-dist-compat")
-            }
+            mavenCentral()
         }
-        mavenCentral()
     }
     versionCatalogs {
         create("libs") { from(files("dpai/gradle/libs.versions.toml")) }

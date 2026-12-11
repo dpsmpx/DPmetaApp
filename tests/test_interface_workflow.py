@@ -28,12 +28,15 @@ class InterfaceWorkflowTest(unittest.TestCase):
         root = Path(temp.name)
         (root / "tools").mkdir()
         (root / "tools/prepare-screenshots.py").write_text(
-            "import os, sys\nsys.exit(int(os.environ.get('PREPARE_EXIT', '0')))\n", encoding="utf-8")
+            "import os, sys\nassert '--offline-first' in sys.argv\n"
+            "sys.exit(int(os.environ.get('PREPARE_EXIT', '0')))\n", encoding="utf-8")
         gradlew = root / "gradlew"
         gradlew.write_text(f"#!{sys.executable}\n" + '''
 import os
 from pathlib import Path
 import sys
+assert "--offline" in sys.argv, "UI tests must not resolve dependencies online"
+assert "-Pdpmeta.screenshots" in sys.argv
 cases = [sys.argv[index + 1].rsplit(".", 1)[-1] for index, value in enumerate(sys.argv) if value == "--tests"]
 out = Path(os.environ["GITHUB_WORKSPACE"]) / "build/interface-screenshots"
 reports = Path("shell/build/test-results/testDebugUnitTest")
@@ -64,6 +67,28 @@ sys.exit(exit_code)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("image_ready=true\n", outputs)
         self.assertEqual(calls.splitlines(), ["AppearanceTest", "NotificationPolicyTest", "ScreenshotsTest"])
+
+    def test_dependency_cache_is_saved_only_after_both_verified_checks(self):
+        workflow = (ROOT / ".github/workflows/apk.yml").read_text(encoding="utf-8")
+        start = workflow.index("      - name: Save verified Gradle dependencies")
+        end = workflow.index("\n      - name:", start + 1)
+        save = workflow[start:end]
+        self.assertGreater(start, workflow.index("      - name: Verify interface themes and render screens"))
+        self.assertIn("steps.strict.outcome == 'success'", save)
+        self.assertIn("steps.interface.outcome == 'success'", save)
+        self.assertNotIn("configuration-cache", save)
+        self.assertIn("cache-primary-key", save)
+
+    def test_ui_repository_is_fixed_and_regular_build_keeps_central(self):
+        settings = (ROOT / "settings.gradle.kts").read_text(encoding="utf-8")
+        start = settings.index('if (providers.gradleProperty("dpmeta.screenshots").isPresent)')
+        end = settings.index("    versionCatalogs", start)
+        repositories = settings[start:end]
+        ui, regular = repositories.split("} else {", 1)
+        self.assertIn("https://maven-central.storage-download.googleapis.com/maven2/", ui)
+        self.assertNotIn("mavenCentral()", ui)
+        self.assertIn("mavenCentral()", regular)
+        self.assertIn('includeModule("org.robolectric", "android-all-instrumented")', regular)
 
     def test_preparation_failure_prevents_cache_signal_and_tests(self):
         result, outputs, calls = self.run_step(PREPARE_EXIT=2)

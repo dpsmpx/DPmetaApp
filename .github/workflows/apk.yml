@@ -78,9 +78,9 @@ jobs:
             !~/.gradle/caches/modules-2/files-2.1/org.robolectric/android-all-instrumented
             !~/.gradle/caches/modules-2/files-2.1/org.robolectric/nativeruntime-dist-compat
           key: gradle-verified-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/gradle/wrapper/gradle-wrapper.properties', '**/gradle/verification-metadata.xml', '**/gradle/libs.versions.toml', '**/settings.gradle.kts', '**/build.gradle.kts', '**/gradle.properties') }}
-          # Migration: reuse verified v1 files/metadata; that cache was saved
-          # before UI preparation and cannot be extended under its old key.
-          # Gradle still verifies all restored artifacts against pinned checksums.
+          # Reuse the last known verified dependency cache during migration.
+          # The fixed UI mirror can reuse content-addressed files; its metadata
+          # is stored by a successful v2 run. Verification stays strict.
           restore-keys: |
             gradle-verified-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/gradle/wrapper/gradle-wrapper.properties', '**/gradle/verification-metadata.xml', '**/gradle/libs.versions.toml', '**/settings.gradle.kts', '**/build.gradle.kts', '**/gradle.properties') }}
             gradle-verified-v1-Linux-X64-baf4dc5bcd3212d13163d104eefb8935552b1714f0dfd5f71763add63e42e017
