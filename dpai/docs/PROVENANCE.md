@@ -115,6 +115,8 @@ AGP 9.4.1 берёт по умолчанию; Apache-2.0 и другие сво�
 | Файл | SHA-256 | Откуда |
 |---|---|---|
 | `gradle/wrapper/gradle-wrapper.jar` | `238e777fcddd7e34f9708186085def2abd6e08e658505b38718d79d74c21abd5` | Gradle 9.8.0, §3 |
+| `providers/src/test/resources/chat-images/static.heic` | `0d5c930fa558e7a17f5bda6758c85ab175bdc4ededba2f2c9ae8fa1fd7fec494` | Однотонное изображение RGB 16×16 сгенерировано Pillow 13.0.0 и pillow-heif 1.9.0. Только JVM-тесты. |
+| `providers/src/test/resources/chat-images/static.heif` | `498af9002d02644afa6c2155426a368ff0c1a3123a437eed1f5d3ba4bdb68bb7` | То же изображение с общим профилем `mif1` в `ftyp`. Только JVM-тесты. |
 
 Загружаемые сборкой приложения для Linux-среды (D-75, D-115; прежде —
 пробника B2, D-80) — в репозитории их нет: задача `linuxFiles` в
