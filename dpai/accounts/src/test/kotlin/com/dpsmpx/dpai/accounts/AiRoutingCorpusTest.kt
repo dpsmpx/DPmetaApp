@@ -23,8 +23,9 @@ class AiRoutingCorpusTest {
         val profiles = ApiProfileBook.fromJson(raw).valueOrNull()!!
         assertEquals(ModelCapabilities.binding(profiles.single()), profiles.single().capabilities!!.binding)
         assertEquals(null, profiles.single().customEfforts)
+        assertEquals(null, profiles.single().customAttachments)
         val migrated = ApiProfileBook.toJson(profiles)
-        assertEquals(com.dpsmpx.dpai.core.serialization.JsonNumber.of(4), migrated["version"])
+        assertEquals(com.dpsmpx.dpai.core.serialization.JsonNumber.of(5), migrated["version"])
         assertEquals(profiles, ApiProfileBook.fromJson(migrated).valueOrNull())
     }
 }
