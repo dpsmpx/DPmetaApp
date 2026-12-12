@@ -88,6 +88,7 @@
     <string name="chat_attachment_text_only">UTF-8, UTF-16 and UTF-32 (with BOM for UTF-16/32) text files are supported. Selected text will be added to the message.</string>
     <string name="chat_attachment_project">From project</string>
     <string name="chat_attachment_device">From device</string>
+    <string name="chat_attachment_image_hint">Up to 2 MiB per image and 4 MiB total including PDFs. BMP and still AVIF are converted to PNG on this device when a decoder is available.</string>
     <string name="chat_attachment_image">Images</string>
     <string name="chat_attachment_pdf">PDF documents</string>
     <string name="chat_access_cli">The task sets the project. The executor and task settings govern file and command access.</string>

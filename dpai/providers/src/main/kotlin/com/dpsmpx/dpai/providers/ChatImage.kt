@@ -17,7 +17,7 @@ class ChatImage private constructor(
     internal val anthropicTokens: Long get() = ((width + 27) / 28L) * ((height + 27) / 28L)
 
     companion object {
-        const val MAX_BYTES = 1024 * 1024
+        const val MAX_BYTES = 2 * 1024 * 1024
         const val MAX_EDGE = 2560
         const val WEBP = "image/webp"
         const val GIF = "image/gif"
@@ -35,7 +35,7 @@ class ChatImage private constructor(
                 return Outcome.failure(DiagCode.VALUE_INVALID, "некорректное имя изображения")
             }
             if (bytes.size > MAX_BYTES || width > MAX_EDGE || height > MAX_EDGE) {
-                return Outcome.failure(DiagCode.VALUE_INVALID, "уменьшите изображение до 1 МиБ и до $MAX_EDGE пикселей по каждой стороне")
+                return Outcome.failure(DiagCode.VALUE_INVALID, "уменьшите изображение до ${MAX_BYTES / (1024 * 1024)} МиБ и до $MAX_EDGE пикселей по каждой стороне")
             }
             val type = mediaType ?: return unsupported()
             val valid = when (type) {

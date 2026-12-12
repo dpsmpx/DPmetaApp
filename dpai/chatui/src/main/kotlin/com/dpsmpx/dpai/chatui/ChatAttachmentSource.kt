@@ -17,7 +17,10 @@ fun ChatAttachmentSource(onProject: (() -> Unit)?, onDevice: () -> Unit, onDismi
         text = {
             Column {
                 Text(stringResource(R.string.chat_attachment_text_only))
-                onImage?.let { TextButton(onClick = it) { Text(stringResource(R.string.chat_attachment_image)) } }
+                onImage?.let {
+                    TextButton(onClick = it) { Text(stringResource(R.string.chat_attachment_image)) }
+                    Text(stringResource(R.string.chat_attachment_image_hint))
+                }
                 onPdf?.let { TextButton(onClick = it) { Text(stringResource(R.string.chat_attachment_pdf)) } }
                 onCopyDevice?.let {
                     TextButton(onClick = it) { Text(stringResource(R.string.chat_attachment_copy_device)) }

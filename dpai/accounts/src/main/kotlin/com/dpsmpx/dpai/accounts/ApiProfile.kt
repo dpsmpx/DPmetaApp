@@ -88,10 +88,12 @@ data class CustomEfforts(val binding: String, val levels: List<String>) {
 }
 
 /** Явное согласие на wire-формат вложений и локальный резерв токенов, не измерение провайдера. */
-data class CustomAttachments(val binding: String, val imageTokens: Int?, val pdfPageTokens: Int?) {
+data class CustomAttachments(val binding: String, val imageTokens: Int?, val pdfPageTokens: Int?,
+                             val webp: Boolean = false, val gif: Boolean = false) {
     init {
         require(binding.matches(Regex("[0-9a-f]{64}")))
         require(imageTokens != null || pdfPageTokens != null)
+        require(imageTokens != null || (!webp && !gif))
         require(imageTokens == null || imageTokens in 1..MAX_TOKENS)
         require(pdfPageTokens == null || pdfPageTokens in 1..MAX_TOKENS)
     }
@@ -100,6 +102,8 @@ data class CustomAttachments(val binding: String, val imageTokens: Int?, val pdf
 
     fun json(): JsonObject = JsonObject.of("binding" to JsonString(binding)).let { base ->
         JsonObject(base.fields + listOfNotNull(
+            if (webp) "webp" to JsonBool(true) else null,
+            if (gif) "gif" to JsonBool(true) else null,
             imageTokens?.let { "imageTokens" to JsonNumber.of(it) },
             pdfPageTokens?.let { "pdfPageTokens" to JsonNumber.of(it) },
         ).toMap())
@@ -108,9 +112,12 @@ data class CustomAttachments(val binding: String, val imageTokens: Int?, val pdf
     companion object {
         const val MAX_TOKENS = 1_000_000
 
-        fun read(raw: JsonValue): CustomAttachments? {
+        fun read(raw: JsonValue, version: Int): CustomAttachments? {
             val obj = raw as? JsonObject ?: return null
-            if (obj.fields.keys.any { it !in setOf("binding", "imageTokens", "pdfPageTokens") }) return null
+            val fields = setOf("binding", "imageTokens", "pdfPageTokens")
+            val allowed = if (version >= 5) fields + setOf("webp", "gif") else fields
+            if (obj.fields.keys.any { it !in allowed }) return null
+            fun flag(key: String) = key in obj.fields && (obj[key] as JsonBool).value
             val binding = (obj["binding"] as? JsonString)?.value ?: return null
             fun count(key: String): Int? {
                 if (key !in obj.fields) return null
@@ -118,7 +125,7 @@ data class CustomAttachments(val binding: String, val imageTokens: Int?, val pdf
                 require(n != null && n in 1L..MAX_TOKENS.toLong())
                 return n.toInt()
             }
-            return runCatching { CustomAttachments(binding, count("imageTokens"), count("pdfPageTokens")) }.getOrNull()
+            return runCatching { CustomAttachments(binding, count("imageTokens"), count("pdfPageTokens"), flag("webp"), flag("gif")) }.getOrNull()
         }
     }
 }
@@ -223,7 +230,7 @@ object ApiProfiles {
 /** Профили приложения — документ `dpai.api-profiles` (`docs/DATA_MODEL.md`); ключей в нём нет. */
 object ApiProfileBook {
     const val FORMAT = "dpai.api-profiles"
-    const val VERSION = 4
+    const val VERSION = 5
     const val MAX_PROFILES = 64
 
     fun toJson(profiles: List<ApiProfile>): JsonObject = JsonObject(
@@ -284,7 +291,7 @@ object ApiProfileBook {
                 CustomEfforts.read(raw) ?: null.also { d.error(DiagCode.VALUE_INVALID, "неверные уровни усилия", "$at.customEfforts") }
             } else null
             val customAttachments = if (version >= 4) p.raw("customAttachments", required = false)?.let { raw ->
-                CustomAttachments.read(raw) ?: null.also { d.error(DiagCode.VALUE_INVALID, "неверный резерв вложений", "$at.customAttachments") }
+                CustomAttachments.read(raw, version) ?: null.also { d.error(DiagCode.VALUE_INVALID, "неверный резерв вложений", "$at.customAttachments") }
             } else null
             p.finish()
             if (id == null || name == null || kind == null || baseUrl == null || model == null || custom == null) {

@@ -8,7 +8,7 @@ import java.util.Base64
 class ChatPdf private constructor(val name: String, val pages: Int, val base64: String) {
     companion object {
         const val MEDIA_TYPE = "application/pdf"
-        const val MAX_BYTES = 2 * 1024 * 1024
+        const val MAX_BYTES = ApiChatOptions.MAX_BINARY_BYTES.toInt()
         const val MAX_PAGES = 16
         private const val MAX_BASE64 = 4 * ((MAX_BYTES + 2) / 3)
         private val signature = "%PDF-".toByteArray(Charsets.US_ASCII)

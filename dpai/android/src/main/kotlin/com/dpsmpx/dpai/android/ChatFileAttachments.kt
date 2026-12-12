@@ -193,6 +193,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val maxFiles = pluralStringResource(R.plurals.chat_attachment_max_files, ChatAttachments.MAX_FILES, ChatAttachments.MAX_FILES)
+    val pickerTypes = if ("image/png" in imageTypes) imageTypes + convertibleImages else imageTypes
     val imageNotSupported = stringResource(R.string.chat_image_model_required)
     val pdfNotSupported = stringResource(R.string.chat_pdf_model_required)
     var chooseSource by remember(key) { mutableStateOf(false) }
@@ -204,7 +205,11 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                 val errors = mutableListOf<String>()
                 state.error = null
                 val limit = ChatAttachments.MAX_FILES + ApiChatOptions.MAX_BINARY_ATTACHMENTS
-                val maxBytes = if (allowPdf) ChatPdf.MAX_BYTES else ChatImage.MAX_BYTES
+                val maxBytes = when {
+                    allowPdf -> ChatPdf.MAX_BYTES
+                    imageTypes.isNotEmpty() -> ChatImage.MAX_BYTES
+                    else -> ChatAttachments.MAX_BYTES.toInt()
+                }
                 for (uri in uris.take(limit)) {
                     val picked = withContext(Dispatchers.IO) {
                         val declared = runCatching { context.contentResolver.getType(uri) }.getOrNull()
@@ -216,9 +221,9 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                         is Outcome.Failure -> { errors += picked.diagnostics.first().message; continue }
                         is Outcome.Success -> picked.value
                     }
-                    if (type != null && type in ChatImage.mediaTypes) {
+                    if (type != null && (type in ChatImage.mediaTypes || type in convertibleImages)) {
                         when {
-                            type !in imageTypes -> errors += imageNotSupported
+                            type !in pickerTypes -> errors += imageNotSupported
                             else -> {
                                 val decoded = withContext(Dispatchers.IO) { readChatImage(file, type) }
                                 state.addImage(decoded)
@@ -289,7 +294,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
         onProject = resolveProject?.let { { chooseSource = false; chooseProject = true } },
         onDevice = { chooseSource = false; device() },
         onDismiss = { chooseSource = false },
-        onImage = if (imageTypes.isNotEmpty()) ({ chooseSource = false; launcher.launch(imageTypes.toTypedArray()) }) else null,
+        onImage = if (imageTypes.isNotEmpty()) ({ chooseSource = false; launcher.launch(pickerTypes.toTypedArray()) }) else null,
         onPdf = if (allowPdf) ({ chooseSource = false; launcher.launch(arrayOf(ChatPdf.MEDIA_TYPE)) }) else null,
         onCopyDevice = copyDevice?.let { { chooseSource = false; pickImport() } },
     )
@@ -340,6 +345,9 @@ internal fun verifyChatReferences(context: Context, place: ChatProjectFiles, ent
     }
 
 private fun readChatImage(file: ChatDocument, detectedType: String): Outcome<ChatImage> {
+    if (file.bytes.size > ChatImage.MAX_BYTES)
+        return Outcome.failure(DiagCode.VALUE_INVALID, "изображение больше ${ChatImage.MAX_BYTES shr 20} МиБ")
+    if (detectedType in convertibleImages) return convertChatImage(file, detectedType)
     val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(file.bytes, 0, file.bytes.size, dimensions)
     val type = detectedType.takeIf { Heif.matchesMime(it, dimensions.outMimeType) }

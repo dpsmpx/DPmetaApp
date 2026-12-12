@@ -94,8 +94,23 @@ class ApiProfileCodecTest {
             configured.copy(id = id2), configured.copy(baseUrl = ApiPresets.OPENAI_BASE_URL))) {
             assertIs<Outcome.Failure>(ApiProfileBook.fromJson(ApiProfileBook.toJson(listOf(changed))))
         }
-        val old = ApiProfileBook.toJson(listOf(base)).toString().replace("\"version\":4", "\"version\":3")
+        val old = ApiProfileBook.toJson(listOf(base)).toString().replace("\"version\":${ApiProfileBook.VERSION}", "\"version\":3")
         assertNull(ApiProfileBook.fromJson(JsonParser().parse(old).valueOrNull()!!).valueOrNull()!!.single().customAttachments)
+    }
+
+    @Test
+    fun formatsAreExplicitAndV4RemainsRestricted() {
+        val base = form(ProviderKind.OPENAI_COMPATIBLE, "https://llm.example/v1", custom = true).valueOrNull()!!
+        val formats = CustomAttachments(ModelCapabilities.binding(base), 800, null)
+        fun json(config: CustomAttachments) = ApiProfileBook.toJson(listOf(base.copy(customAttachments = config))).toString()
+        fun read(data: String) = ApiProfileBook.fromJson(JsonParser().parse(data).valueOrNull()!!)
+        fun old(data: String) = data.replace("\"version\":5", "\"version\":4")
+        assertEquals(formats, read(old(json(formats))).valueOrNull()!!.single().customAttachments)
+        val enabled = formats.copy(webp = true, gif = true)
+        assertEquals(enabled, read(json(enabled)).valueOrNull()!!.single().customAttachments)
+        assertIs<Outcome.Failure>(read(old(json(enabled))))
+        assertIs<Outcome.Failure>(read(json(enabled).replace("\"gif\":true", "\"gif\":1")))
+        kotlin.test.assertFailsWith<IllegalArgumentException> { enabled.copy(imageTokens = null, pdfPageTokens = 800) }
     }
 
     @Test

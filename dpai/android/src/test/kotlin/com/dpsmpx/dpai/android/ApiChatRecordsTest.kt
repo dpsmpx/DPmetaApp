@@ -99,7 +99,7 @@ class ApiChatRecordsTest {
 
     @Test fun imageOnlyMessageSurvivesRestartInEncryptedQueue() {
         val image = ChatImage.fromBytes("private-image.jpg", "image/jpeg", 1080, 2400,
-            byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0x01)).valueOrNull()!!
+            byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0x01).copyOf(ChatImage.MAX_BYTES)).valueOrNull()!!
         val visual = message.copy(question = "", text = chatQuestion("", image), attachments = emptyList(),
             model = "claude-sonnet-5-5", image = image)
         val encrypted = store().seal(chat.id, visual).valueOrNull()!!
@@ -143,7 +143,12 @@ class ApiChatRecordsTest {
         assertIs<Outcome.Success<Unit>>(store().write(listOf(chat), mapOf(chat.id to encrypted)))
         val restarted = store()
         val saved = restarted.read().valueOrNull()!!
-        val restored = restarted.open(chat.id, saved.queued.getValue(chat.id)).valueOrNull()!!
+        val more = List(2) { chat.copy(id = ids.next(IdKinds.CORRELATION)) }
+        val tooMany = saved.queued + more.associate { it.id to restarted.seal(it.id, document).valueOrNull()!! }
+        assertEquals(DiagCode.JSON_TOO_LARGE, restarted.write(saved.chats + more, tooMany).errors.single().code)
+        val preserved = store().read().valueOrNull()!!
+        assertEquals(saved, preserved)
+        val restored = restarted.open(chat.id, preserved.queued.getValue(chat.id)).valueOrNull()!!
         assertEquals(document.copy(pdf = null), restored.copy(pdf = null))
         assertEquals(pdf.name, restored.pdf?.name)
         assertEquals(pdf.pages, restored.pdf?.pages)

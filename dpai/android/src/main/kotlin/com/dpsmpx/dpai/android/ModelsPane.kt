@@ -325,6 +325,9 @@ internal fun ProfileDialog(
     var imageReserve by remember(effortBinding) {
         mutableStateOf(existing?.customAttachments?.takeIf { it.binding == effortBinding }?.imageTokens?.toString().orEmpty())
     }
+    val savedFormats = existing?.customAttachments?.takeIf { it.binding == effortBinding }
+    var webp by remember(effortBinding) { mutableStateOf(savedFormats?.webp == true) }
+    var gif by remember(effortBinding) { mutableStateOf(savedFormats?.gif == true) }
     var pdfReserve by remember(effortBinding) {
         mutableStateOf(existing?.customAttachments?.takeIf { it.binding == effortBinding }?.pdfPageTokens?.toString().orEmpty())
     }
@@ -342,7 +345,8 @@ internal fun ProfileDialog(
         }
         return Outcome.success(base.copy(
             customEfforts = effortBinding?.takeIf { effortLevels.isNotEmpty() }?.let { com.dpsmpx.dpai.accounts.CustomEfforts(it, effortLevels) },
-            customAttachments = effortBinding?.takeIf { image != null || pdf != null }?.let { com.dpsmpx.dpai.accounts.CustomAttachments(it, image, pdf) },
+            customAttachments = effortBinding?.takeIf { image != null || pdf != null }?.let { com.dpsmpx.dpai.accounts.CustomAttachments(
+                it, image, pdf, image != null && webp, image != null && gif) },
         ))
     }
 
@@ -444,6 +448,10 @@ internal fun ProfileDialog(
                     OutlinedTextField(imageReserve, { imageReserve = it.filter(Char::isDigit).take(7) },
                         label = { Text(androidx.compose.ui.res.stringResource(R.string.custom_image_reserve)) },
                         singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                    if (imageReserve.isNotBlank()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = webp, onClick = { webp = !webp }, label = { Text("WebP") })
+                        FilterChip(selected = gif, onClick = { gif = !gif }, label = { Text("GIF") })
+                    }
                     OutlinedTextField(pdfReserve, { pdfReserve = it.filter(Char::isDigit).take(7) },
                         label = { Text(androidx.compose.ui.res.stringResource(R.string.custom_pdf_reserve)) },
                         singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())

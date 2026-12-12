@@ -47,10 +47,16 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
                 else openAiImagePatchLimit(profile, model) != null || customAttachments(profile, model)?.imageTokens != null
         }
 
-        /** Дополнительные форматы только по документированному контракту официального API. */
+        /** Дополнительные форматы по контракту API или явному выбору для конкретного стороннего профиля. */
         fun imageTypes(profile: ApiProfile, model: String): Set<String> = when {
             !supportsImage(profile, model) -> emptySet()
-            profile.baseUrl == ApiPresets.XAI_BASE_URL || customAttachments(profile, model) != null -> ChatImage.basicTypes
+            profile.baseUrl == ApiPresets.XAI_BASE_URL -> ChatImage.basicTypes
+            customAttachments(profile, model) != null -> buildSet {
+                addAll(ChatImage.basicTypes)
+                val formats = requireNotNull(profile.customAttachments)
+                if (formats.webp) add(ChatImage.WEBP)
+                if (formats.gif) add(ChatImage.GIF)
+            }
             profile.kind == ProviderKind.GEMINI -> ChatImage.heifTypes
             else -> ChatImage.gifTypes
         }
@@ -95,7 +101,7 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
             request.pdfs.sumOf { it.pages * (estimatedPdfPageTokens(profile, request.model) ?: 0L) }
 
         const val MAX_BINARY_ATTACHMENTS = 4
-        const val MAX_BINARY_BYTES = 2L * 1024 * 1024
+        const val MAX_BINARY_BYTES = 4L * 1024 * 1024
 
         private fun decodedSize(base64: String): Long =
             base64.length.toLong() / 4 * 3 - if (base64.endsWith("==")) 2 else if (base64.endsWith("=")) 1 else 0
@@ -156,7 +162,7 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
             if (images.size.toLong() + pdfs.size > MAX_BINARY_ATTACHMENTS)
                 return Outcome.failure(DiagCode.VALUE_INVALID, "до $MAX_BINARY_ATTACHMENTS двоичных вложений за ход")
             if (images.sumOf { decodedSize(it.base64) } + pdfs.sumOf { decodedSize(it.base64) } > MAX_BINARY_BYTES)
-                return Outcome.failure(DiagCode.VALUE_INVALID, "суммарный размер вложений — до 2 МиБ")
+                return Outcome.failure(DiagCode.VALUE_INVALID, "суммарный размер вложений — до ${MAX_BINARY_BYTES / (1024 * 1024)} МиБ")
             if (pdfs.sumOf { it.pages } > ChatPdf.MAX_PAGES)
                 return Outcome.failure(DiagCode.VALUE_INVALID, "суммарно до ${ChatPdf.MAX_PAGES} страниц PDF")
             return null

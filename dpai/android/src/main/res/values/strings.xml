@@ -558,7 +558,7 @@
     <string name="custom_effort_title">Уровни рассуждения стороннего API</string>
     <string name="custom_effort_detail">Отметьте только уровни, которые поддерживает эта модель на этом сервере (параметр reasoning_effort). Без отметок используется настройка сервера.</string>
     <string name="custom_attachments_title">Вложения стороннего API</string>
-    <string name="custom_attachments_detail">Укажите резерв токенов только для поддерживаемого сервером формата Chat Completions. Пустое поле запрещает формат. Это оценка, а не измеренный расход.</string>
+    <string name="custom_attachments_detail">Укажите резерв токенов только для поддерживаемого сервером формата Chat Completions. Пустое поле запрещает формат. Это оценка, а не измеренный расход. Включайте WebP и GIF отдельно, если модель принимает статические файлы этих форматов.</string>
     <string name="custom_image_reserve">Токенов на изображение PNG/JPEG</string>
     <string name="custom_pdf_reserve">Токенов на страницу PDF</string>
     <string name="development_compile_database">База команд C/C++</string>

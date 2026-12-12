@@ -563,7 +563,7 @@
     <string name="custom_effort_title">Third-party API reasoning levels</string>
     <string name="custom_effort_detail">Select only the levels supported by this model on this server (reasoning_effort parameter). With none selected, the server default is used.</string>
     <string name="custom_attachments_title">Third-party API attachments</string>
-    <string name="custom_attachments_detail">Enter a token reserve only for a Chat Completions format supported by the server. An empty field disables the format. This is an estimate, not measured usage.</string>
+    <string name="custom_attachments_detail">Enter a token reserve only for a Chat Completions format supported by the server. An empty field disables the format. This is an estimate, not measured usage. Enable WebP and GIF individually if the model accepts still images in these formats.</string>
     <string name="custom_image_reserve">Tokens per PNG/JPEG image</string>
     <string name="custom_pdf_reserve">Tokens per PDF page</string>
     <string name="development_compile_database">C/C++ compilation database</string>

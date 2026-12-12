@@ -2,11 +2,12 @@ package com.dpsmpx.dpai.core.media
 
 /** Распознавание HEIF и проверка контейнера одиночного изображения ISO BMFF. */
 object Heif {
+    const val AVIF = "image/avif"
     const val HEIC = "image/heic"
     const val HEIF = "image/heif"
     val mediaTypes: Set<String> = setOf(HEIC, HEIF)
     private val hevcImageBrands = setOf("heic", "heix", "heim", "heis")
-    private val unsupportedBrands = setOf("msf1", "hevc", "hevx", "hevm", "hevs", "avif", "avis")
+    private val unsupportedBrands = setOf("msf1", "hevc", "hevx", "hevm", "hevs", "avis")
 
     fun matchesMime(detected: String, reported: String?): Boolean =
         detected == reported || (detected in mediaTypes && reported in mediaTypes)
@@ -40,16 +41,24 @@ object Heif {
     }
 
     private fun typeFromBrands(bytes: ByteArray, box: Box): String? {
-        if (tag(bytes, box.data) in unsupportedBrands) return null
+        val major = tag(bytes, box.data)
+        if (major in unsupportedBrands) return null
+        var avif = major == "avif"
+        var hevc = major in hevcImageBrands
         var type: String? = null
         for (at in box.data + 8 until box.end step 4) {
             val brand = tag(bytes, at)
             when {
                 brand in unsupportedBrands -> return null
-                brand in hevcImageBrands -> type = HEIC
+                brand == "avif" -> avif = true
+                brand in hevcImageBrands -> {
+                    hevc = true
+                    type = HEIC
+                }
                 brand == "mif1" && type == null -> type = HEIF
             }
         }
+        if (avif) return AVIF.takeUnless { hevc }
         return type
     }
 

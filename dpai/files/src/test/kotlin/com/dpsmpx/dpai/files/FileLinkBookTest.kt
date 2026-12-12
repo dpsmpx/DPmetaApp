@@ -129,6 +129,24 @@ class FileLinkBookTest {
     }
 
     @Test
+    fun deviceConversionRequiresMatchingMimeAndStillAvif() {
+        val bmp = byteArrayOf(66, 77, 58).copyOf(58)
+        assertEquals(ChatAttachments.BMP, ChatAttachments.attachmentMediaType("image/x-ms-bmp", bmp).valueOrNull())
+        assertIs<Outcome.Failure>(ChatAttachments.attachmentMediaType("image/bmp", bmp.copyOf(57)))
+        assertEquals(null, ChatAttachments.binaryMediaType("BM is also a text prefix".toByteArray()))
+        // Однотонный AVIF 16×16, сохранённый Pillow.
+        val still = java.util.Base64.getDecoder().decode(
+            "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAAKwAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAEAAAABAAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBAAwAAAAAE2NvbHJuY2x4AAEADQAGgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAAM21kYXQSAAoJGAz/2iAhoNCAMhwUx4eGZQIIIJ5QAAAAOtxBfmJJrQdEWgPNL5ao")
+        assertEquals(Heif.AVIF, ChatAttachments.attachmentMediaType(null, still).valueOrNull())
+        assertIs<Outcome.Failure>(ChatAttachments.attachmentMediaType(Heif.HEIF, still))
+        assertEquals(true, Heif.isStillImage(still, Heif.AVIF))
+        val movie = still + byteArrayOf(0, 0, 0, 8) + "moov".toByteArray()
+        assertEquals(false, Heif.isStillImage(movie, Heif.AVIF))
+        "avis".toByteArray().copyInto(still, 8)
+        assertEquals(false, Heif.isStillImage(still, Heif.AVIF))
+    }
+
+    @Test
     fun heifAttachmentUsesTheContainerBrandWithEitherPickerMime() {
         for ((brand, mediaType) in listOf("heic" to Heif.HEIC, "miaf" to Heif.HEIF)) {
             val header = ByteBuffer.allocate(24).putInt(24).put("ftypmif1".toByteArray())

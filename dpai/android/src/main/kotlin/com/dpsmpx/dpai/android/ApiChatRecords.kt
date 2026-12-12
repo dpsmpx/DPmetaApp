@@ -39,6 +39,10 @@ internal class ApiChatRecords(private val documents: DocumentStore, private val 
         if (retained.size != queued.size || retained.size > ChatBook.MAX_CONVERSATIONS) {
             return Outcome.failure(DiagCode.VALUE_INVALID, "отложенные сообщения не помещаются в историю разговоров")
         }
+        // Не строим копии многомегабайтного JSON, если уже одни шифротексты превышают предел.
+        if (queued.values.sumOf { it.length.toLong() } > JsonParser.Limits().maxChars) {
+            return Outcome.failure(DiagCode.JSON_TOO_LARGE, "освободите место в очереди или уменьшите вложения")
+        }
         val others = chats.filter { it.id !in queued && (it.entries.isNotEmpty() || it.project != null) }
             .takeLast(ChatBook.MAX_CONVERSATIONS - retained.size).mapTo(hashSetOf(), Conversation::id)
         if (required != null && required !in queued && required !in others) {

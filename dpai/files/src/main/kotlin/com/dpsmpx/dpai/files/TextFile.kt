@@ -48,7 +48,9 @@ object ChatAttachments {
     const val MAX_BYTES: Long = 256L * 1024
     const val MAX_FILES = 16
 
-    /** Сигнатуры для смешанного выбора Android; это маршрутизация, а не проверка содержимого. */
+    const val BMP = "image/bmp"
+
+    /** Сигнатуры для смешанного выбора Android. Полная проверка выполняется отдельно. */
     fun binaryMediaType(bytes: ByteArray): String? {
         fun starts(vararg signature: Int) = bytes.size >= signature.size &&
             signature.indices.all { (bytes[it].toInt() and 255) == signature[it] }
@@ -57,6 +59,8 @@ object ChatAttachments {
         return when {
             starts(137, 80, 78, 71, 13, 10, 26, 10) -> "image/png"
             starts(255, 216, 255) -> "image/jpeg"
+            tag(0, "BM") && bytes.size >= 26 && ByteBuffer.wrap(bytes, 2, 4)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN).int == bytes.size -> BMP
             tag(0, "RIFF") && tag(8, "WEBP") -> "image/webp"
             tag(0, "GIF87a") || tag(0, "GIF89a") -> "image/gif"
             tag(0, "%PDF-") -> "application/pdf"
@@ -67,7 +71,10 @@ object ChatAttachments {
     /** Не доверяем метаданным провайдера файлов вместо байтов. */
     fun attachmentMediaType(declared: String?, bytes: ByteArray): Outcome<String?> {
         val actual = binaryMediaType(bytes)
-        val type = declared?.substringBefore(';')?.trim()?.lowercase()
+        val type = when (val mime = declared?.substringBefore(';')?.trim()?.lowercase()) {
+            "image/x-ms-bmp", "image/x-bmp" -> BMP
+            else -> mime
+        }
         if (type != null && (type.startsWith("image/") || type == "application/pdf") &&
             (actual == null || !Heif.matchesMime(actual, type)))
             return Outcome.failure(DiagCode.VALUE_INVALID, "формат файла не совпадает с заявленным или не поддерживается")

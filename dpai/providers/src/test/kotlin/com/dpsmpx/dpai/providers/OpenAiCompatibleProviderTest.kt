@@ -167,6 +167,25 @@ class OpenAiCompatibleProviderTest {
     }
 
     @Test
+    fun customFormatsRequireSeparateConsentBeforeTransport() {
+        val base = profile(ProviderKind.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1", model = request.model)
+        val binding = com.dpsmpx.dpai.accounts.ModelCapabilities.binding(base)
+        val webp = ChatImage.fromBase64("still.webp", ChatImage.WEBP, 16, 16,
+            "UklGRjgAAABXRUJQVlA4ICwAAADQAQCdASoQABAAAUAmJaACdLoB+AADsAD+645f/NgVzXPv9/+B+XThn0AAAA==").valueOrNull()!!
+        val gif = sampleChatGif()
+        for ((allowed, denied) in listOf(webp to gif, gif to webp)) {
+            val configured = base.copy(customAttachments = com.dpsmpx.dpai.accounts.CustomAttachments(
+                binding, 800, null, webp = allowed === webp, gif = allowed === gif))
+            val t = FakeTransport { FakeReply(200, stream) }
+            val provider = Providers.of(configured, Secret(keyText), t)
+            assertEquals(DiagCode.UNSUPPORTED, provider.chat(request.copy(image = denied), Cancel()) {}.errors.single().code)
+            assertIs<Outcome.Success<*>>(provider.chat(request.copy(image = allowed), Cancel()) {})
+            assertTrue("data:${allowed.mediaType};base64,${allowed.base64}" in t.bodyOf())
+            assertEquals(1, t.calls.size)
+        }
+    }
+
+    @Test
     fun customImageAndPdfCanBeEnabledIndependently() {
         val base = profile(ProviderKind.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1", model = request.model)
         val binding = com.dpsmpx.dpai.accounts.ModelCapabilities.binding(base)

@@ -21,6 +21,16 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class ChatFileAttachmentsTest {
+    @Test fun pngConversionHonoursTheImageLimitAcrossWrites() {
+        val output = ChatPngBuffer()
+        val size = com.dpsmpx.dpai.providers.ChatImage.MAX_BYTES
+        output.write(ByteArray(size - 1))
+        output.write(42)
+        assertEquals(size, output.result()!!.size)
+        output.write(byteArrayOf(1, 2))
+        assertEquals(null, output.result())
+    }
+
     @Test fun cliImportFolderUsesSharedRandomSourceAndSafeSegments() {
         val random = RandomSource.seeded(123)
         val first = cliDeviceImportFolder(random)
