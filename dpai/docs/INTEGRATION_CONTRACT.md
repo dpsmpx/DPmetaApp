@@ -1,6 +1,6 @@
 # Integration Contract DP_AI_Orcestrator
 
-Контракт интеграции DP_AI_Orcestrator в будущий DPmetaApp (ТЗ, §146–§148,
+Контракт интеграции DP_AI_Orcestrator в DPmetaApp (ТЗ, §146–§148,
 §157, п. 19; критерий этапа 20 — `docs/direction/ROADMAP/20-v1-freeze.md`).
 Разделы — поля минимальной структуры Migration Contract DPmetaApp
 (`DPmetaApp:MESTER_TECHNICAL_TASK_ROADMAP.md`, раздел 8); перенос — по
@@ -17,17 +17,18 @@ DP_AI_Orcestrator заморожен. Разделы ниже о «перено�
 
 Контракт фиксирует, что и в каком смысле подсистема даёт DPmetaApp; до
 заморозки V1 она не превращается в мета-платформу (ТЗ, §157, п. 20).
-Срез — 8 октября 2026, до заморозки V1; место и источник (разделы 3, 21,
-22) — 10 октября 2026. Всё ниже — по коду и документам; при расхождении правы
-`docs/direction/DECISIONS.md` и код, а этот документ исправляется в том же
-изменении (`docs/PROCESS.md`, §1).
+Контракт ведётся до заморозки V1. Первоначальный срез подготовлен в
+октябре 2026. Изменяемые границы сверяются с решениями и кодом в том же
+изменении (`docs/PROCESS.md`, §1). Текущий интерфейс, API-профили и
+проектный доступ описаны в документации DPmetaApp.
+[Архитектура](../../docs/ARCHITECTURE.md) · [Чаты](../../docs/CHAT_WORKSPACE.md)
 
 ## 1. Проект (Project)
 
 | Поле | Значение |
 |---|---|
 | Имя | `DP_AI_Orcestrator` — как создал автор; в коде — `dpai`: пакет `com.dpsmpx.dpai`, команда `dpai`, ссылки `dpai://` (D-01) |
-| Вид | control plane для сессий Claude Code: модули на чистом Kotlin/JVM и две оболочки — `cli` и `android` (D-02) |
+| Вид | Контур управления задачами и сессиями. Основа на Kotlin/JVM, команда `cli`, Android-библиотека `android` и общие компоненты `chatui` в DP_IDE |
 | Лицензия | все права защищены (`LICENSE`, D-101); репозиторий закрытый — DPmetaApp |
 | Место в экосистеме | первый специализированный control plane; в DPmetaApp — подсистема «AI» над сессиями Claude (ТЗ, §156) |
 | Ссылки извне | `DP_AI_Orcestrator:D-NN`, `DP_AI_Orcestrator:путь` (шапка журнала решений) |
@@ -48,8 +49,8 @@ claude.ai (D-27), не принимает решений планировщик�
 ## 3. Канонический источник (Canonical Source)
 
 - Репозиторий `github.com/dpsmpx/DPmetaApp`, каталог `dpai/`, ветка
-  `main` (D-55); слияние в неё — только после зелёного
-  `tools/verify/run.sh full` на последнем коммите (`docs/PROCESS.md`, §5).
+  `main` (D-55). Проверки подсистемы и корневой `full --strict` проходят
+  на итоговом SHA по DPmetaApp:D-186, D-187 (`docs/PROCESS.md`, §5).
   Прежний репозиторий `github.com/dpsmpx/DP_AI_Orcestrator` заморожен: его
   `main` и ветка PR #4 (`463415c`) перенесены сюда с историей.
 - Порядок источников истины — `CLAUDE.md`, «Источник истины»: решения →
@@ -371,22 +372,27 @@ API не включён. Граница — этот раздел и реест�
 
 ### 14.1. Android
 
-Манифест — `android/src/main/AndroidManifest.xml`:
+Разрешения Android-библиотеки объявлены в `android/src/main/AndroidManifest.xml`.
 
 | Разрешение | Зачем |
 |---|---|
-| `INTERNET` | SSH к targets из контроллера приложения (D-35) |
+| `INTERNET` | SSH, API моделей и загрузки по действию пользователя |
 | `POST_NOTIFICATIONS` | уведомления; спрашивается при запуске на Android 13+, отказ — не ошибка (D-36) |
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE` | `ControllerService` типа `specialUse`: такт контроллера при закрытом экране (D-36) |
 | `WAKE_LOCK` | частичный wakelock службы контроллера: такт идёт при выключенном экране (D-39) |
 | `SYSTEM_ALERT_WINDOW` | окно запроса поверх приложений — если человек включил его и дал разрешение (D-44) |
-| `com.termux.permission.RUN_COMMAND` | запуск `sshd` Termux-target на этом телефоне — от «AI» только эта команда (D-46); пульт DPmetaApp объявляет то же разрешение для команд своего реестра и пробы готовности (`DPmetaApp:D-84`) |
 | `ACCESS_NETWORK_STATE` | DNS сети телефона для Linux-среды в приложении: только чтение состояния сети (D-90) |
+| `MANAGE_EXTERNAL_STORAGE` | Доступ ко всем файлам при включённом разрешении в файловом менеджере (D-99) |
+| `RECEIVE_BOOT_COMPLETED` | Возобновление плановых проверок окружения (D-197) |
+| `USE_BIOMETRIC` | Системное подтверждение защищённых действий |
+| `REQUEST_INSTALL_PACKAGES` | Вызов системного установщика для выбранного APK |
 
-Других разрешений нет. Экспортируется только `MainActivity` (запуск);
-`ApprovalReceiver` и `ControllerService` — `exported="false"`;
-`allowBackup="false"`. `applicationId` — `com.dpsmpx.dpai`; minSdk 30,
-targetSdk 36, compileSdk 37 (D-28, D-34).
+В собранном APK пульт добавляет `FOREGROUND_SERVICE_DATA_SYNC`, а `chatui`
+объявляет `RECORD_AUDIO` для диктовки. Точкой входа служит `DpmetaActivity`.
+Оболочка `MainActivity`, контроллер и получатели запросов внутренние.
+`AppDiskProvider` защищён системным `MANAGE_DOCUMENTS`, `allowBackup` имеет
+значение `false`. Пакет `com.dpsmpx.dpai`, `minSdk 30`, `compileSdk 37`,
+основной `targetSdk 28` и сравнительный `36` (DPmetaApp:D-189).
 
 ### 14.2. Уровни операций и одобрения
 
@@ -479,10 +485,10 @@ DP-Verify как шаг профиля проверки (D-16).
 | static | `tools/verify/run.sh static` | секунды, без сборки: формат, ссылки, модули, запрещённые API, секреты, контракты, зависимости, раздел «Прогресс», самотесты проверок |
 | affected | `tools/verify/run.sh affected` | static, сборка и тесты изменённых модулей и их потребителей |
 | full | `tools/verify/run.sh full` | всё; пропуск недоступного шага — ошибка; собранный `dpai`; при Android SDK — сборка `android` и `check_android_api.py` |
-| plan, report, doctor | `tools/verify/run.sh plan full`, `report`, `doctor` | что будет запущено; итог для PR; окружение проверок |
+| plan, report, doctor | `tools/verify/run.sh plan full`, `report`, `doctor` | план запуска, итог с SHA, окружение проверок |
 
-Подробно — `docs/PROCESS.md`, «Проверки». GitHub Actions не используется
-(D-15).
+Корневой GitHub Actions выполняет строгую проверку и сборку единого APK
+по DPmetaApp:D-187. [Порядок проверок](docs/PROCESS.md)
 
 - Финальный аудит (ТЗ, §99–§123; этап 19): после `full` —
   `python3 tools/audit/final_stability.py --endurance <отчёт>`. Пункты

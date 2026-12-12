@@ -10,8 +10,8 @@ DP-Verify — изменяемая общая папка на target. DPpass в�
 
 Как устроен репозиторий и приложение сейчас и куда приходят следующие
 подсистемы. Что решено — `docs/direction/DECISIONS.md`; что строится и
-зачем — ТЗ (`docs/direction/TECHNICAL_TASK.md`, §6). Срез — 10 октября
-2026, этап 1 (`ROADMAP/ROADMAP.md`).
+зачем — ТЗ (`docs/direction/TECHNICAL_TASK.md`, §6). Состояние этапов
+записано в [`ROADMAP/ROADMAP.md`](../ROADMAP/ROADMAP.md).
 
 ## 1. Всё в одном
 
@@ -23,8 +23,8 @@ DPmetaApp/                        сборка Gradle из корня: ./gradlew
 │   ├── core storage security notifications      ← ядро: общее для всех подсистем
 │   ├── accounts execution sessions tasks contexts git verification
 │   │   automation monitoring connectors analytics orchestrator   ← контур «AI»
-│   ├── ui cli jsch               представление без платформы, команда dpai, SSH на JVM
-│   └── android                   оболочка Android — библиотека (DP_AI_Orcestrator:D-103)
+│   ├── providers files ui cli jsch    API, файловые деревья, модели UI, dpai, SSH
+│   └── android chatui                 оболочка «AI» и общие компоненты чата
 ├── core/ app/               модули DPmetaApp на ядре dpai/ (ТЗ, §6.2); app — пульт
 ├── shell/                        приложение DPmetaApp — один APK: пульт и «AI» (D-53)
 ├── config/briefs/                шаблоны поручений Claude (F-23)
@@ -80,9 +80,10 @@ DPpass и DPvisualisation — в своих репозиториях (D-174, D-1
   время через `Clock`, вывод через диагностики, секрет раскрывается в одном
   месте (`core/net/…/Auth.kt`).
 
-Общие компоненты чата вынесены в библиотеку dpai/chatui (D-199):
-:app и dpai/android используют одно представление без взаимной зависимости.
-Исполнение и хранение переписки остаются прежними.
+`:app` и `dpai/android` используют общие компоненты чата из `dpai/chatui`
+(D-199). Транспорт и состояние переписки принадлежат конкретному
+контуру. Карта подключений, доступ к проекту и форматы вложений описаны
+в [документации чатов](CHAT_WORKSPACE.md).
 
 ### Модули DPmetaApp (этап 2)
 

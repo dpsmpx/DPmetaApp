@@ -40,7 +40,7 @@ tools/verify/run.sh static     # секунды: документы, модул�
 tools/verify/run.sh affected   # static + сборка и тесты затронутых модулей
 tools/verify/run.sh full       # сборка и тесты, затем отдельные замеры; пропуск недоступного шага — ошибка
 tools/verify/run.sh plan full  # что будет запущено и почему, без запуска
-tools/verify/run.sh report     # итог последнего прогона в markdown — в описание PR
+tools/verify/run.sh report     # итог последнего прогона в Markdown
 tools/verify/run.sh doctor     # окружение проверок: JDK, Python, git
 ```
 
@@ -142,13 +142,13 @@ tools/verify/run.sh doctor     # окружение проверок: JDK, Pytho
 
 ## 5. Перед слиянием
 
-GitHub Actions не используется (D-15). Условие слияния в `main`:
-`tools/verify/run.sh full` выполнен на последнем коммите и прошёл; итог
-(`tools/verify/run.sh report`) — в описании PR (шаблон DPmetaApp
-`DPmetaApp:.github/pull_request_template.md`, D-55). Засчитывается прогон
-на ПК или в облаке; на телефоне полный прогон не
-обязателен и не засчитывается — там бюджеты устройства и
-`docs/DEVICE_CHECK.md` (D-78).
+Для правок подсистемы выполняют `tools/verify/run.sh affected` и `full`.
+Перед прямой записью в `main` также требуется корневой `full --strict` на
+том же SHA по DPmetaApp:D-186. Корневой APK workflow разрешён
+DPmetaApp:D-187. Отчёт `tools/verify/run.sh report` фиксирует итог и
+ревизию. Хостовые проверки выполняются на ПК или в облаке, приёмка и
+замеры телефона ведутся по `docs/DEVICE_CHECK.md` (D-78).
+[Корневой процесс](../../docs/PROCESS.md)
 
 ## 6. Выпуск
 

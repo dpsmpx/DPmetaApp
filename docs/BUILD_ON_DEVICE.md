@@ -1,19 +1,22 @@
 # Сборка APK внутри DPmetaApp
 
 Основной DPmetaApp — мобильная студия с `targetSdk 28`: Android-проекты
-собираются прямо в приложении, в собственном Alpine Linux под proot,
-без отдельного Termux и обязательного SSH-target. Реальный запуск JVM
-и Gradle всё ещё требует проверки на целевом телефоне (`DPmetaApp:D-189`).
+собираются в собственном Alpine Linux под proot с Android/Bionic JDK
+(DPmetaApp:D-189). Самосборка подтверждена автором на dev.45. Для новой
+сборки повторяют запуск JVM и Gradle на целевом телефоне.
+[Сценарии приёмки](../TODO.md)
 
 ## 1. Установить основной APK студии
 
-В GitHub Actions DPmetaApp (`.github/workflows/apk.yml`) после зелёного
-`full --strict` доступны два APK:
+Успешный прогон GitHub Actions публикует два APK и файл `SHA256SUMS`
+для точного исходного коммита.
 
 - `primary/DPmetaApp.apk` — **основная сборка**, `targetSdk 28`,
   позволяющая Android запускать программы из каталога Linux приложения;
 - `modern/DPmetaApp-modern-target.apk` — дополнительная сравнительная
   сборка, `targetSdk 36`, с ограничением запуска из каталога данных.
+
+[Проверки GitHub Actions](PROCESS.md) · [Как проверить подпись](RELEASE.md)
 
 У обоих APK неизменные `applicationId=com.dpsmpx.dpai`, название
 `DP_IDE`, ключевая схема и `minSdk 30`. Смена `targetSdk` приложения-IDE
