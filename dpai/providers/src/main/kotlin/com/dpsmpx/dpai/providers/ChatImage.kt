@@ -1,6 +1,7 @@
 package com.dpsmpx.dpai.providers
 
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.media.Heif
 import com.dpsmpx.dpai.core.result.Outcome
 import java.util.Base64
 
@@ -21,8 +22,10 @@ class ChatImage private constructor(
         const val WEBP = "image/webp"
         const val GIF = "image/gif"
         val basicTypes: Set<String> = setOf("image/png", "image/jpeg")
-        internal val webpTypes: Set<String> = basicTypes + WEBP
-        val mediaTypes: Set<String> = webpTypes + GIF
+        private val webpTypes: Set<String> = basicTypes + WEBP
+        internal val gifTypes: Set<String> = webpTypes + GIF
+        internal val heifTypes: Set<String> = webpTypes + Heif.mediaTypes
+        val mediaTypes: Set<String> = gifTypes + Heif.mediaTypes
         private const val MAX_BASE64 = 4 * ((MAX_BYTES + 2) / 3)
         private val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
         private val jpeg = byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte())
@@ -40,6 +43,7 @@ class ChatImage private constructor(
                 "image/jpeg" -> startsWith(bytes, jpeg)
                 WEBP -> staticWebp(bytes)
                 GIF -> staticGif(bytes, width, height)
+                Heif.HEIC, Heif.HEIF -> Heif.isStillImage(bytes, type)
                 else -> false
             }
             if (width < 1 || height < 1 || !valid) {
@@ -152,6 +156,7 @@ class ChatImage private constructor(
             return false
         }
 
-        private fun unsupported() = Outcome.failure(DiagCode.VALUE_INVALID, "выберите читаемое статическое изображение PNG, JPEG, WebP или GIF")
+        private fun unsupported() = Outcome.failure(DiagCode.VALUE_INVALID,
+            "выберите читаемое статическое изображение PNG, JPEG, WebP, GIF, HEIC или HEIF")
     }
 }

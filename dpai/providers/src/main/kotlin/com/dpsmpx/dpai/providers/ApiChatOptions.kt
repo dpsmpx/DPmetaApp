@@ -51,8 +51,8 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
         fun imageTypes(profile: ApiProfile, model: String): Set<String> = when {
             !supportsImage(profile, model) -> emptySet()
             profile.baseUrl == ApiPresets.XAI_BASE_URL || customAttachments(profile, model) != null -> ChatImage.basicTypes
-            profile.kind == ProviderKind.GEMINI -> ChatImage.webpTypes
-            else -> ChatImage.mediaTypes
+            profile.kind == ProviderKind.GEMINI -> ChatImage.heifTypes
+            else -> ChatImage.gifTypes
         }
 
         fun supportsPdf(profile: ApiProfile, model: String): Boolean =

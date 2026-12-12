@@ -1,6 +1,7 @@
 package com.dpsmpx.dpai.files
 
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.media.Heif
 import com.dpsmpx.dpai.core.result.Outcome
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -59,7 +60,7 @@ object ChatAttachments {
             tag(0, "RIFF") && tag(8, "WEBP") -> "image/webp"
             tag(0, "GIF87a") || tag(0, "GIF89a") -> "image/gif"
             tag(0, "%PDF-") -> "application/pdf"
-            else -> null
+            else -> Heif.mediaType(bytes)
         }
     }
 
@@ -67,7 +68,8 @@ object ChatAttachments {
     fun attachmentMediaType(declared: String?, bytes: ByteArray): Outcome<String?> {
         val actual = binaryMediaType(bytes)
         val type = declared?.substringBefore(';')?.trim()?.lowercase()
-        if (type != null && (type.startsWith("image/") || type == "application/pdf") && type != actual)
+        if (type != null && (type.startsWith("image/") || type == "application/pdf") &&
+            (actual == null || !Heif.matchesMime(actual, type)))
             return Outcome.failure(DiagCode.VALUE_INVALID, "формат файла не совпадает с заявленным или не поддерживается")
         return Outcome.success(actual)
     }

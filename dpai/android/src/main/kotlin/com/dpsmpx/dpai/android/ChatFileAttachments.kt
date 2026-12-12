@@ -37,6 +37,7 @@ import com.dpsmpx.dpai.chatui.ChatDocument
 import com.dpsmpx.dpai.chatui.readChatDocument
 import com.dpsmpx.dpai.chatui.withChatDocument
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.media.Heif
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.result.map
 import com.dpsmpx.dpai.core.result.then
@@ -214,16 +215,11 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                         is Outcome.Failure -> { errors += picked.diagnostics.first().message; continue }
                         is Outcome.Success -> picked.value
                     }
-                    if (type in ChatImage.mediaTypes) {
+                    if (type != null && type in ChatImage.mediaTypes) {
                         when {
                             type !in imageTypes -> errors += imageNotSupported
                             else -> {
-                                val decoded = withContext(Dispatchers.IO) {
-                                    readChatImage(file).then { image ->
-                                        if (image.mediaType == type && image.mediaType in imageTypes) Outcome.success(image)
-                                        else Outcome.failure(DiagCode.VALUE_INVALID, imageNotSupported)
-                                    }
-                                }
+                                val decoded = withContext(Dispatchers.IO) { readChatImage(file, type) }
                                 state.addImage(decoded)
                                 state.error?.let(errors::add)
                             }
@@ -342,10 +338,11 @@ internal fun verifyChatReferences(context: Context, place: ChatProjectFiles, ent
         Outcome.success(Unit)
     }
 
-private fun readChatImage(file: ChatDocument): Outcome<ChatImage> {
+private fun readChatImage(file: ChatDocument, detectedType: String): Outcome<ChatImage> {
     val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(file.bytes, 0, file.bytes.size, dimensions)
-    return ChatImage.fromBytes(file.name, dimensions.outMimeType, dimensions.outWidth, dimensions.outHeight, file.bytes)
+    val type = detectedType.takeIf { Heif.matchesMime(it, dimensions.outMimeType) }
+    return ChatImage.fromBytes(file.name, type, dimensions.outWidth, dimensions.outHeight, file.bytes)
 }
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)

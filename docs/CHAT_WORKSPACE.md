@@ -295,6 +295,11 @@ Luna, GPT-5.5, GPT-5.4, GPT-5.4 mini и nano, GPT-5.2. OpenAI
 несколькими кадрами или усечёнными блоками отклоняется до отправки.
 [Тип вложения Anthropic](https://github.com/anthropics/anthropic-sdk-python/blob/main/src/anthropic/types/base64_image_source_param.py) ·
 [Форматы OpenAI](https://developers.openai.com/api/docs/guides/images-vision).
+В официальном Gemini доступны статические HEIC и HEIF, которые Android
+может прочитать. Тип вложения определяется по контейнеру, исходные
+байты передаются как `image/heic` или `image/heif`. Контейнеры с видео,
+последовательности кадров и AVIF отклоняются.
+[Форматы Gemini](https://ai.google.dev/gemini-api/docs/image-understanding#supported-image-formats).
 Поддержка сверена с [Anthropic](https://platform.claude.com/docs/en/build-with-claude/vision),
 [Gemini](https://ai.google.dev/gemini-api/docs/image-understanding) и
 [OpenAI](https://developers.openai.com/api/docs/guides/images-vision).

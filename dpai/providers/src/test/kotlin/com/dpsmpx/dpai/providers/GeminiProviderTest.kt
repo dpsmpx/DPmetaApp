@@ -3,6 +3,7 @@ package com.dpsmpx.dpai.providers
 import com.dpsmpx.dpai.accounts.ProviderKind
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.Secret
+import com.dpsmpx.dpai.core.media.Heif
 import com.dpsmpx.dpai.core.measure.Measure
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.JsonObject
@@ -11,6 +12,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Gemini по ключу (D-98): ключ — заголовком, не в адресе; рассуждения — не в тексте ответа. */
@@ -72,6 +74,36 @@ class GeminiProviderTest {
 
         assertIs<Outcome.Success<ChatReply>>(p.chat(visual.copy(image = null), Cancel()) {})
         assertFalse("inlineData" in t.bodyOf())
+    }
+
+    @Test
+    fun staticHeifUsesItsOwnMimeAndOnlyOfficialGeminiSupportsIt() {
+        val images = Heif.mediaTypes.map { type ->
+            ChatImage.fromBytes("photo.${type.substringAfter('/')}", type, 16, 16, sampleHeifBytes(type)).valueOrNull()!!
+        }
+        val model = "gemini-2.5-flash-lite"
+        val account = profile(ProviderKind.GEMINI, model = model)
+        val t = FakeTransport { FakeReply(200, stream) }
+        val visual = request.copy(model = model, image = images.first(), additionalImages = images.drop(1))
+        assertEquals(2 * 258L, ApiChatOptions.estimatedAttachmentTokens(account, visual))
+        assertIs<Outcome.Success<ChatReply>>(provider(t).chat(visual, Cancel()) {})
+        val contents = JsonParser().parse(t.bodyOf()).valueOrNull().obj()?.get("contents").arr()
+        val parts = contents.last().obj()?.get("parts").arr().drop(1)
+        val wire = parts.map { it.obj()?.get("inlineData").obj() }
+        assertEquals(images.map { it.mediaType to it.base64 }, wire.map { it?.get("mimeType").str() to it?.get("data").str() })
+
+        val otherProfiles = listOf(
+            profile(ProviderKind.ANTHROPIC, model = "claude-sonnet-5-5"),
+            profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.openai.com/v1", "gpt-5.5"),
+            profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.x.ai/v1", "grok-4.7"),
+        )
+        for (image in images) {
+            assertNull(ApiChatOptions.imageFailure(account, model, image))
+            for (other in otherProfiles) {
+                assertTrue(ApiChatOptions.supportsImage(other, other.model))
+                assertIs<Outcome.Failure>(ApiChatOptions.imageFailure(other, other.model, image))
+            }
+        }
     }
 
     @Test

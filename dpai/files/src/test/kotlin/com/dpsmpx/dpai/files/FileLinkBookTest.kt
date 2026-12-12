@@ -2,8 +2,10 @@ package com.dpsmpx.dpai.files
 
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.media.Heif
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.JsonParser
+import java.nio.ByteBuffer
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -124,6 +126,19 @@ class FileLinkBookTest {
         assertIs<Outcome.Failure>(ChatAttachments.attachmentMediaType("application/pdf", jpeg))
         assertIs<Outcome.Failure>(ChatAttachments.attachmentMediaType("image/gif", "GIF89b".toByteArray()))
         assertIs<Outcome.Failure>(ChatAttachments.attachmentMediaType("image/png", gif.first().first))
+    }
+
+    @Test
+    fun heifAttachmentUsesTheContainerBrandWithEitherPickerMime() {
+        for ((brand, mediaType) in listOf("heic" to Heif.HEIC, "miaf" to Heif.HEIF)) {
+            val header = ByteBuffer.allocate(24).putInt(24).put("ftypmif1".toByteArray())
+                .putInt(0).put("mif1$brand".toByteArray()).array()
+            for (declared in listOf(null, "application/octet-stream", Heif.HEIC, Heif.HEIF)) {
+                assertEquals(mediaType, ChatAttachments.attachmentMediaType(declared, header).valueOrNull())
+            }
+            assertIs<Outcome.Failure>(ChatAttachments.attachmentMediaType("image/png", header))
+            assertIs<Outcome.Failure>(ChatAttachments.attachmentMediaType(mediaType, header.copyOf(23)))
+        }
     }
 
     @Test
