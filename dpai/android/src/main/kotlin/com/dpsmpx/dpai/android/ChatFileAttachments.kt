@@ -204,10 +204,11 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                 val errors = mutableListOf<String>()
                 state.error = null
                 val limit = ChatAttachments.MAX_FILES + ApiChatOptions.MAX_BINARY_ATTACHMENTS
+                val maxBytes = if (allowPdf) ChatPdf.MAX_BYTES else ChatImage.MAX_BYTES
                 for (uri in uris.take(limit)) {
                     val picked = withContext(Dispatchers.IO) {
                         val declared = runCatching { context.contentResolver.getType(uri) }.getOrNull()
-                        readChatDocument(context, uri, maxOf(ChatImage.MAX_BYTES, ChatPdf.MAX_BYTES).toLong()).then { file ->
+                        readChatDocument(context, uri, maxBytes.toLong()).then { file ->
                             ChatAttachments.attachmentMediaType(declared, file.bytes).map { type -> file to type }
                         }
                     }

@@ -9,6 +9,7 @@ import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.files.ChatAttachments
+import com.dpsmpx.dpai.providers.ApiChatOptions
 import com.dpsmpx.dpai.providers.ChatBook
 import com.dpsmpx.dpai.providers.ChatEntry
 import com.dpsmpx.dpai.providers.ChatImage
@@ -132,8 +133,9 @@ class ApiChatRecordsTest {
         assertEquals(16, restored.height)
     }
 
-    @Test fun pdfSurvivesRestartWithItsPageCountAndStaysEncrypted() {
-        val pdf = ChatPdf.fromBytes("private-report.pdf", 7, "%PDF-1.7\nprivate report bytes".toByteArray()).valueOrNull()!!
+    @Test fun pdfAtTheByteLimitSurvivesRestartWithItsPageCountAndStaysEncrypted() {
+        val bytes = "%PDF-1.7\nprivate report bytes".toByteArray().copyOf(ApiChatOptions.MAX_BINARY_BYTES.toInt())
+        val pdf = ChatPdf.fromBytes("private-report.pdf", 7, bytes).valueOrNull()!!
         val document = message.copy(question = "", text = chatQuestion("", null, pdf), attachments = emptyList(),
             profile = profile.copy(kind = ProviderKind.GEMINI, baseUrl = ProviderKind.GEMINI.fixedBaseUrl!!),
             model = "gemini-4-carbon", pdf = pdf)

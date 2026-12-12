@@ -8,6 +8,7 @@ import com.dpsmpx.dpai.core.measure.Measure
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonParser
+import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -139,8 +140,11 @@ class GeminiProviderTest {
 
     @Test
     fun pdfAndImageAreInTheLatestGeminiUserMessageOnly() {
-        val pdf = sampleChatPdf()
-        val image = sampleChatImage(5000)
+        val imageSize = 5000
+        val image = sampleChatImage(imageSize)
+        val pdfSize = ApiChatOptions.MAX_BINARY_BYTES.toInt() - imageSize
+        val bytes = "%PDF-1.7".toByteArray().copyOf(pdfSize)
+        val pdf = ChatPdf.fromBytes("report.pdf", 1, bytes).valueOrNull()!!
         val t = FakeTransport { FakeReply(200, stream) }
         val p = provider(t)
         val visual = request.copy(model = "models/gemini-4-hydrogen", pdf = pdf, image = image,
@@ -157,6 +161,11 @@ class GeminiProviderTest {
         assertEquals("Ещё", parts[1].obj()?.get("text").str())
         assertEquals("image/png", parts[2].obj()?.get("inlineData").obj()?.get("mimeType").str())
         assertFalse(pdf.name in t.bodyOf())
+
+        val excess = ChatPdf.fromBytes(pdf.name, pdf.pages, bytes.copyOf(pdfSize + 1)).valueOrNull()!!
+        assertEquals(DiagCode.VALUE_INVALID, p.chat(visual.copy(pdf = excess), Cancel()) {}.errors.single().code)
+        assertEquals(1, t.calls.size)
+
         assertIs<Outcome.Success<ChatReply>>(p.chat(visual.copy(image = null, pdf = null), Cancel()) {})
         assertFalse("inlineData" in t.bodyOf())
     }
@@ -167,6 +176,9 @@ class GeminiProviderTest {
         assertIs<Outcome.Failure>(ChatPdf.fromBytes("large.pdf", ChatPdf.MAX_PAGES + 1, "%PDF-1.7".toByteArray()))
         assertIs<Outcome.Failure>(ChatPdf.fromBytes("wrong.pdf", 1, "Not a PDF".toByteArray()))
         assertIs<Outcome.Failure>(ChatPdf.fromBase64("wrong.pdf", 1, "broken base64"))
+        val oversized = "%PDF-1.7".toByteArray().copyOf(ApiChatOptions.MAX_BINARY_BYTES.toInt() + 1)
+        assertIs<Outcome.Failure>(ChatPdf.fromBytes("large.pdf", 1, oversized))
+        assertIs<Outcome.Failure>(ChatPdf.fromBase64("large.pdf", 1, Base64.getEncoder().encodeToString(oversized)))
         val t = FakeTransport { error("PDF не должен попасть в сеть") }
         val visual = request.copy(model = "gemini-3.8-live", pdf = pdf)
         assertEquals(DiagCode.UNSUPPORTED, provider(t).chat(visual, Cancel()) {}.errors.single().code)
