@@ -108,6 +108,25 @@ class AnthropicProviderTest {
     }
 
     @Test
+    fun staticGifIsSentOnlyToSupportedEndpoints() {
+        val image = sampleChatGif()
+        val t = FakeTransport { FakeReply(200, okStream) }
+        assertIs<Outcome.Success<ChatReply>>(provider(t).chat(request.copy(image = image), Cancel()) {})
+        assertTrue(""""data":"${image.base64}","media_type":"image/gif"""" in t.bodyOf())
+
+        val xai = profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.x.ai/v1", "grok-4.7")
+        val gemini = profile(ProviderKind.GEMINI, model = "gemini-3.8-flash")
+        val custom = profile(ProviderKind.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1", "my-model")
+        val configured = custom.copy(customAttachments = com.dpsmpx.dpai.accounts.CustomAttachments(
+            com.dpsmpx.dpai.accounts.ModelCapabilities.binding(custom), 800, null))
+        for (profile in listOf(xai, gemini, configured)) {
+            assertTrue(ApiChatOptions.supportsImage(profile, profile.model))
+            assertFalse(ChatImage.GIF in ApiChatOptions.imageTypes(profile, profile.model))
+            assertIs<Outcome.Failure>(ApiChatOptions.imageFailure(profile, profile.model, image))
+        }
+    }
+
+    @Test
     fun multipleAttachmentsStayInLatestClaudeMessage() {
         val t = FakeTransport { FakeReply(200, okStream) }
         val visual = request.copy(image = sampleChatImage(), pdf = sampleChatPdf(2),

@@ -104,6 +104,18 @@ class OpenAiCompatibleProviderTest {
     }
 
     @Test
+    fun openAiChatCompletionsSendsStaticGifUnchanged() {
+        val image = sampleChatGif()
+        val t = FakeTransport { FakeReply(200, stream) }
+        val account = profile(ProviderKind.OPENAI_COMPATIBLE, ApiPresets.OPENAI_BASE_URL, "gpt-5.5")
+        val provider = Providers.of(account, Secret(keyText), t)
+        assertIs<Outcome.Success<ChatReply>>(provider.chat(request.copy(model = account.model, image = image), Cancel()) {})
+        val messages = JsonParser().parse(t.bodyOf()).valueOrNull().obj()?.get("messages").arr()
+        val part = messages.last().obj()?.get("content").arr().last().obj()?.get("image_url").obj()
+        assertEquals("data:image/gif;base64,${image.base64}", part?.get("url").str())
+    }
+
+    @Test
     fun multipleAttachmentsAreBoundedAndCountedTogether() {
         val account = profile(ProviderKind.OPENAI_COMPATIBLE, ApiPresets.OPENAI_BASE_URL, "gpt-5.4")
         val t = FakeTransport { FakeReply(200, stream) }

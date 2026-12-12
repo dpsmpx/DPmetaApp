@@ -112,7 +112,8 @@ class FileLinkBookTest {
         val jpeg = byteArrayOf(255.toByte(), 216.toByte(), 255.toByte())
         val webp = "RIFF0000WEBP".toByteArray()
         val pdf = "%PDF-1.7".toByteArray()
-        for ((bytes, type) in listOf(png to "image/png", jpeg to "image/jpeg", webp to "image/webp", pdf to "application/pdf")) {
+        val gif = listOf("GIF87a", "GIF89a").map { it.toByteArray() to "image/gif" }
+        for ((bytes, type) in listOf(png to "image/png", jpeg to "image/jpeg", webp to "image/webp", pdf to "application/pdf") + gif) {
             for (declared in listOf(null, "application/octet-stream", type)) {
                 assertEquals(type, ChatAttachments.attachmentMediaType(declared, bytes).valueOrNull())
             }
@@ -121,7 +122,8 @@ class FileLinkBookTest {
         assertEquals(null, ChatAttachments.attachmentMediaType(null, "text".toByteArray()).valueOrNull())
         assertIs<Outcome.Failure>(ChatAttachments.attachmentMediaType("image/jpeg", png))
         assertIs<Outcome.Failure>(ChatAttachments.attachmentMediaType("application/pdf", jpeg))
-        assertIs<Outcome.Failure>(ChatAttachments.attachmentMediaType("image/gif", "GIF89a".toByteArray()))
+        assertIs<Outcome.Failure>(ChatAttachments.attachmentMediaType("image/gif", "GIF89b".toByteArray()))
+        assertIs<Outcome.Failure>(ChatAttachments.attachmentMediaType("image/png", gif.first().first))
     }
 
     @Test

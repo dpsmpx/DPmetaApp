@@ -78,13 +78,13 @@ class ProjectToolsProviderTest {
         assertEquals(StopKind.LENGTH, answer.stop)
     }
 
-    @Test fun openAiResponsesKeepsTheImageInTheUserMessageDuringToolRounds() {
+    @Test fun openAiResponsesKeepsTheGifInTheUserMessageDuringToolRounds() {
         var round = 0
         val first = """{"status":"completed","output":[{"type":"function_call","call_id":"c1","name":"read_file","arguments":"{}"}]}"""
         val last = """{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Готово"}]}]}"""
         val t = FakeTransport { FakeReply(200, if (round++ == 0) first else last) }
         val provider = Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.openai.com/v1"), Secret(sampleKey("api")), t) as ToolChat
-        val image = sampleChatImage(5000)
+        val image = sampleChatGif()
         val input = request.copy(model = "gpt-5.5", system = "Инструкции проекта", image = image, inputBudget = ContextInputBudget(2000, 2000))
         assertEquals("Готово", provider.chatWithTools(input, tools, Cancel(), {}) { ToolResult("прочитан файл") }.valueOrNull()?.text)
         assertEquals(2, t.calls.size)

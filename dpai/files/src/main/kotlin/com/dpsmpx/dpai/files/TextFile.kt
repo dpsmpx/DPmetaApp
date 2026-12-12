@@ -57,6 +57,7 @@ object ChatAttachments {
             starts(137, 80, 78, 71, 13, 10, 26, 10) -> "image/png"
             starts(255, 216, 255) -> "image/jpeg"
             tag(0, "RIFF") && tag(8, "WEBP") -> "image/webp"
+            tag(0, "GIF87a") || tag(0, "GIF89a") -> "image/gif"
             tag(0, "%PDF-") -> "application/pdf"
             else -> null
         }

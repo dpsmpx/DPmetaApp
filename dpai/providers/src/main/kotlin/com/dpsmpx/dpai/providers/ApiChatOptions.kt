@@ -48,10 +48,12 @@ class ApiChatOptions private constructor(val model: String, val effort: String?)
         }
 
         /** Дополнительные форматы только по документированному контракту официального API. */
-        fun imageTypes(profile: ApiProfile, model: String): Set<String> =
-            if (!supportsImage(profile, model)) emptySet()
-            else if (profile.baseUrl == ApiPresets.XAI_BASE_URL || customAttachments(profile, model) != null) ChatImage.basicTypes
-            else ChatImage.mediaTypes
+        fun imageTypes(profile: ApiProfile, model: String): Set<String> = when {
+            !supportsImage(profile, model) -> emptySet()
+            profile.baseUrl == ApiPresets.XAI_BASE_URL || customAttachments(profile, model) != null -> ChatImage.basicTypes
+            profile.kind == ProviderKind.GEMINI -> ChatImage.webpTypes
+            else -> ChatImage.mediaTypes
+        }
 
         fun supportsPdf(profile: ApiProfile, model: String): Boolean =
             estimatedPdfPageTokens(profile, model) != null

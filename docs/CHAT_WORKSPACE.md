@@ -271,8 +271,8 @@ API-чат с контекстом исходной переписки. Из API
 ссылки на локальные копии изображений и имена PDF; после отправки сами
 PDF не остаются в истории. Требуется приёмка на устройстве и живых API.
 
-Скрепка в обычном и проектном API-чате предлагает «Изображение PNG или
-JPEG» для Claude Fable 5.2, Opus 5.5, Sonnet 5.5 и Haiku 5.5 на прямом
+Скрепка в обычном и проектном API-чате предлагает «Изображения»
+для Claude Fable 5.2, Opus 5.5, Sonnet 5.5 и Haiku 5.5 на прямом
 API Anthropic, а также для Gemini 4 Carbon, Neon, Hydrogen и Argon,
 Gemini 3.8 Flash, 3.6 Flash, 3.5 и 3.1 Flash-Lite, 3.1 Pro Preview,
 3 Flash Preview и 2.5 Flash-Lite на прямом API Gemini.
@@ -289,6 +289,12 @@ Luna, GPT-5.5, GPT-5.4, GPT-5.4 mini и nano, GPT-5.2. OpenAI
 Для поддерживаемых моделей Anthropic, Gemini и OpenAI можно выбрать также
 статический WebP. Формат передаётся без перекодирования, анимация и
 повреждённая структура RIFF отклоняются. Для xAI оставлены PNG и JPEG.
+Поддерживаемые модели официальных Anthropic и OpenAI также принимают
+статический GIF87a/89a без перекодирования. Приложение проверяет
+структуру блоков, один кадр и размеры холста. GIF с циклами,
+несколькими кадрами или усечёнными блоками отклоняется до отправки.
+[Тип вложения Anthropic](https://github.com/anthropics/anthropic-sdk-python/blob/main/src/anthropic/types/base64_image_source_param.py) ·
+[Форматы OpenAI](https://developers.openai.com/api/docs/guides/images-vision).
 Поддержка сверена с [Anthropic](https://platform.claude.com/docs/en/build-with-claude/vision),
 [Gemini](https://ai.google.dev/gemini-api/docs/image-understanding) и
 [OpenAI](https://developers.openai.com/api/docs/guides/images-vision).

@@ -117,6 +117,21 @@ class ApiChatRecordsTest {
         assertFalse(image.base64 in disk)
     }
 
+    @Test fun staticGifSurvivesRestartInEncryptedQueue() {
+        val bytes = "R0lGODdhEAAQAIEAAP8AAAAAAAAAAAAAACwAAAAAEAAQAEAIHQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFgQEBADs="
+        val gif = ChatImage.fromBase64("frame.gif", ChatImage.GIF, 16, 16, bytes).valueOrNull()!!
+        val visual = message.copy(image = gif)
+        val encrypted = store().seal(chat.id, visual).valueOrNull()!!
+        assertIs<Outcome.Success<Unit>>(store().write(listOf(chat), mapOf(chat.id to encrypted)))
+        val restarted = store()
+        val saved = restarted.read().valueOrNull()!!.queued.getValue(chat.id)
+        val restored = restarted.open(chat.id, saved).valueOrNull()!!.image!!
+        assertEquals(ChatImage.GIF, restored.mediaType)
+        assertEquals(bytes, restored.base64)
+        assertEquals(16, restored.width)
+        assertEquals(16, restored.height)
+    }
+
     @Test fun pdfSurvivesRestartWithItsPageCountAndStaysEncrypted() {
         val pdf = ChatPdf.fromBytes("private-report.pdf", 7, "%PDF-1.7\nprivate report bytes".toByteArray()).valueOrNull()!!
         val document = message.copy(question = "", text = chatQuestion("", null, pdf), attachments = emptyList(),
