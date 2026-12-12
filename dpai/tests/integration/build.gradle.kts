@@ -1,4 +1,6 @@
 // Межмодульные сценарии (docs/TESTING.md, «Слои»).
+import java.nio.file.Files
+
 plugins {
     id("dpai.test-suite")
 }
@@ -22,7 +24,7 @@ tasks.named<Test>("test") {
 tasks.register<Test>("performanceTest") {
     // Локальное значение: doFirst хранит Provider, а не объект скрипта
     // Gradle, который запрещён в кеше конфигурации.
-    val performanceResults = layout.buildDirectory.file("perf/results.txt")
+    val performanceReports = layout.buildDirectory.dir("perf")
     description = "Бюджеты хоста и нагрузка после сборки (D-121)"
     group = "verification"
     testClassesDirs = sourceSets["test"].output.classesDirs
@@ -32,7 +34,11 @@ tasks.register<Test>("performanceTest") {
     // Замер относится к этому прогону и хосту: кеш не заменяет измерение.
     outputs.upToDateWhen { false }
     outputs.doNotCacheIf("Замеры выполняются заново на текущем хосте") { true }
-    doFirst { performanceResults.get().asFile.delete() }
+    doFirst {
+        val reports = performanceReports.get()
+        Files.deleteIfExists(reports.file("results.txt").asFile.toPath())
+        Files.deleteIfExists(reports.file("storage-write-pairs.tsv").asFile.toPath())
+    }
 }
 
 

@@ -100,7 +100,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: DPmetaApp-performance-${{ github.sha }}
-          path: dpai/tests/integration/build/perf/results.txt
+          path: |
+            dpai/tests/integration/build/perf/results.txt
+            dpai/tests/integration/build/perf/storage-write-pairs.tsv
           if-no-files-found: error
           retention-days: 14
       - name: Short endurance and recovery scenario

@@ -112,8 +112,10 @@ class PerformanceTest {
     /** Только диагностика замера: реальные операции Vfs не заменяются и не повторяются. */
     private class StorageTiming(private val disk: Vfs, private val clock: Clock) : Vfs by disk {
         enum class Op { MKDIRS, WRITE, FSYNC, EXISTS, READ, RENAME, FSYNC_DIR, DELETE, WRITE_FRESH }
-        data class Sample(val osMs: Double, val totalMs: Double, val ns: LongArray, val counts: IntArray,
+        data class Sample(val offsetNs: Long, val osNs: Long, val totalNs: Long, val ns: LongArray, val counts: IntArray,
                           val rawNs: LongArray) {
+            val osMs: Double get() = osNs / 1e6
+            val totalMs: Double get() = totalNs / 1e6
             val ioMs: Double get() = ns.sum() / 1e6
         }
 
@@ -145,8 +147,8 @@ class PerformanceTest {
             counts.fill(0)
         }
 
-        fun take(osMs: Double, totalMs: Double, rawNs: LongArray): Sample {
-            val result = Sample(osMs, totalMs, ns.copyOf(), counts.copyOf(), rawNs.copyOf())
+        fun take(offsetNs: Long, osNs: Long, totalNs: Long, rawNs: LongArray): Sample {
+            val result = Sample(offsetNs, osNs, totalNs, ns.copyOf(), counts.copyOf(), rawNs.copyOf())
             reset()
             return result
         }
@@ -180,7 +182,7 @@ class PerformanceTest {
         bodyA: () -> Unit,
         bodyB: () -> Unit,
         afterWarmup: () -> Unit = {},
-        afterPair: (Double, Double) -> Unit = { _, _ -> },
+        afterPair: ((offsetNs: Long, aNs: Long, bNs: Long) -> Unit)? = null,
     ): Pair<Stat, Stat> {
         repeat(warmup) {
             bodyA()
@@ -189,15 +191,18 @@ class PerformanceTest {
         afterWarmup()
         val xa = DoubleArray(n)
         val xb = DoubleArray(n)
+        val start = real.monotonicNanos()
         for (i in 0 until n) {
             val t0 = real.monotonicNanos()
             bodyA()
             val t1 = real.monotonicNanos()
             bodyB()
             val t2 = real.monotonicNanos()
-            xa[i] = (t1 - t0) / 1_000_000.0
-            xb[i] = (t2 - t1) / 1_000_000.0
-            afterPair(xa[i], xb[i])
+            val osNs = t1 - t0
+            val measuredNs = t2 - t1
+            xa[i] = osNs / 1_000_000.0
+            xb[i] = measuredNs / 1_000_000.0
+            afterPair?.invoke(t0 - start, osNs, measuredNs)
         }
         fun stat(name: String, xs: DoubleArray): Stat {
             xs.sort()
@@ -212,12 +217,42 @@ class PerformanceTest {
         stats += line
     }
 
+    private fun reportFile(name: String): File? {
+        val root = System.getProperty("dpai.repoRoot") ?: return null
+        return File(root, "tests/integration/build/perf/$name").apply { parentFile.mkdirs() }
+    }
+
     @AfterTest
     fun report() {
-        val root = System.getProperty("dpai.repoRoot") ?: return
-        val f = File(root, "tests/integration/build/perf/results.txt")
-        f.parentFile.mkdirs()
-        f.appendText(stats.joinToString("\n", postfix = "\n"))
+        reportFile("results.txt")?.appendText(stats.joinToString("\n", postfix = "\n"))
+    }
+
+    private fun reportStoragePairs(samples: List<StorageTiming.Sample>, rawStages: List<String>) {
+        val file = reportFile("storage-write-pairs.tsv") ?: return
+        val operations = StorageTiming.Op.entries
+        val header = buildList {
+            addAll(listOf("pair", "offset_ns", "os_ns", "write_ns"))
+            for (stage in rawStages) add("os_${stage.lowercase()}_ns")
+            for (op in operations) {
+                val prefix = "vfs_${op.name.lowercase()}"
+                add("${prefix}_ns")
+                add("${prefix}_calls")
+            }
+        }
+        file.bufferedWriter().use { writer ->
+            writer.appendLine(header.joinToString("\t"))
+            samples.forEachIndexed { index, sample ->
+                val row = buildList {
+                    addAll(listOf(index + 1L, sample.offsetNs, sample.osNs, sample.totalNs))
+                    addAll(sample.rawNs.toList())
+                    for (op in operations) {
+                        add(sample.ns[op.ordinal])
+                        add(sample.counts[op.ordinal].toLong())
+                    }
+                }
+                writer.appendLine(row.joinToString("\t"))
+            }
+        }
     }
 
     private fun journal(name: String): EventJournal = (EventJournal.open(NioVfs(Files.createTempDirectory(dir, name)), "journal.log") as Outcome.Success).value
@@ -339,8 +374,9 @@ class PerformanceTest {
             },
             bodyB = { check(store.write("doc", doc).isSuccess) },
             afterWarmup = disk::reset,
-            afterPair = { osMs, totalMs -> samples.add(disk.take(osMs, totalMs, rawNs)) },
+            afterPair = { offsetNs, osNs, totalNs -> samples.add(disk.take(offsetNs, osNs, totalNs, rawNs)) },
         )
+        reportStoragePairs(samples, rawStages)
         // Диагностика не меняет ни порядок пар, ни критерии приёмки.
         // Время Vfs включает ожидание ОС; остаток также включает планировщик и GC.
         for (op in StorageTiming.Op.entries) {
