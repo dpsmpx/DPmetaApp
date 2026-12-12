@@ -162,8 +162,9 @@ class ApiChatRecordsTest {
         fun image(name: String) = ChatImage.fromBytes(name, "image/jpeg", 16, 32,
             byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 1)).valueOrNull()!!
         fun pdf(name: String, pages: Int) = ChatPdf.fromBytes(name, pages, "%PDF-1.7 private bytes".toByteArray()).valueOrNull()!!
-        val images = listOf(image("secret-one.jpg"), image("secret-two.jpg"))
-        val pdfs = listOf(pdf("secret-one.pdf", 6), pdf("secret-two.pdf", 10))
+        val revision = "fa".repeat(32)
+        val images = listOf(image("secret-one.jpg").fromProject(revision), image("secret-two.jpg"))
+        val pdfs = listOf(pdf("secret-one.pdf", 6), pdf("secret-two.pdf", 10).fromProject(revision))
         val visual = message.copy(question = "", text = chatQuestion("", images, pdfs), attachments = emptyList(),
             image = images.first(), pdf = pdfs.first(), additionalImages = images.drop(1), additionalPdfs = pdfs.drop(1))
         val encrypted = store().seal(chat.id, visual).valueOrNull()!!
@@ -171,9 +172,25 @@ class ApiChatRecordsTest {
         val restarted = store()
         val restored = restarted.open(chat.id, restarted.read().valueOrNull()!!.queued.getValue(chat.id)).valueOrNull()!!
         assertEquals(visual.text, restored.text)
+        assertIs<Outcome.Failure>(restored.checkProjectMedia { id ->
+            assertEquals(chat.project, id)
+            Outcome.failure(DiagCode.STATE_CONFLICT, "проект удалён")
+        })
+        assertEquals(listOf(revision, null), restored.images.map { it.projectRevision })
+        assertEquals(listOf(null, revision), restored.pdfs.map { it.projectRevision })
+        assertIs<Outcome.Failure>(store().seal(chat.id, visual.copy(project = null)))
+        assertIs<Outcome.Failure>(store().seal(chat.id, visual.copy(image = images.first().fromProject("invalid"))))
+        val draft = ChatFileAttachments(2000)
+        draft.restore(restored.attachments, restored.images, restored.pdfs)
+        assertIs<Outcome.Failure>(draft.message(""))
+        draft.removeImage(restored.images.first())
+        assertIs<Outcome.Failure>(draft.message(""))
+        draft.removePdf(restored.pdfs.last())
+        assertIs<Outcome.Success<*>>(draft.message(""))
         assertEquals(images.map { it.name to it.base64 }, restored.images.map { it.name to it.base64 })
         assertEquals(pdfs.map { Triple(it.name, it.pages, it.base64) }, restored.pdfs.map { Triple(it.name, it.pages, it.base64) })
         val disk = dir.resolve("docs").resolve("api-chats").toFile().readText()
+        assertFalse(revision in disk)
         for (item in images) assertFalse(item.name in disk || item.base64 in disk)
         for (item in pdfs) assertFalse(item.name in disk || item.base64 in disk)
         assertIs<Outcome.Failure>(store().seal(chat.id, visual.copy(additionalImages = images)))

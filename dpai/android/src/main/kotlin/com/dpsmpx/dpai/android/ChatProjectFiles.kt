@@ -28,7 +28,7 @@ internal data class ChatProjectFiles(val project: ProjectEntry, val target: Targ
     val revision: String get() = location.contextRevision(project, target, profile.revision)
     fun binding(owner: String): ContextBinding = ContextBinding(project.project, AutomationContext.revision(project, target), owner, profile.revision)
 
-    fun <T> read(context: Context, use: (FileTree) -> Outcome<T>): Outcome<T> = open(context) { use(ContextTree(it, profile)) }
+    inline fun <T> read(context: Context, use: (FileTree) -> Outcome<T>): Outcome<T> = open(context) { use(ContextTree(it, profile)) }
 
     fun <T> artifact(context: Context, path: String, use: (FileTree, TreeArtifacts.Artifact) -> Outcome<T>): Outcome<T> {
         if (!ChatArtifacts.allowedPath(path) || !profile.canRead(path)) {
@@ -58,7 +58,7 @@ internal data class ChatProjectFiles(val project: ProjectEntry, val target: Targ
             }
         }
 
-    private fun <T> open(context: Context, writable: Boolean = false, use: (FileTree) -> Outcome<T>): Outcome<T> {
+    private inline fun <T> open(context: Context, writable: Boolean = false, use: (FileTree) -> Outcome<T>): Outcome<T> {
         val tree: FileTree = if (target.inApp) {
             val relative = WorkspacePaths.homeRelative(target, root)
                 ?: return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "папка вне домашнего дерева Linux")

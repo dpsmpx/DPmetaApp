@@ -5,7 +5,10 @@ import com.dpsmpx.dpai.core.result.Outcome
 import java.util.Base64
 
 /** Снимок явно выбранного PDF. Число страниц измеряется на устройстве. */
-class ChatPdf private constructor(val name: String, val pages: Int, val base64: String) {
+class ChatPdf private constructor(val name: String, val pages: Int, val base64: String,
+                                  val projectRevision: String? = null) {
+    fun fromProject(revision: String) = ChatPdf(name, pages, base64, revision)
+
     companion object {
         const val MEDIA_TYPE = "application/pdf"
         const val MAX_BYTES = ApiChatOptions.MAX_BINARY_BYTES.toInt()

@@ -79,6 +79,7 @@ internal class ApiChatRecords(private val documents: DocumentStore, private val 
 
     fun seal(id: CorrelationId, submission: ModelsStore.Submission): Outcome<String> {
         com.dpsmpx.dpai.providers.ApiChatOptions.binaryAttachmentFailure(submission.images, submission.pdfs)?.let { return it }
+        if (submission.mediaRevisions.any { submission.project == null || !HASH.matches(it) }) return invalid()
         val data = linkedMapOf<String, JsonValue>(
             "question" to JsonString(submission.question),
             "profile" to ApiProfileBook.toJson(listOf(submission.profile)),
@@ -92,10 +93,12 @@ internal class ApiChatRecords(private val documents: DocumentStore, private val 
         submission.model?.let { data["model"] = JsonString(it) }
         submission.effort?.let { data["effort"] = JsonString(it) }
         submission.handoverRevision?.let { data["handoverRevision"] = JsonString(it) }
+        fun JsonObject.bound(revision: String?) = if (revision == null) this
+            else JsonObject(fields + ("projectRevision" to JsonString(revision)))
         fun imageJson(it: ChatImage) = JsonObject.of("name" to JsonString(it.name), "mediaType" to JsonString(it.mediaType),
-            "width" to JsonNumber.of(it.width), "height" to JsonNumber.of(it.height), "data" to JsonString(it.base64))
+            "width" to JsonNumber.of(it.width), "height" to JsonNumber.of(it.height), "data" to JsonString(it.base64)).bound(it.projectRevision)
         fun pdfJson(it: ChatPdf) = JsonObject.of("name" to JsonString(it.name),
-            "pages" to JsonNumber.of(it.pages), "data" to JsonString(it.base64))
+            "pages" to JsonNumber.of(it.pages), "data" to JsonString(it.base64)).bound(it.projectRevision)
         submission.image?.let { data["image"] = imageJson(it) }
         submission.pdf?.let { data["pdf"] = pdfJson(it) }
         if (submission.additionalImages.isNotEmpty()) data["additionalImages"] = JsonArray(submission.additionalImages.map(::imageJson))
@@ -124,15 +127,21 @@ internal class ApiChatRecords(private val documents: DocumentStore, private val 
             val width = item.int("width") ?: return null
             val height = item.int("height") ?: return null
             val bytes = item.string("data") ?: return null
+            val revision = item.optString("projectRevision")
+            if (revision != null && (project == null || !HASH.matches(revision))) return null
             item.finish()
-            return ChatImage.fromBase64(name, media, width, height, bytes).valueOrNull()
+            val image = ChatImage.fromBase64(name, media, width, height, bytes).valueOrNull() ?: return null
+            return if (revision == null) image else image.fromProject(revision)
         }
         fun readPdf(item: JsonFields): ChatPdf? {
             val name = item.string("name") ?: return null
             val pages = item.int("pages") ?: return null
             val bytes = item.string("data") ?: return null
+            val revision = item.optString("projectRevision")
+            if (revision != null && (project == null || !HASH.matches(revision))) return null
             item.finish()
-            return ChatPdf.fromBase64(name, pages, bytes).valueOrNull()
+            val pdf = ChatPdf.fromBase64(name, pages, bytes).valueOrNull() ?: return null
+            return if (revision == null) pdf else pdf.fromProject(revision)
         }
         val image = fields.optObj("image")?.let { readImage(it) ?: return invalid() }
         val pdf = fields.optObj("pdf")?.let { readPdf(it) ?: return invalid() }

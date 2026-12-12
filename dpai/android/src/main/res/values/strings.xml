@@ -427,6 +427,7 @@
         <item quantity="other">В одно сообщение можно приложить до %1$d файла.</item>
     </plurals>
     <string name="chat_attachment_up">Вверх</string>
+    <string name="chat_project_media_hint">Можно выбрать вместе текст, изображения и PDF в форматах, доступных выбранной модели.</string>
     <string name="chat_attachment_empty">Доступных файлов в этой папке нет.</string>
     <string name="chat_attachment_add_count">Приложить (%1$d)</string>
     <string name="chat_scheduled">Отправится после текущего ответа</string>

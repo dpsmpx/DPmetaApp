@@ -141,10 +141,11 @@ class GeminiProviderTest {
     @Test
     fun pdfAndImageAreInTheLatestGeminiUserMessageOnly() {
         val imageSize = 5000
-        val image = sampleChatImage(imageSize)
+        val revision = "ab".repeat(32)
+        val image = sampleChatImage(imageSize).fromProject(revision)
         val pdfSize = ApiChatOptions.MAX_BINARY_BYTES.toInt() - imageSize
         val bytes = "%PDF-1.7".toByteArray().copyOf(pdfSize)
-        val pdf = ChatPdf.fromBytes("report.pdf", 1, bytes).valueOrNull()!!
+        val pdf = ChatPdf.fromBytes("report.pdf", 1, bytes).valueOrNull()!!.fromProject(revision)
         val t = FakeTransport { FakeReply(200, stream) }
         val p = provider(t)
         val visual = request.copy(model = "models/gemini-4-hydrogen", pdf = pdf, image = image,
@@ -161,6 +162,8 @@ class GeminiProviderTest {
         assertEquals("Ещё", parts[1].obj()?.get("text").str())
         assertEquals("image/png", parts[2].obj()?.get("inlineData").obj()?.get("mimeType").str())
         assertFalse(pdf.name in t.bodyOf())
+        assertFalse(revision in t.bodyOf())
+        assertEquals(image.base64, parts[2].obj()?.get("inlineData").obj()?.get("data").str())
 
         val excess = ChatPdf.fromBytes(pdf.name, pdf.pages, bytes.copyOf(pdfSize + 1)).valueOrNull()!!
         assertEquals(DiagCode.VALUE_INVALID, p.chat(visual.copy(pdf = excess), Cancel()) {}.errors.single().code)

@@ -434,6 +434,7 @@
         <item quantity="other">Attach up to %1$d files to a message.</item>
     </plurals>
     <string name="chat_attachment_up">Up</string>
+    <string name="chat_project_media_hint">Select text, images and PDFs together in formats supported by the selected model.</string>
     <string name="chat_attachment_empty">No available files in this folder.</string>
     <string name="chat_attachment_add_count">Attach (%1$d)</string>
     <string name="chat_scheduled">Will send after the current reply</string>

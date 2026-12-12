@@ -84,6 +84,13 @@ class ChatFileAttachmentsTest {
         val project = ProjectEntry(ids.next(IdKinds.PROJECT), ids.next(IdKinds.REPOSITORY), target.id, "/root/project", "/root/trees", "main", emptyList())
         val location = WorkspaceLocation(project.project, project.repository, target.id, ids.next(IdKinds.TASK), ids.next(IdKinds.WORKTREE), "/root/trees/task", "task")
         val place = ChatProjectFiles(project, target, location, ContextProfile())
+        val draft = ChatFileAttachments(2000)
+        val pdf = com.dpsmpx.dpai.providers.ChatPdf.fromBytes("report.pdf", 1, "%PDF-1.7".toByteArray()).valueOrNull()!!
+        draft.addPdf(Outcome.success(pdf.fromProject(place.revision)))
+        assertIs<Outcome.Success<*>>(draft.message("") { Outcome.success(place) })
+        assertIs<Outcome.Failure>(draft.message("") { Outcome.success(place.copy(location = location.copy(path = "/root/other"))) })
+        val restricted = place.copy(profile = ContextProfile(mode = ContextMode.MINIMAL, roots = listOf("src")))
+        assertIs<Outcome.Failure>(draft.message("") { Outcome.success(restricted) })
         val conversation = ids.next(IdKinds.CORRELATION)
         val binding = place.binding(EnvironmentApprovalBroker.chat(conversation.value))
         val artifacts = ChatArtifactFiles.Api(project.project, conversation, binding.revision)

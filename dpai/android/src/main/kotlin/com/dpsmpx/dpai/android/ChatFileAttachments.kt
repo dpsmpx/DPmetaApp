@@ -99,15 +99,16 @@ internal class ChatFileAttachments(private val limit: Int) {
         val references = parts.filter(Entry::reference)
         if (references.isNotEmpty() && (verify == null || references.any { it.projectRevision == null }))
             return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "живые ссылки требуют привязки CLI; выберите файлы заново")
-        val project = parts.firstNotNullOfOrNull(Entry::projectRevision)
-        if (project != null) {
+        val revisions = parts.mapNotNull(Entry::projectRevision) + images.mapNotNull(ChatImage::projectRevision) +
+            pdfs.mapNotNull(ChatPdf::projectRevision)
+        if (revisions.isNotEmpty()) {
             val place = when (val result = resolveProject?.invoke()) {
                 is Outcome.Failure -> return result
                 is Outcome.Success -> result.value
                 null -> null
             }
             val current = place?.revision
-            if (current != project || parts.any { it.projectRevision != null && it.projectRevision != current }) {
+            if (revisions.any { it != current }) {
                 return Outcome.failure(DiagCode.STATE_CONFLICT, "проект, дерево или профиль контекста изменились. Уберите вложения проекта и выберите их заново")
             }
             if (references.isNotEmpty()) {
@@ -132,6 +133,19 @@ internal class ChatFileAttachments(private val limit: Int) {
                 }
             }
         }
+    }
+
+    fun accept(picked: Outcome<ChatSnapshot>, maxFiles: String): String? {
+        when (picked) {
+            is Outcome.Failure -> return picked.diagnostics.first().message
+            is Outcome.Success -> when (val item = picked.value) {
+                is ChatSnapshot.Image -> addImage(Outcome.success(item.value))
+                is ChatSnapshot.Pdf -> addPdf(Outcome.success(item.value))
+                is ChatSnapshot.Text -> if (files.size >= ChatAttachments.MAX_FILES) return maxFiles
+                    else add(Outcome.success(item.value))
+            }
+        }
+        return error
     }
 
     fun remove(entry: Entry) { files = files - entry; error = null }
@@ -196,6 +210,8 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
     val pickerTypes = if ("image/png" in imageTypes) imageTypes + convertibleImages else imageTypes
     val imageNotSupported = stringResource(R.string.chat_image_model_required)
     val pdfNotSupported = stringResource(R.string.chat_pdf_model_required)
+    val reader = ChatSnapshotReader(pickerTypes, allowPdf, imageNotSupported, pdfNotSupported,
+        ::readChatImage, { inspectChatPdf(context, it) })
     var chooseSource by remember(key) { mutableStateOf(false) }
     var chooseProject by remember(key) { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -205,48 +221,12 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                 val errors = mutableListOf<String>()
                 state.error = null
                 val limit = ChatAttachments.MAX_FILES + ApiChatOptions.MAX_BINARY_ATTACHMENTS
-                val maxBytes = when {
-                    allowPdf -> ChatPdf.MAX_BYTES
-                    imageTypes.isNotEmpty() -> ChatImage.MAX_BYTES
-                    else -> ChatAttachments.MAX_BYTES.toInt()
-                }
                 for (uri in uris.take(limit)) {
                     val picked = withContext(Dispatchers.IO) {
                         val declared = runCatching { context.contentResolver.getType(uri) }.getOrNull()
-                        readChatDocument(context, uri, maxBytes.toLong()).then { file ->
-                            ChatAttachments.attachmentMediaType(declared, file.bytes).map { type -> file to type }
-                        }
+                        readChatDocument(context, uri, reader.maxBytes).then { reader.decode(it, declared) }
                     }
-                    val (file, type) = when (picked) {
-                        is Outcome.Failure -> { errors += picked.diagnostics.first().message; continue }
-                        is Outcome.Success -> picked.value
-                    }
-                    if (type != null && (type in ChatImage.mediaTypes || type in convertibleImages)) {
-                        when {
-                            type !in pickerTypes -> errors += imageNotSupported
-                            else -> {
-                                val decoded = withContext(Dispatchers.IO) { readChatImage(file, type) }
-                                state.addImage(decoded)
-                                state.error?.let(errors::add)
-                            }
-                        }
-                    } else if (type == ChatPdf.MEDIA_TYPE) {
-                        when {
-                            !allowPdf -> errors += pdfNotSupported
-                            else -> {
-                                val decoded = withContext(Dispatchers.IO) { inspectChatPdf(context, file) }
-                                state.addPdf(decoded)
-                                state.error?.let(errors::add)
-                            }
-                        }
-                    } else if (state.files.size >= ChatAttachments.MAX_FILES) {
-                        errors += maxFiles
-                    } else {
-                        state.add(withContext(Dispatchers.IO) {
-                            ChatAttachments.decode(file.bytes).map { ChatFileAttachments.Entry(file.name, it) }
-                        })
-                        state.error?.let(errors::add)
-                    }
+                    state.accept(picked, maxFiles)?.let(errors::add)
                 }
                 if (uris.size > limit) errors += maxFiles
                 state.error = errors.distinct().joinToString("\n").ifEmpty { null }
@@ -298,7 +278,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
         onPdf = if (allowPdf) ({ chooseSource = false; launcher.launch(arrayOf(ChatPdf.MEDIA_TYPE)) }) else null,
         onCopyDevice = copyDevice?.let { { chooseSource = false; pickImport() } },
     )
-    if (chooseProject) ChatProjectPicker(state, allowProjectReferences, onClose = { chooseProject = false })
+    if (chooseProject) ChatProjectPicker(state, allowProjectReferences, reader, maxFiles, onClose = { chooseProject = false })
     return state
 }
 
@@ -380,7 +360,8 @@ internal fun ChatAttachmentChips(state: ChatFileAttachments, enabled: Boolean = 
 }
 
 @Composable
-private fun ChatProjectPicker(state: ChatFileAttachments, allowReferences: Boolean, onClose: () -> Unit) {
+private fun ChatProjectPicker(state: ChatFileAttachments, allowReferences: Boolean,
+                              reader: ChatSnapshotReader, maxFiles: String, onClose: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var place by remember { mutableStateOf<ChatProjectFiles?>(null) }
@@ -388,7 +369,9 @@ private fun ChatProjectPicker(state: ChatFileAttachments, allowReferences: Boole
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var references by remember { mutableStateOf(false) }
     var listed by remember(dir) { mutableStateOf<Outcome<List<FileEntry>>?>(null) }
-    val room = (ChatAttachments.MAX_FILES - state.files.size).coerceAtLeast(0)
+    val binaryRoom = if (references || !reader.supportsMedia) 0 else
+        (ApiChatOptions.MAX_BINARY_ATTACHMENTS - state.images.size - state.pdfs.size).coerceAtLeast(0)
+    val room = (ChatAttachments.MAX_FILES - state.files.size).coerceAtLeast(0) + binaryRoom
 
     fun resolve(expected: ChatProjectFiles?): Outcome<ChatProjectFiles> {
         val result = state.resolve?.invoke() ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "проект разговора недоступен")
@@ -419,6 +402,7 @@ private fun ChatProjectPicker(state: ChatFileAttachments, allowReferences: Boole
                         label = { Text(stringResource(R.string.chat_attachment_live_reference)) })
                     if (references) Text(stringResource(R.string.chat_attachment_live_reference_hint), style = MaterialTheme.typography.bodySmall)
                 }
+                if (reader.supportsMedia) Text(stringResource(R.string.chat_project_media_hint), style = MaterialTheme.typography.bodySmall)
                 val folder = place?.let { FileNames.name(it.root.replace('\\', '/').trimEnd('/')) }.orEmpty()
                 Row(Modifier.fillMaxWidth()) {
                     if (dir.isNotEmpty()) TextButton(enabled = !state.reading, onClick = { dir = FileNames.parent(dir) }) {
@@ -456,24 +440,22 @@ private fun ChatProjectPicker(state: ChatFileAttachments, allowReferences: Boole
                     try {
                         val result = withContext(Dispatchers.IO) {
                             resolve(expected).then { target -> target.read(context) { tree ->
+                                val errors = mutableListOf<String>()
                                 val revision = target.revision
-                                Outcome.success(paths.map { path ->
-                                    if (asReferences) projectFileReference(target, tree, path)
-                                    else tree.read(path, ChatAttachments.MAX_BYTES).then { ChatAttachments.decode(it) }
-                                        .map { ChatFileAttachments.Entry(path, it, revision) }
-                                })
+                                for (path in paths) {
+                                    if (!isActive) break
+                                    val picked = if (asReferences) projectFileReference(target, tree, path).map { ChatSnapshot.Text(it) }
+                                        else reader.readProject(tree, path, revision)
+                                    withContext(Dispatchers.Main) {
+                                        state.accept(picked, maxFiles)?.let { errors += "$path: $it" }
+                                    }
+                                }
+                                Outcome.success(errors)
                             } }
                         }
-                        when (result) {
-                            is Outcome.Failure -> state.error = result.diagnostics.first().message
-                            is Outcome.Success -> {
-                                val errors = mutableListOf<String>()
-                                for ((path, item) in paths.zip(result.value)) {
-                                    state.add(item)
-                                    state.error?.let { errors += "$path: $it" }
-                                }
-                                state.error = errors.distinct().joinToString("\n").ifEmpty { null }
-                            }
+                        state.error = when (result) {
+                            is Outcome.Failure -> result.diagnostics.first().message
+                            is Outcome.Success -> result.value.distinct().joinToString("\n").ifEmpty { null }
                         }
                         onClose()
                     } finally { state.reading = false }

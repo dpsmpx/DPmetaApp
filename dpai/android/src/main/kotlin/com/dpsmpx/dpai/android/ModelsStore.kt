@@ -99,6 +99,22 @@ object ModelsStore {
     ) {
         val images: List<ChatImage> get() = listOfNotNull(image) + additionalImages
         val pdfs: List<ChatPdf> get() = listOfNotNull(pdf) + additionalPdfs
+
+        val mediaRevisions: List<String> get() =
+            images.mapNotNull(ChatImage::projectRevision) + pdfs.mapNotNull(ChatPdf::projectRevision)
+
+        fun checkProjectMedia(resolve: (ProjectId) -> Outcome<ChatProjectFiles>): Outcome<Unit> {
+            val revisions = mediaRevisions
+            if (revisions.isEmpty()) return Outcome.success(Unit)
+            val id = project ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "проект вложений недоступен")
+            val current = when (val result = resolve(id)) {
+                is Outcome.Failure -> return result
+                is Outcome.Success -> result.value.revision
+            }
+            if (revisions.any { it != current }) return Outcome.failure(DiagCode.STATE_CONFLICT,
+                "проект, дерево или профиль чтения изменились. Выберите вложения проекта заново")
+            return Outcome.success(Unit)
+        }
     }
 
     /** Только живой ход даёт право продолжить автоматически. После восстановления ждём человека. */
@@ -579,6 +595,8 @@ object ModelsStore {
             return start(conv, message, options)
         }
         ApiChatOptions.attachmentFailure(profile, options.model, message.images, message.pdfs)?.let { return it.errors.first().message }
+        val checked = message.checkProjectMedia { ChatProjectFiles.api(app, it) }
+        if (checked is Outcome.Failure) return checked.errors.first().message
         if (active?.cancel !== after || after.cancelled) return "текущий ход завершился или остановлен: отправьте сообщение снова"
         val project = conv.project.takeIf { access.files }
         if (workspace?.project?.project != project) return "рабочее дерево проекта недоступно"
@@ -704,6 +722,8 @@ object ModelsStore {
         val image = message.image
         val pdf = message.pdf
         ApiChatOptions.attachmentFailure(profile, options.model, message.images, message.pdfs)?.let { return it.errors.first().message }
+        val checked = message.checkProjectMedia { ChatProjectFiles.api(app, it) }
+        if (checked is Outcome.Failure) return checked.errors.first().message
         val handoverRevision = message.handoverRevision
         val modelRef = AiModelRef.api(profile, options.model)
         val admission = AiAdmission.global.check(modelRef)
@@ -768,7 +788,7 @@ object ModelsStore {
                     (expectedRevision != null || pollReply) && attempt.profile !in profileFlow.value ->
                         Outcome.failure(DiagCode.STATE_CONFLICT, "профиль запроса изменился")
                     pollReply -> AiAdmission.global.check(modelRef)
-                    else -> Outcome.success(Unit)
+                    else -> message.checkProjectMedia { ChatProjectFiles.api(app, it) }
                 }
                 val ready = authorize()
                 if (ready is Outcome.Failure) return@runCatching ready

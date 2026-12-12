@@ -12,7 +12,11 @@ class ChatImage private constructor(
     val width: Int,
     val height: Int,
     val base64: String,
+    val projectRevision: String? = null,
 ) {
+    /** Только локальная привязка снимка. В запрос входит само изображение. */
+    fun fromProject(revision: String) = ChatImage(name, mediaType, width, height, base64, revision)
+
     /** Верхняя оценка до уменьшения изображения провайдером (визуальные блоки 28×28). */
     internal val anthropicTokens: Long get() = ((width + 27) / 28L) * ((height + 27) / 28L)
 
