@@ -3,6 +3,9 @@ package com.dpsmpx.dpai.tests.integration
 import com.dpsmpx.dpai.accounts.Accounts
 import com.dpsmpx.dpai.accounts.AccountsState
 import com.dpsmpx.dpai.accounts.AuthStatus
+import com.dpsmpx.dpai.automation.AutomationGate
+import com.dpsmpx.dpai.automation.AutomationTrigger
+import com.dpsmpx.dpai.orchestrator.tasks.TasksProjection
 import com.dpsmpx.dpai.core.clock.ManualClock
 import com.dpsmpx.dpai.core.clock.RandomSource
 import com.dpsmpx.dpai.core.ids.IdGenerator
@@ -51,7 +54,7 @@ class PollingDurabilityTest {
         }
     }
 
-    private class Harness(root: Path) {
+    private class Harness(root: Path, gate: AutomationGate = AutomationGate.NONE) {
         val clock = ManualClock()
         val ids = IdGenerator(clock, RandomSource.seeded(223))
         val disk = Counting(NioVfs(root))
@@ -82,7 +85,7 @@ class PollingDurabilityTest {
             val profile = VerificationProfile(project, mapOf(VerifyLevel.NORMAL to listOf(VerifyStep("проверка", listOf("check")))))
             o = Orchestrator(clock, ids, RandomSource.seeded(225), journal, runner,
                 ProjectConfig(project, null, root.toString(), profile), listOf(TargetSlot(target, emptySet(), 8)), null,
-                Verifier({ _, _, _ -> verifications++; Outcome.success(Completed(0, emptyList(), emptyList())) }, clock), accounts)
+                Verifier({ _, _, _ -> verifications++; Outcome.success(Completed(0, emptyList(), emptyList())) }, clock), accounts, automationGate = gate)
             repeat(8) { assertTrue(o.addTask("задача $it", "цель $it").isSuccess) }
             o.tick()
             assertEquals(8, o.sessions.sessions.size)
@@ -121,6 +124,33 @@ class PollingDurabilityTest {
         assertTrue(queued && stopped)
         assertEquals(TaskState.CANCELLED, h.o.tasks.tasks.getValue(victim).state)
         assertTrue(h.o.invariants().isEmpty())
+    }
+
+    @Test fun directCompletionSavesOneFlushPerTaskAndGateStillSeesDurableVerification() {
+        fun finish(h: Harness): Int {
+            val before = h.disk.writes
+            repeat(10) {
+                if (h.o.tasks.tasks.values.any { it.state != TaskState.DONE }) {
+                    h.advance()
+                    h.o.tick()
+                }
+            }
+            assertEquals(8, h.verifications)
+            assertTrue(h.o.tasks.tasks.values.all { it.state == TaskState.DONE })
+            val reopened = EventJournal.open(h.disk, "data/journal.log").valueOrNull()!!
+            assertEquals(h.o.tasks, StateRecovery(TasksProjection).replayAll(reopened))
+            return h.disk.writes - before
+        }
+        val direct = finish(Harness(root.resolve("direct")))
+        lateinit var guarded: Harness
+        val seen = mutableListOf<TaskState>()
+        guarded = Harness(root.resolve("guarded"), AutomationGate { request, _ ->
+            if (request.trigger == AutomationTrigger.BEFORE_ACCEPT)
+                seen += StateRecovery(TasksProjection).replayAll(guarded.journal).tasks.getValue(request.task).state
+            Outcome.success(Unit)
+        })
+        assertEquals(direct + 8, finish(guarded))
+        assertEquals(List(8) { TaskState.VERIFIED }, seen)
     }
 
     @Test fun failedObservationFlushPreventsVerificationAndDone() {
