@@ -851,6 +851,7 @@ object ModelsStore {
                                 effort = choice.effort,
                                 inputBudget = com.dpsmpx.dpai.providers.ContextInputBudget(session.contextProfile.maxChars, session.contextProfile.maxTokens),
                                 onToolRoundUsage = recordUsage,
+                                failedToolRoundLimit = 3,
                                 image = image,
                                 pdf = pdf,
                                 additionalImages = message.additionalImages,

@@ -44,7 +44,7 @@ data class ChatRequest(
     /** Резерв непосредственно перед сетевым запросом, после локальных проверок. */
     val beforeRequest: ((estimatedInput: Long) -> Outcome<Unit>)? = null,
     val onRequestUsage: ((ChatUsage) -> Unit)? = null,
-    /** Для задач: остановить одинаковые последовательные раунды, целиком состоящие из ошибок. */
+    /** Число повторов цикла раундов, целиком состоящих из ошибок. null отключает проверку. */
     val failedToolRoundLimit: Int? = null,
     /** Идентификатор разговора вместе с областью проектного контекста. */
     val continuationScope: String? = null,

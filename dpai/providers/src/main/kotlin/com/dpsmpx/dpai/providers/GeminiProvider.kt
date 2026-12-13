@@ -149,7 +149,7 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
             providerIds[call.id]?.let { fields["id"] = jstr(it) }
             JsonObject.of("functionResponse" to JsonObject(fields))
         })) }, execute = run, onUsage = request.onToolRoundUsage, onRequestUsage = request.onRequestUsage,
-            failedRoundLimit = request.failedToolRoundLimit)
+            failedRoundLimit = request.failedToolRoundLimit, inputBudget = request.inputBudget)
     }
 
     private fun contents(request: ChatRequest): List<JsonValue> = request.messages.mapIndexed { index, message ->

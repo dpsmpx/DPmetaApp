@@ -174,7 +174,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
                 usage?.let { outputTokens(it, MessageFormat.CHAT) }, echo, calls, reason == "tool_calls",
                 usage?.let { cachedPromptTokens(it, request.model) }))
         }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("role" to jstr("tool"), "tool_call_id" to jstr(call.id), "content" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) },
-            execute = run, onUsage = request.onToolRoundUsage, onRequestUsage = request.onRequestUsage, failedRoundLimit = request.failedToolRoundLimit).map { reply ->
+            execute = run, onUsage = request.onToolRoundUsage, onRequestUsage = request.onRequestUsage, failedRoundLimit = request.failedToolRoundLimit, inputBudget = request.inputBudget).map { reply ->
                 val final = terminal ?: return@map reply
                 val completed = messages.drop(history.size).flatMap { if (it is JsonArray) it.items else listOf(it) } + final
                 reply.copy(deepSeekTurn = DeepSeekChat.remember(binding, request, reply, completed))
@@ -323,7 +323,7 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             }
             responseRound(reply)
         }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("type" to jstr("function_call_output"), "call_id" to jstr(call.id), "output" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) },
-            execute = run, onUsage = request.onToolRoundUsage, onRequestUsage = request.onRequestUsage, failedRoundLimit = request.failedToolRoundLimit)
+            execute = run, onUsage = request.onToolRoundUsage, onRequestUsage = request.onRequestUsage, failedRoundLimit = request.failedToolRoundLimit, inputBudget = request.inputBudget)
     }
 
     private fun responseRound(reply: JsonObject, streamedText: String = "", streamedRefusal: Boolean = false): Outcome<ToolLoop.Round> {

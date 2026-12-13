@@ -120,10 +120,10 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
                     tools.none { it.name == name } -> ToolResult("нет такого инструмента: $name", isError = true)
                     else -> runCatching { run(ToolCall(id, name, parsed)) }.getOrElse { e -> ToolResult("сбой инструмента: ${e.javaClass.simpleName}", isError = true) }
                 }
-                ToolCall(id, name, parsed ?: JsonObject.of()) to result.copy(text = result.text.take(MAX_TOOL_RESULT))
+                ToolCall(id, name, parsed ?: JsonObject.of()) to result.excerpt(MAX_TOOL_RESULT)
             }
             repeated.check(results)?.let { return it }
-            val blocks = results.map { (call, result) ->
+            val blocks = budgetResults(results, MAX_TOOL_RESULT, request.inputBudget).map { (call, result) ->
                 JsonObject(
                     linkedMapOf<String, JsonValue>(
                         "type" to jstr("tool_result"),
