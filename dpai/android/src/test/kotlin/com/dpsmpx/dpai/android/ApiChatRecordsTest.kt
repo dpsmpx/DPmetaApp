@@ -22,6 +22,7 @@ import com.dpsmpx.dpai.storage.document.DocumentStore
 import com.dpsmpx.dpai.storage.vfs.NioVfs
 import com.dpsmpx.dpai.storage.vfs.Vfs
 import com.dpsmpx.dpai.ui.DraftCipher
+import com.dpsmpx.dpai.ui.agentSeries
 import java.io.IOException
 import java.nio.file.Path
 import java.security.GeneralSecurityException
@@ -49,6 +50,25 @@ class ApiChatRecordsTest {
         chat.project, "chosen", "high", "cd".repeat(32))
 
     private fun store(vfs: Vfs = NioVfs(dir), cipher: DraftCipher = this.cipher) = ApiChatRecords(DocumentStore(vfs, "docs"), cipher)
+
+    @Test fun sameProfileAndModelAcrossChatsShareOnlyTheirOwnPollCounts() {
+        val poll = ChatPoll(ids.next(IdKinds.OPERATION), PollQuestion("Which?", listOf("A", "B"), true),
+            profile.id, "ab".repeat(32), null)
+        val reply = ChatEntry(ChatRole.ASSISTANT, "choose", model = "alpha", poll = poll)
+        fun history(entry: ChatEntry) = chat.copy(id = ids.next(IdKinds.CORRELATION), entries = chat.entries + entry)
+        val chats = listOf(history(reply), history(reply.copy(poll = poll.copy(answer = "A"))),
+            history(reply.copy(poll = null)), history(reply.copy(model = "beta")),
+            history(reply).copy(profile = ids.next(IdKinds.ACCOUNT)), history(reply.copy(model = null)),
+            history(reply.copy(model = null)))
+        val rows = agentSeries(chats.flatMap(::apiTrials), emptyList(), false)
+        assertEquals(5, rows.size)
+        val row = rows.first()
+        assertEquals(3, row.attempts)
+        assertEquals(1, row.completed)
+        assertEquals(2, row.polls)
+        assertEquals(1, row.answered)
+        assertEquals(3, row.pollSamples)
+    }
 
     @Test fun comparisonExcludesImportsUnsentRequestsAndBinaryTurns() {
         val user = chat.entries.single()

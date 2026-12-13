@@ -158,6 +158,62 @@ class PlanIntegrationTest {
         assertEquals(listOf(JsonString("PREPARING"), JsonString("BLOCKED")), records.map { it["state"] })
     }
 
+    @Test fun parallelTreesKeepBothCheckpointsAndRetryOnlyResolvedIntegration() {
+        val first = dir.resolve("first")
+        val second = dir.resolve("second")
+        command(root, "worktree", "add", "-q", "-b", "peer", first.toString(), base)
+        command(root, "worktree", "add", "-q", second.toString(), "task")
+        val ready = java.util.concurrent.CyclicBarrier(2)
+        fun edit(tree: Path, text: String): String {
+            tree.resolve("right").toFile().writeText(text)
+            tree.resolve("progress-$text").toFile().appendText("once\n")
+            ready.await(30, java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals(text, tree.resolve("right").toFile().readText())
+            command(tree.toString(), "add", "--", ".")
+            command(tree.toString(), "commit", "-q", "-m", text)
+            return command(tree.toString(), "rev-parse", "HEAD")
+        }
+        val workers = java.util.concurrent.Executors.newFixedThreadPool(2)
+        val peer = try {
+            val a = workers.submit<String> { edit(first, "one") }
+            val b = workers.submit<String> { edit(second, "two") }
+            source = b.get()
+            a.get()
+        } finally {
+            workers.shutdownNow()
+        }
+        val peerRequest = request().copy(sourceBranch = "peer", source = peer, task = ids.next(IdKinds.TASK),
+            approval = ids.next(IdKinds.APPROVAL))
+        val promoted = assertIs<Outcome.Success<PlanIntegration.Verified>>(apply(peerRequest,
+            save = { assertIs<Outcome.Success<*>>(store.write("peer", it)); Outcome.success(Unit) })).value
+        base = promoted.commit
+        val blocked = request()
+        assertIs<Outcome.Failure>(apply(blocked))
+        assertUntouched()
+        val saved = assertNotNull(store.read("integration").valueOrNull()?.content)
+        assertIs<Outcome.Success<JsonObject>>(PlanIntegration.readEvidence(saved, project, task))
+        assertEquals(JsonString("BLOCKED"), saved["state"])
+        assertEquals(JsonString(base), saved["base"])
+        assertEquals(JsonString(source), saved["source"])
+        assertEquals("one", first.resolve("right").toFile().readText())
+        assertEquals("two", second.resolve("right").toFile().readText())
+
+        // Оператор объединяет версии в остановленной ветке. Новый HEAD требует нового согласия.
+        val merge = host.run(ProcessSpec(listOf("git", "-C", second.toString(), "merge", "--no-commit", base)),
+            kotlin.time.Duration.parse("1m"))
+        assertEquals(1, merge.valueOrNull()?.exitCode)
+        assertEquals("right", command(second.toString(), "diff", "--name-only", "--diff-filter=U"))
+        second.resolve("right").toFile().writeText("one+two")
+        command(second.toString(), "commit", "-qam", "resolution")
+        assertIs<Outcome.Failure>(apply(blocked))
+        source = command(second.toString(), "rev-parse", "HEAD")
+        val retry = request().copy(approval = ids.next(IdKinds.APPROVAL))
+        assertIs<Outcome.Success<PlanIntegration.Verified>>(apply(retry))
+        assertEquals("one+two", Path.of(root, "right").toFile().readText())
+        for (name in listOf("one", "two")) assertEquals("once\n", Path.of(root, "progress-$name").toFile().readText())
+        assertEquals(1, records.count { it["state"] == JsonString("CHECKING") })
+    }
+
     @Test fun sourceChangedDuringCheckRequiresNewApproval() {
         val old = source
         val runner = StepRunner { _, _, _ ->

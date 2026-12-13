@@ -641,6 +641,9 @@
     <string name="agent_command">Команда с кодом выхода 0</string>
     <string name="agent_repeat">Для сравнения повторите тот же запрос. Отправка выполняется вручную.</string>
     <string name="agent_baseline"> · база</string>
+    <string name="agent_series">Попыток %1$d · завершено %2$d (неизвестно %3$d)\nВсе условия выполнены %4$d · недостаточно данных %5$d</string>
+    <string name="agent_medians">Медиана · мс %1$s · токены %2$s</string>
+    <string name="agent_polls">Опросов %1$d · с ответом пользователя %2$d</string>
     <string name="agent_quality">Пройдено %1$d из %2$d · неизвестно %3$d</string>
     <string name="agent_metrics">Время (мс) %1$s · токены %2$s</string>
     <string name="agent_details">Завершение %1$s · текст %2$s · инструменты без ошибок %3$s</string>

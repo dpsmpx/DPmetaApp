@@ -46,6 +46,8 @@ object AgentChecks {
 data class AgentTrial(
     val prompt: String, val executor: String, val answer: String, val work: ChatWork?,
     val finished: Boolean?, val position: Int,
+    val identity: TrialExecutor = TrialExecutor("cli", executor, executor),
+    val poll: TrialPoll? = null,
 ) {
     fun evaluate(required: List<String>, requireCommand: Boolean): AgentScore {
         val tools = work?.tools

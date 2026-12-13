@@ -73,4 +73,33 @@ class AgentEvaluationTest {
         assertTrue(result.work == work)
         assertNull(result.finished)
     }
+
+    @Test fun seriesKeepsFailuresAndSeparatesUnknownEvidenceFromFailures() {
+        val attempts = listOf(trial, trial.copy(finished = false, work = null),
+            trial.copy(work = ChatWork(ChatTokens(90, true), 100)),
+            trial.copy(work = work.copy(durationMs = 900, tokens = ChatTokens(0))))
+        val row = agentSeries(attempts, listOf("success"), false).single()
+        assertEquals(4, row.attempts)
+        assertEquals(3, row.completed)
+        assertEquals(2, row.accepted)
+        assertEquals(1, row.inconclusive)
+        assertEquals(TrialMedian(400, 3), row.durationMs)
+        assertEquals(TrialMedian(110, 2), row.tokens)
+        assertEquals(0, row.pollSamples)
+        assertEquals(0, agentSeries(attempts, listOf("missing"), false).single().inconclusive)
+        assertEquals(0, agentSeries(attempts, emptyList(), true).single().inconclusive)
+    }
+
+    @Test fun seriesRequiresExactPromptAndUsesCompleteMeasurementsWithoutOverflow() {
+        kotlin.test.assertFailsWith<IllegalArgumentException> {
+            agentSeries(listOf(trial, trial.copy(prompt = "Build ")), emptyList(), false)
+        }
+        val high = trial.copy(work = work.copy(tokens = ChatTokens(Long.MAX_VALUE)))
+        val lower = high.copy(work = work.copy(tokens = ChatTokens(Long.MAX_VALUE - 3)))
+        assertEquals(TrialMedian(Long.MAX_VALUE - 2, 2), agentSeries(listOf(high, lower), emptyList(), true).single().tokens)
+        val missing = agentSeries(listOf(trial.copy(finished = null, work = null)), emptyList(), false).single()
+        assertEquals(1, missing.completionUnknown)
+        assertEquals(TrialMedian(null, 0), missing.tokens)
+        assertEquals(TrialMedian(null, 0), missing.durationMs)
+    }
 }

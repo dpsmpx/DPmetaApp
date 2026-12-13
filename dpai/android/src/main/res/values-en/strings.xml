@@ -646,6 +646,9 @@
     <string name="agent_command">Command with exit code 0</string>
     <string name="agent_repeat">Repeat the same prompt to compare. Send it manually.</string>
     <string name="agent_baseline"> · baseline</string>
+    <string name="agent_series">Attempts %1$d · completed %2$d (unknown %3$d)\nAll checks passed %4$d · inconclusive %5$d</string>
+    <string name="agent_medians">Median · ms %1$s · tokens %2$s</string>
+    <string name="agent_polls">Polls %1$d · answered by user %2$d</string>
     <string name="agent_quality">Passed %1$d of %2$d · unknown %3$d</string>
     <string name="agent_metrics">Time (ms) %1$s · tokens %2$s</string>
     <string name="agent_details">Completed %1$s · text %2$s · tools without errors %3$s</string>

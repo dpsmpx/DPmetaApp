@@ -21,6 +21,10 @@ import com.dpsmpx.dpai.providers.Conversation
 import com.dpsmpx.dpai.providers.EntryStatus
 import com.dpsmpx.dpai.ui.AgentTrial
 import com.dpsmpx.dpai.ui.SessionScreen
+import com.dpsmpx.dpai.ui.TrialExecutor
+import com.dpsmpx.dpai.ui.TrialMedian
+import com.dpsmpx.dpai.ui.TrialPoll
+import com.dpsmpx.dpai.ui.agentSeries
 import com.dpsmpx.dpai.ui.cliTrials
 
 /** Только соседние запрос и ответ. В тексте запроса нет байтов изображения или PDF. */
@@ -33,7 +37,17 @@ internal fun apiTrials(chat: Conversation): List<AgentTrial> = buildList {
         val transfer = chat.entries.getOrNull(index - 2)?.takeIf { it.imported && it.role == ChatRole.USER }
         val prompt = if (transfer == null) user.text else transfer.text + "\n\n" + user.text
         val label = "API · ${reply.model ?: "?"} · ${chat.id.value.takeLast(6)}"
-        add(AgentTrial(prompt, label, reply.text, reply.chatWork, reply.status == EntryStatus.OK && reply.poll == null, index + 1))
+        val model = reply.model?.takeIf { it.isNotBlank() }
+        // Без модели нельзя приписать попытку одному из исполнителей.
+        val identity = if (model == null) TrialExecutor("unknown:${chat.id.value}:$index", "", "$label #${index + 1}")
+            else TrialExecutor(chat.profile.value, model, "API · $model · ${chat.profile.value.takeLast(6)}")
+        val poll = when {
+            reply.poll == null -> TrialPoll.NONE
+            reply.poll?.answer == null -> TrialPoll.OPEN
+            else -> TrialPoll.ANSWERED
+        }
+        add(AgentTrial(prompt, label, reply.text, reply.chatWork, reply.status == EntryStatus.OK && reply.poll == null,
+            index + 1, identity, poll))
     }
 }
 
@@ -52,7 +66,7 @@ internal fun AgentComparison(project: ProjectId, session: SessionScreen?, chatKe
         Text(stringResource(R.string.agent_no_trials))
         return
     }
-    var group by remember { mutableIntStateOf(0) }
+    var group by remember(groups) { mutableIntStateOf(0) }
     var chooser by remember { mutableStateOf(false) }
     val trials = groups[group]
     TextButton(onClick = { chooser = !chooser }) { Text(stringResource(R.string.agent_choose_prompt, group + 1, groups.size)) }
@@ -67,10 +81,10 @@ internal fun AgentComparison(project: ProjectId, session: SessionScreen?, chatKe
         if (matches.size > limit) TextButton(onClick = { limit += 12 }) { Text(stringResource(R.string.agent_more)) }
         return
     }
-    var baseline by remember(group) { mutableIntStateOf(0) }
-    var criteria by remember(group) { mutableStateOf("") }
-    var requireCommand by remember(group) { mutableStateOf(false) }
-    var count by remember(group) { mutableIntStateOf(6) }
+    var baseline by remember(groups, group) { mutableIntStateOf(0) }
+    var criteria by remember(groups, group) { mutableStateOf("") }
+    var requireCommand by remember(groups, group) { mutableStateOf(false) }
+    var count by remember(groups, group) { mutableIntStateOf(6) }
     Text(trials.first().prompt.take(500), style = MaterialTheme.typography.bodySmall)
     OutlinedTextField(criteria, { if (it.length <= 512 && it.lines().size <= 8) criteria = it },
         label = { Text(stringResource(R.string.agent_fragments)) }, modifier = Modifier.fillMaxWidth())
@@ -78,6 +92,20 @@ internal fun AgentComparison(project: ProjectId, session: SessionScreen?, chatKe
         label = { Text(stringResource(R.string.agent_command)) })
     if (trials.size == 1) Text(stringResource(R.string.agent_repeat))
     val required = criteria.lines().map(String::trim).filter(String::isNotEmpty).distinct()
+    if (trials.size > 1) {
+        val series = remember(trials, required, requireCommand) { agentSeries(trials, required, requireCommand) }
+        var shown by remember(groups, group) { mutableIntStateOf(6) }
+        fun metric(m: TrialMedian) = m.value?.let { "$it (n=${m.samples})" } ?: "?"
+        for (row in series.take(shown)) {
+            HorizontalDivider()
+            Text(row.executor.label, style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.agent_series, row.attempts, row.completed, row.completionUnknown,
+                row.accepted, row.inconclusive))
+            Text(stringResource(R.string.agent_medians, metric(row.durationMs), metric(row.tokens)))
+            if (row.pollSamples > 0) Text(stringResource(R.string.agent_polls, row.polls, row.answered))
+        }
+        if (shown < series.size) TextButton(onClick = { shown += 6 }) { Text(stringResource(R.string.agent_more)) }
+    }
     for ((i, trial) in trials.take(count).withIndex()) {
         HorizontalDivider()
         val score = trial.evaluate(required, requireCommand)
