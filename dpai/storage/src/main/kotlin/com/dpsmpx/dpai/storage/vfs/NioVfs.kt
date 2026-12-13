@@ -145,7 +145,10 @@ class NioVfs(private val root: Path) : Vfs {
     }
 
     override fun mkdirs(dir: String) {
-        Files.createDirectories(p(dir))
+        val directory = p(dir)
+        // createDirectories сначала пытается создать уже существующий каталог.
+        // Проверяем заново при каждой записи, без кэша и без перехода по конечной ссылке.
+        if (!Files.isDirectory(directory, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.createDirectories(directory)
     }
 
     override fun symlink(path: String, target: String) {
