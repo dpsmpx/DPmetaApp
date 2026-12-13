@@ -586,7 +586,7 @@
     <string name="agent_edit">Изменить</string>
     <string name="agent_remove">Удалить</string>
     <string name="agent_preview_hint">После отправки этот снимок попадёт в историю чата. Сохранение без вложения оставляет записи на устройстве.</string>
-    <string name="agent_size">%1$d знаков · около %2$d токенов</string>
+    <string name="agent_size">Знаков %1$d · Токенов ≈ %2$d</string>
     <string name="agent_save">Сохранить</string>
     <string name="agent_attach">Сохранить и приложить</string>
     <string name="agent_goal_hint">Опишите задачу или перечислите результаты по одному в строке. Разбиение заменяет черновик плана.</string>

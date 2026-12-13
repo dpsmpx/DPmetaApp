@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,7 +61,7 @@ internal fun AgentBookDialog(state: ChatFileAttachments, close: () -> Unit) {
     var selected by remember { mutableStateOf(AgentSelection()) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(true) }
-    var tab by remember { mutableStateOf(0) }
+    var tab by remember { mutableIntStateOf(0) }
     var edit by remember { mutableStateOf<AgentEdit?>(null) }
     fun resolve() = state.resolve?.invoke() ?: Outcome.failure(DiagCode.STATE_CONFLICT, "Проект недоступен")
     fun store(target: ChatProjectFiles) = AgentBookStore(

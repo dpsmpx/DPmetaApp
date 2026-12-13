@@ -591,7 +591,7 @@
     <string name="agent_edit">Edit</string>
     <string name="agent_remove">Remove</string>
     <string name="agent_preview_hint">Sending adds this snapshot to chat history. Saving without attaching keeps records on this device.</string>
-    <string name="agent_size">%1$d characters · about %2$d tokens</string>
+    <string name="agent_size">Characters %1$d · Estimated tokens %2$d</string>
     <string name="agent_save">Save</string>
     <string name="agent_attach">Save and attach</string>
     <string name="agent_goal_hint">Describe the task or list outcomes on separate lines. Splitting replaces the draft plan.</string>
