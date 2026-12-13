@@ -97,7 +97,8 @@ class ReviewFlowTest {
 
     /** [codex] — ещё слот Codex с входом аккаунтом (D-100); переход разрешён, как у подписок приложения (D-56). */
     private fun setUp(codex: Boolean = false, admission: AiAdmission = AiAdmission(), apiProject: Boolean = false,
-        recordPreparation: Boolean = false, integrationDocuments: Boolean = false, verificationCommand: List<String>? = null, economy: com.dpsmpx.dpai.tasks.TaskEconomy = com.dpsmpx.dpai.tasks.TaskEconomy.DEFAULT) {
+        recordPreparation: Boolean = false, documentDisk: com.dpsmpx.dpai.storage.vfs.Vfs = NioVfs(dir),
+        integrationDocuments: Boolean = false, verificationCommand: List<String>? = null, economy: com.dpsmpx.dpai.tasks.TaskEconomy = com.dpsmpx.dpai.tasks.TaskEconomy.DEFAULT) {
         val root = dir.resolve("repo").toFile().apply { mkdirs() }.path
         sh("init", "-q", "-b", "main", root)
         sh("-C", root, "config", "user.email", "dpai-test@example.org")
@@ -137,7 +138,7 @@ class ReviewFlowTest {
                     chatArtifactRevision = if (recordPreparation) { _, _, _ -> "revision" } else null, economy = economy),
                 listOf(TargetSlot(target, emptySet(), 2)), GitService(host, GitCommands(ApprovalLedger()), clock), Verifier(ProcessStepRunner(host), clock), accountsAtStart,
                 aiAdmission = admission,
-                documents = if (apiProject || integrationDocuments) com.dpsmpx.dpai.storage.document.DocumentStore(NioVfs(dir), "documents") else null,
+                documents = if (apiProject || integrationDocuments) com.dpsmpx.dpai.storage.document.DocumentStore(documentDisk, "documents") else null,
             )
         }
         boot()
@@ -168,6 +169,100 @@ class ReviewFlowTest {
     private fun Orchestrator.run(c: Command) = submit(c).also { runCommands() }.get()
 
     private fun reviewRequests() = started.filter { (s, _) -> orchestrator.sessions.sessions[s]?.review != null }
+
+    private class PowerLoss : Error()
+
+    @Test fun interruptedPauseBeforeCheckpoint() = checkPauseRestart(afterSync = false)
+    @Test fun interruptedPauseAfterCheckpoint() = checkPauseRestart(afterSync = true)
+
+    private fun checkPauseRestart(afterSync: Boolean) {
+        var interrupt = false
+        var refuse = false
+        var checkpoints = 0
+        val disk = NioVfs(dir)
+        val fault = object : com.dpsmpx.dpai.storage.vfs.Vfs by disk {
+            private var writing = false
+            override fun write(path: String, bytes: ByteArray) {
+                if (path.startsWith("documents/handoff-")) {
+                    if (interrupt && !afterSync) throw PowerLoss()
+                    if (refuse) throw java.io.IOException("no space")
+                    writing = true
+                }
+                disk.write(path, bytes)
+            }
+
+            override fun fsyncDir(dir: String) {
+                disk.fsyncDir(dir)
+                if (writing) {
+                    writing = false
+                    checkpoints++
+                    if (interrupt && afterSync) throw PowerLoss()
+                }
+            }
+        }
+        fun restart() {
+            // Новый клиент и оркестратор, прежний target с рабочим процессом соседа.
+            runner = MockRunner.create(clock, RandomSource.seeded(162), runner.host) { _, _ -> MockScenario.SUCCESS }
+            boot()
+            orchestrator.recover { AgentClient(runner.host, listOf("dpai"), null, "target mock") }
+        }
+        setUp(codex = true, apiProject = true, documentDisk = fault)
+        work += MockScenario.SLOW_OUTPUT
+        work += MockScenario.SLOW_OUTPUT
+        val left = assertNotNull(orchestrator.addTask("first", "left", scope = setOf("left")).valueOrNull())
+        val right = assertNotNull(orchestrator.addTask("second", "right", scope = setOf("right"),
+            policy = TaskPolicy(executor = Executor.CODEX)).valueOrNull())
+        orchestrator.tick()
+        val a = assertNotNull(orchestrator.taskWorktree(left))
+        val b = assertNotNull(orchestrator.taskWorktree(right))
+        assertTrue(a.path != b.path)
+        val session = assertNotNull(a.owner)
+        val peer = assertNotNull(b.owner)
+        File(a.path, "left").appendText("once")
+        File(b.path, "right").appendText("once")
+        runner.advance(session)
+        runner.advance(peer)
+        orchestrator.tick()
+        assertEquals(OperationStatus.SUCCEEDED, orchestrator.run(Command.SendToSession(session, "queued-after-pause")).status)
+        interrupt = true
+        kotlin.test.assertFailsWith<PowerLoss> { orchestrator.run(Command.StopSession(session)) }
+        interrupt = false
+        repeat(2) {
+            restart()
+            orchestrator.tick()
+            assertTrue(task(left).held)
+            assertEquals(listOf("queued-after-pause"), orchestrator.queued(left).map { it.text })
+            assertEquals(com.dpsmpx.dpai.contexts.HandoffReason.PAUSED, orchestrator.handoffs.latest(left)?.reason)
+            assertEquals(1, checkpoints, "контрольная точка записана ровно один раз")
+            val restored = assertNotNull(orchestrator.taskWorktree(left))
+            assertEquals(a.id, restored.id)
+            assertNull(restored.owner)
+            assertEquals(peer, orchestrator.taskWorktree(right)?.owner)
+            assertEquals(2, started.size)
+            assertEquals(emptyList(), orchestrator.invariants())
+        }
+        refuse = true
+        val rejected = orchestrator.run(Command.SendToSession(session, "rejected-request"))
+        assertEquals(DiagCode.STORAGE_IO_FAILED, rejected.diagnostics.single().code)
+        assertTrue(task(left).held)
+        assertEquals(listOf("queued-after-pause"), orchestrator.queued(left).map { it.text })
+        refuse = false
+        assertEquals(OperationStatus.SUCCEEDED, orchestrator.run(Command.SendToSession(session, "resume-checkpoint")).status)
+        restart()
+        assertEquals("запрос пользователя: resume-checkpoint", orchestrator.handoffs.latest(left)?.nextAction)
+        runUntilQuiet()
+        assertEquals(TaskState.DONE, task(left).state)
+        assertEquals(TaskState.DONE, task(right).state)
+        assertEquals("once", File(a.path, "left").readText())
+        assertEquals("once", File(b.path, "right").readText())
+        assertEquals(1, started.count { it.first == peer })
+        assertEquals(4, started.size, "два исходных хода, продолжение и одно сообщение из очереди")
+        assertTrue("resume-checkpoint" in started[2].second.prompt)
+        assertTrue("queued-after-pause" !in started[2].second.prompt)
+        assertTrue("queued-after-pause" in started[3].second.prompt)
+        assertTrue(started.none { "rejected-request" in it.second.prompt })
+        assertTrue(orchestrator.queued(left).isEmpty())
+    }
 
     @Test
     fun planStepStartsFromIntegratedPredecessor() {

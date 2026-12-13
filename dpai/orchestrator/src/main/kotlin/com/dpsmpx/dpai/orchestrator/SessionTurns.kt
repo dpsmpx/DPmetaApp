@@ -85,11 +85,13 @@ internal fun Orchestrator.submitSessionTurn(session: SessionId, text: String?, m
     val reason = if (fresh) HandoffReason.TURN_FINISHED else HandoffReason.MANUAL
     val next = clean?.let { "запрос пользователя: $it" } ?: "продолжить работу в свежей сессии с этого места"
     val queueDelivery = !echo && pendingMessages.isNotEmpty()
-    val prepare: (() -> Outcome<Unit>)? = if (queueDelivery || fileBinding != null) {
+    // Снятие ручной паузы не должно опережать запись выбранного продолжения.
+    val resumeHeld = documents != null && tasks.tasks.getValue(task).held
+    val prepare: (() -> Outcome<Unit>)? = if (queueDelivery || fileBinding != null || resumeHeld) {
         {
             if (queueDelivery) prepareQueueDelivery(task, last.id, pendingMessages, next, fileBinding)
-            else if (writeHandoff(task, last.id, reason, next, fileBinding) == null)
-                Outcome.failure(DiagCode.STORAGE_IO_FAILED, "привязка файлов не сохранена")
+            else if (writeHandoff(task, last.id, reason, next, fileBinding, requireSaved = resumeHeld) == null)
+                Outcome.failure(DiagCode.STORAGE_IO_FAILED, "контрольная точка продолжения не сохранена")
             else Outcome.success(Unit)
         }
     } else null

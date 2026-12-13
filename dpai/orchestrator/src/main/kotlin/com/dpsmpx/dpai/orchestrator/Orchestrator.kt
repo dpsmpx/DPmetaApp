@@ -1344,6 +1344,8 @@ class Orchestrator(
     internal fun react(task: TaskId, session: SessionId, state: SessionState) {
         // Сессия ревью (D-73) — свой итог: находки, а не работа задачи.
         sessions.sessions[session]?.review?.let { return reactReview(task, session, it, state) }
+        // Сбой между остановкой хода и записью handoff. Очередь ждёт явного продолжения.
+        if (state == SessionState.PAUSED && tasks.tasks[task]?.held == true) return finishManualPause(task, session)
         if (state == SessionState.COMPLETED && parkForPoll(task, session)) return
         // Сообщения, ждавшие конца хода (D-60): ход кончился или прерван — они уходят в ту же сессию раньше проверки.
         if ((state == SessionState.COMPLETED || state == SessionState.PAUSED) && queued(task).isNotEmpty()) {
@@ -1779,11 +1781,7 @@ class Orchestrator(
             is Command.Retry -> record(command, provenance) { retryTask(command.task, command.text) }
             is Command.RunFirst -> record(command, provenance) { taskEdit(command.task) { tasksLogic.runFirst(tasks, command.task, clock.now()) } }
             is Command.Reassign -> record(command, provenance) { reassign(command.session) }
-            is Command.StopSession -> record(command, provenance) {
-                sessions.sessions[command.session]?.let { s ->
-                    holdTask(s.task).also { r -> if (r is Outcome.Success) say(s.task, ChatRole.EVENT, "ход остановлен человеком", s.id) }
-                } ?: Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой сессии", "session ${command.session}")
-            }
+            is Command.StopSession -> record(command, provenance) { stopSession(command.session) }
             is Command.SendToSession -> record(command, provenance) {
                 sendToSession(command.session, command.text, command.model, command.effort, command.fresh,
                     afterCurrent = command.afterCurrent, fileBinding = command.fileBinding)

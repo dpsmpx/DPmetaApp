@@ -82,6 +82,26 @@ internal fun Orchestrator.reviewsUnsupported(policy: TaskPolicy): Outcome.Failur
         null
     }
 
+/** Старый экран или отложенная команда не должны останавливать следующий ход задачи. */
+internal fun Orchestrator.stopSession(session: SessionId): Outcome<TaskState> {
+    val record = sessions.sessions[session]
+        ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой сессии", "session $session")
+    if (record.apiModel != null)
+        return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "API-сессия требует своего механизма отмены")
+    if (record.terminal || record.state in WAIT_STATES ||
+        openSessions(record.task).any { it.id != session && it.state !in WAIT_STATES })
+        return Outcome.failure(DiagCode.STATE_CONFLICT, "активный ход изменился, обновите сессию", "session $session")
+    return holdTask(record.task).also {
+        if (it is Outcome.Success) say(record.task, ChatRole.EVENT, "ход остановлен человеком", session)
+    }
+}
+
+internal fun Orchestrator.finishManualPause(task: TaskId, session: SessionId) {
+    val saved = handoffs.latest(task)
+    if (saved?.session == session && saved.reason == HandoffReason.PAUSED) completeHandoff(task, session)
+    else handOff(task, session, HandoffReason.PAUSED, "продолжить с места остановки: ход приостановлен человеком")
+}
+
 /**
  * Приостановить (D-42): задача удержана — планировщик её не берёт;
  * идущий ход остановлен, handoff `PAUSED` записан, сессия провайдера
@@ -100,7 +120,7 @@ internal fun Orchestrator.holdTask(task: TaskId): Outcome<TaskState> {
                 // Сессию ревью (D-73) не продолжают: она снимается, ревью — без итога и запустится после «Продолжить».
                 val role = s.review
                 if (role != null) reactReview(task, s.id, role, SessionState.PAUSED)
-                else handOff(task, s.id, HandoffReason.PAUSED, "продолжить с места остановки: ход приостановлен человеком")
+                else finishManualPause(task, s.id)
             }
         }
     }
