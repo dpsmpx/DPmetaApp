@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.os.Build
+import android.view.WindowInsetsController
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -33,8 +34,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.edit
-import androidx.core.view.WindowCompat
 import com.dpsmpx.dpai.ui.AppPalette
 import com.dpsmpx.dpai.ui.UiLook
 
@@ -47,7 +46,9 @@ object StudioAppearance {
 
     fun read(context: Context): UiLook = UiLook.fromMap(prefs(context).all)
 
-    fun write(context: Context, look: UiLook) = prefs(context).edit { look.toMap().forEach { (k, v) -> putString(k, v) } }
+    fun write(context: Context, look: UiLook) = prefs(context).updateChatPreferences {
+        look.toMap().forEach { (k, v) -> putString(k, v) }
+    }
 
     private fun isSystemDark(context: Context): Boolean =
         context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
@@ -109,10 +110,9 @@ fun StudioTheme(content: @Composable () -> Unit) {
         SideEffect {
             // Значки строки состояния — под выбранную тему, а не под тему телефона.
             view.context.activity()?.window?.let { w ->
-                WindowCompat.getInsetsController(w, view).apply {
-                    isAppearanceLightStatusBars = !dark
-                    isAppearanceLightNavigationBars = !dark
-                }
+                val bars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                w.insetsController?.setSystemBarsAppearance(if (dark) 0 else bars, bars)
             }
         }
     }

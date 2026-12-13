@@ -1,27 +1,35 @@
 package com.dpsmpx.dpai.chatui
 
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.core.net.toUri
+import com.dpsmpx.dpai.ui.LinkTaps
+
+// Системный разбор уже подтверждённой ссылки без прямой зависимости chatui от Core KTX.
+@SuppressLint("UseKtx")
+private fun LinkTaps.Act.Open.browserIntent(): Intent =
+    Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
 /** Ссылка модели остаётся данными: сначала показать/скопировать, повторное касание открывает https. */
 @Composable
 fun rememberLinkTap(): (String) -> Unit {
     val context = LocalContext.current
     val noBrowser = stringResource(R.string.chat_no_browser)
-    val taps = remember { com.dpsmpx.dpai.ui.LinkTaps() }
+    val taps = remember { LinkTaps() }
     return remember(context, noBrowser) {
         { url: String ->
             fun say(text: String) = android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_LONG).show()
             when (val act = taps.tap(url, com.dpsmpx.dpai.core.clock.Clock.SYSTEM.monotonicNanos() / 1_000_000)) {
-                is com.dpsmpx.dpai.ui.LinkTaps.Act.Copy -> { Clipboard.copy(context, "URL", url, sensitive = true); say(act.text) }
-                is com.dpsmpx.dpai.ui.LinkTaps.Act.Open -> try {
-                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, act.url.toUri()).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                is LinkTaps.Act.Copy -> { Clipboard.copy(context, "URL", url, sensitive = true); say(act.text) }
+                is LinkTaps.Act.Open -> try {
+                    context.startActivity(act.browserIntent())
                 } catch (_: android.content.ActivityNotFoundException) { say(noBrowser) }
-                is com.dpsmpx.dpai.ui.LinkTaps.Act.Refuse -> say(act.text)
+                is LinkTaps.Act.Refuse -> say(act.text)
             }
         }
     }

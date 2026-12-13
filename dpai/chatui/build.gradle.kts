@@ -25,7 +25,6 @@ dependencies {
     implementation(libs.compose.material3)
     // Тот же стек Lifecycle/SavedState, что у обеих оболочек, без второго набора версий.
     implementation(libs.activity.compose)
-    implementation(libs.androidx.core)
     implementation(libs.vosk.android)
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
