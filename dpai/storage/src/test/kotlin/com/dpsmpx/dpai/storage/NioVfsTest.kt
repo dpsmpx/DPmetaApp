@@ -22,7 +22,7 @@ class NioVfsTest {
     @Test
     fun repeatedMkdirsRechecksDeletionAndRejectsAnExistingFile() {
         val vfs = NioVfs(dir)
-        val path = "docs/nested"
+        val path = "cache/nested"
         vfs.mkdirs(path)
         vfs.mkdirs(path)
         java.nio.file.Files.delete(dir.resolve(path))
@@ -32,7 +32,7 @@ class NioVfsTest {
         vfs.write(path, byteArrayOf(1))
         assertFailsWith<java.io.IOException> { vfs.mkdirs(path) }
         assertContentEquals(byteArrayOf(1), vfs.read(path))
-        assertFailsWith<IllegalArgumentException> { vfs.mkdirs("docs/..") }
+        assertFailsWith<IllegalArgumentException> { vfs.mkdirs("cache/..") }
     }
 
     /** Часть файла (D-119): с места и длины, за концом — пусто, нет файла — `null`; то же — по умолчанию интерфейса. */
