@@ -53,14 +53,18 @@ class AgentBookStore(
         }
     }
 
-    private fun encode(book: AgentBook) = JsonObject.of(
-        "goal" to json(book.goal), "plan" to json(book.plan),
-        "results" to JsonObject(book.results.mapValues { json(it.value) }),
-        "notes" to JsonObject(book.notes.mapValues { json(it.value) }),
-        "skills" to JsonObject(book.skills.mapValues { (_, skill) ->
+    private fun encode(book: AgentBook) = JsonObject(buildMap {
+        put("goal", json(book.goal))
+        put("plan", json(book.plan))
+        put("results", JsonObject(book.results.mapValues { json(it.value) }))
+        put("notes", JsonObject(book.notes.mapValues { json(it.value) }))
+        put("skills", JsonObject(book.skills.mapValues { (_, skill) ->
             JsonObject.of("description" to json(skill.description), "body" to json(skill.body))
-        }),
-    )
+        }))
+        if (book.checkpoints.isNotEmpty()) put("checkpoints", JsonObject(book.checkpoints.mapValues { (_, point) ->
+            JsonObject.of("progress" to json(point.progress), "next" to json(point.next))
+        }))
+    })
 
     private fun decode(obj: JsonObject): AgentBook? = runCatching {
         fun texts(key: String) = (obj[key] as JsonObject).fields.mapValues { (it.value as JsonString).value }
@@ -68,7 +72,11 @@ class AgentBookStore(
             val s = value as JsonObject
             AgentSkill(name, (s["description"] as JsonString).value, (s["body"] as JsonString).value)
         }
-        AgentBook((obj["goal"] as JsonString).value, (obj["plan"] as JsonString).value, texts("results"), texts("notes"), skills)
+        val points = (obj["checkpoints"] as? JsonObject)?.fields.orEmpty().mapValues { (_, value) ->
+            val p = value as JsonObject
+            AgentCheckpoint((p["progress"] as JsonString).value, (p["next"] as JsonString).value)
+        }
+        AgentBook((obj["goal"] as JsonString).value, (obj["plan"] as JsonString).value, texts("results"), texts("notes"), skills, points)
             .also { require(encode(it) == obj) }
     }.getOrNull()
 

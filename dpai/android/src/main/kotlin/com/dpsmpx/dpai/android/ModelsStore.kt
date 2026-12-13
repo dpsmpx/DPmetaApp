@@ -180,7 +180,7 @@ object ModelsStore {
             }
         }
         val interrupted = chatFlow.value.map { c ->
-            if ((c.project != null || c.id in sealedScheduled) && c.entries.lastOrNull()?.role == ChatRole.USER) {
+            if (c.needsRecovery(c.id in sealedScheduled)) {
                 c.plus(ChatEntry(ChatRole.ASSISTANT, app.getString(R.string.api_work_interrupted), status = EntryStatus.CANCELLED))
             } else c
         }
@@ -412,9 +412,12 @@ object ModelsStore {
         if (chat in runningFlow.value) return "ответ ещё идёт"
         if (profileFlow.value.none { it.id == profile }) return "профиль удалён"
         if (previous.profile == profile) return null
-        revokeChatFullAccess(chat)
-        if (chatFullAccess(chat)) return "сначала отключите полный доступ"
-        return if (writeChats(chatFlow.value.filter { it.id != chat } + previous.copy(profile = profile))) null else "смена исполнителя не сохранена"
+        if (chat in sealedScheduled || chat in scheduledFlow.value) return "сначала верните сообщение из очереди в черновик"
+        if (previous.project != null && !setChatAccess(chat, ApiChatAccess.TEXT, chatFullAccessScope(chat)))
+            return "не удалось сбросить доступ к проекту"
+        val required = chat.takeIf { previous.project != null || previous.entries.isNotEmpty() }
+        return if (writeChats(chatFlow.value.filter { it.id != chat } + previous.copy(profile = profile), required = required))
+            null else "смена исполнителя не сохранена"
     }
 
     /** Человек переносит только видимую переписку CLI в новый API-чат, без полномочий старой задачи. */
@@ -425,7 +428,23 @@ object ModelsStore {
         if (project != null && Controller.get(app.filesDir).projects().projects.none { it.project == project }) return null
         val imported = ChatHandoff.importMessages(messages).map { if (it.role == ChatRole.ASSISTANT) it.copy(model = source) else it }
         val c = Conversation(ids.next(IdKinds.CORRELATION), profile, title.take(60), imported, project, tokens)
-        return c.takeIf { writeChats(chatFlow.value + it) }
+        return c.takeIf { saveTransfer(it) }
+    }
+
+    @Synchronized
+    internal fun receiveStep(profile: ApiProfile, source: ChatProjectFiles, step: com.dpsmpx.dpai.ui.AgentHandoff): Boolean {
+        if (profile !in profileFlow.value || step.text.length > com.dpsmpx.dpai.providers.ChatBook.MAX_TEXT) return false
+        val place = ChatProjectFiles.api(app, source.project.project).valueOrNull() ?: return false
+        if (place.project != source.project || place.target != source.target) return false
+        val entry = ChatEntry(ChatRole.USER, step.text, imported = true)
+        return saveTransfer(Conversation(ids.next(IdKinds.CORRELATION), profile.id, step.title, listOf(entry), place.project.project))
+    }
+
+    private fun saveTransfer(chat: Conversation): Boolean {
+        val project = chat.project ?: return writeChats(chatFlow.value + chat, required = chat.id)
+        val place = ChatProjectFiles.api(app, project).valueOrNull() ?: return false
+        if (!saveMode(chat.id, ApiChatAccess.TEXT, accessScope(place.project, place.target))) return false
+        return writeChats(chatFlow.value + chat.textTransfer(), required = chat.id)
     }
 
     /**
@@ -467,13 +486,18 @@ object ModelsStore {
     }
 
     /** Запись нового режима и отзыв полного доступа происходят одной заменой настроек. */
-    @SuppressLint("ApplySharedPref", "UseKtx")
     @Synchronized
-    internal fun setChatAccess(chat: CorrelationId, mode: ApiChatAccess, expectedScope: String?): Boolean {
-        if (mode == ApiChatAccess.FULL || chat in runningFlow.value) return false
+    internal fun setChatAccess(chat: CorrelationId, mode: ApiChatAccess, expectedScope: String?, stop: Cancel? = null): Boolean {
+        if (!mode.canApply(runningFlow.value[chat]?.cancel, stop)) return false
         val (project, target) = accessContext(chat) ?: return false
         val scope = accessScope(project, target)
         if (scope != expectedScope) return false
+        stop?.cancel()
+        return saveMode(chat, mode, scope)
+    }
+
+    @SuppressLint("ApplySharedPref", "UseKtx")
+    private fun saveMode(chat: CorrelationId, mode: ApiChatAccess, scope: String): Boolean {
         val saved = fullAccessPreferences().edit().remove(chat.value)
             .putString("${chat.value}:mode", "${mode.key}:$scope").commit()
         if (saved) scheduledFlow.update { items -> items.mapValues { (id, item) ->
@@ -892,7 +916,7 @@ object ModelsStore {
                 }
                 is Outcome.Failure -> {
                     val e = r.errors.firstOrNull() ?: r.diagnostics.first()
-                    if (e.code == DiagCode.CANCELLED_BY_USER) {
+                    if (cancel.cancelled || e.code == DiagCode.CANCELLED_BY_USER) {
                         ChatEntry(ChatRole.ASSISTANT, sb.toString(), answerModel, EntryStatus.CANCELLED, "прервано")
                     } else {
                         ChatEntry(ChatRole.ASSISTANT, sb.toString(), answerModel, EntryStatus.FAILED, "${Words.reason(e.code.name)}: ${e.message}")

@@ -35,6 +35,17 @@ class ApiChatAccessTest {
         assertTrue(ApiChatAccess.FULL.tool("get_symbol_context"))
     }
 
+    @Test fun onlyRevocationCanInterruptAndCannotTargetAnotherTurn() {
+        val active = com.dpsmpx.dpai.providers.Cancel()
+        for (mode in ApiChatAccess.entries) {
+            assertEquals(mode != ApiChatAccess.FULL, mode.canApply(null, null))
+            assertEquals(mode == ApiChatAccess.TEXT, mode.canApply(active, active))
+            assertFalse(mode.canApply(active, null))
+            assertFalse(mode.canApply(null, active))
+            assertFalse(mode.canApply(active, com.dpsmpx.dpai.providers.Cancel()))
+        }
+    }
+
     @Test fun storedModeIsBoundToProjectAndCannotIssueFullAccess() {
         assertEquals(ApiChatAccess.READ, ApiChatAccess.stored("read:project-a", "project-a"))
         assertEquals(ApiChatAccess.CONFIRM, ApiChatAccess.stored(null, "project-a"))

@@ -26,6 +26,17 @@ import com.dpsmpx.dpai.storage.document.DocumentStore
 import com.dpsmpx.dpai.ui.DraftCipher
 import java.util.Base64
 
+/** Импорт ещё не запускал модель. Прерывание отмечаем только для реально начатого хода. */
+internal fun Conversation.needsRecovery(queued: Boolean): Boolean {
+    val last = entries.lastOrNull() ?: return false
+    return (project != null || queued) && !last.imported && last.role == com.dpsmpx.dpai.providers.ChatRole.USER
+}
+
+internal fun Conversation.textTransfer(): Conversation {
+    val scope = ApiChatAccess.TEXT.scope(requireNotNull(project).value)
+    return copy(entries = entries.map { it.copy(contextScope = scope) })
+}
+
 /** История и очередь фиксируются одной заменой документа. Недоступный шифротекст можно сохранить целиком. */
 internal class ApiChatRecords(private val documents: DocumentStore, private val cipher: DraftCipher) {
     data class Stored(val chats: List<Conversation>, val queued: Map<CorrelationId, String> = emptyMap())

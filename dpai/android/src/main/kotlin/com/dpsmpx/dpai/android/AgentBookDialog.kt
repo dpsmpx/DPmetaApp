@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -42,6 +43,10 @@ import com.dpsmpx.dpai.orchestrator.commands.TaskPlan
 import com.dpsmpx.dpai.storage.document.DocumentStore
 import com.dpsmpx.dpai.storage.vfs.NioVfs
 import com.dpsmpx.dpai.ui.AgentBook
+import com.dpsmpx.dpai.ui.AgentCheckpoint
+import com.dpsmpx.dpai.ui.AgentHandoff
+import com.dpsmpx.dpai.ui.NewTaskForm
+import com.dpsmpx.dpai.core.ids.Executor
 import com.dpsmpx.dpai.ui.AgentBookStore
 import com.dpsmpx.dpai.ui.AgentSelection
 import com.dpsmpx.dpai.ui.AgentSkill
@@ -52,7 +57,7 @@ import kotlinx.coroutines.withContext
 private val secureBook = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
 
 @Composable
-internal fun AgentBookDialog(state: ChatFileAttachments, close: () -> Unit) {
+internal fun AgentBookDialog(state: ChatFileAttachments, model: DemoModel?, close: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var place by remember { mutableStateOf<ChatProjectFiles?>(null) }
@@ -75,9 +80,10 @@ internal fun AgentBookDialog(state: ChatFileAttachments, close: () -> Unit) {
     val target = place
     val packet = remember(book, selected, target) { target?.let { book.packet(it.profile, selected) } }
     val label = stringResource(R.string.agent_context)
-    fun save(attach: Boolean) {
+    fun save(attach: Boolean, transfer: ((AgentHandoff) -> Outcome<String>)? = null) {
         if (busy || target == null) return
         val snapshot = book
+        val step = if (transfer == null) null else snapshot.handoff(target.profile, selected).valueOrNull() ?: return
         val entry = if (attach) ChatFileAttachments.Entry(label, packet?.valueOrNull() ?: return, target.revision) else null
         if (entry != null) {
             val check = state.checkAddition(entry)
@@ -95,6 +101,20 @@ internal fun AgentBookDialog(state: ChatFileAttachments, close: () -> Unit) {
             busy = false
             if (result is Outcome.Failure) error = result.errors.first().message
             else {
+                if (transfer != null && step != null) {
+                    busy = true
+                    val delivery = withContext(Dispatchers.IO) {
+                        resolve().then { current ->
+                            if (current.revision != target.revision) Outcome.failure(DiagCode.STATE_CONFLICT, "Дерево или профиль изменились")
+                            else transfer(step)
+                        }
+                    }
+                    busy = false
+                    when (delivery) {
+                        is Outcome.Failure -> state.error = delivery.errors.first().message
+                        is Outcome.Success -> android.widget.Toast.makeText(context, delivery.value, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
                 if (entry != null) state.add(Outcome.success(entry))
                 close()
             }
@@ -185,6 +205,10 @@ internal fun AgentBookDialog(state: ChatFileAttachments, close: () -> Unit) {
                                         Text(it)
                                     }
                                     packet?.errors?.firstOrNull()?.let { DiagnosticText(it.message) }
+                                    if (selected.step != null && packet is Outcome.Success) {
+                                        if (model == null) Text(stringResource(R.string.agent_stop_first))
+                                        else AgentTransfer(model, target) { transfer -> save(false, transfer) }
+                                    }
                                 }
                             }
                         }
@@ -205,20 +229,62 @@ internal fun AgentBookDialog(state: ChatFileAttachments, close: () -> Unit) {
 }
 
 @Composable
+private fun AgentTransfer(model: DemoModel, place: ChatProjectFiles, send: ((AgentHandoff) -> Outcome<String>) -> Unit) {
+    val profiles by ModelsStore.profiles.collectAsState()
+    val context = LocalContext.current.applicationContext
+    var recipient by remember { mutableStateOf<String?>(null) }
+    Text(stringResource(R.string.agent_transfer_hint), style = MaterialTheme.typography.bodySmall)
+    FlowRow {
+        for (profile in profiles) {
+            val id = "api:" + profile.id.value
+            FilterChip(recipient == id, onClick = { recipient = id }, label = { Text("API · " + profile.name) })
+        }
+        for (executor in Executor.entries) {
+            FilterChip(recipient == executor.name, onClick = { recipient = executor.name }, label = { Text("CLI · " + executor.title) })
+        }
+    }
+    val profile = profiles.find { "api:" + it.id.value == recipient }
+    val executor = Executor.entries.find { it.name == recipient }
+    if (profile != null || executor != null) TextButton(onClick = {
+        val key = com.dpsmpx.dpai.core.ids.IdGenerator(com.dpsmpx.dpai.core.clock.Clock.SYSTEM,
+            com.dpsmpx.dpai.core.clock.RandomSource.secure()).next(com.dpsmpx.dpai.core.ids.IdKinds.OPERATION).value
+        send { step ->
+            if (profile != null) {
+                if (ModelsStore.receiveStep(profile, place, step))
+                    Outcome.success(context.getString(R.string.agent_received, profile.name, step.title))
+                else Outcome.failure(DiagCode.STATE_CONFLICT, context.getString(R.string.agent_failed))
+            } else {
+                NewTaskForm.command(step.title, step.text, key, scope = step.scope.joinToString(","), executor = requireNotNull(executor))
+                    .then { command -> model.selectProject(place.project.project).then { model.addTask(command, place.project) } }
+                    .map { context.getString(R.string.agent_created, it.value) }
+            }
+        }
+    }) { Text(stringResource(R.string.agent_transfer, profile?.name ?: executor?.title.orEmpty())) }
+}
+
+@Composable
 private fun AgentPlanEditor(book: AgentBook, selection: AgentSelection, change: (AgentBook) -> Unit,
                             select: (AgentSelection) -> Unit, rememberResult: (String, String) -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
+    val editable = book.results.isEmpty() && book.checkpoints.isEmpty()
+    var editing by remember { mutableStateOf<String?>(null) }
+    editing?.let { id ->
+        CheckpointEditor(book.checkpoints[id], { editing = null }) { point ->
+            change(book.copy(checkpoints = book.checkpoints + (id to point)))
+            editing = null
+        }
+    }
     fun replace(next: AgentBook) {
         change(next.copy(results = emptyMap()))
         select(selection.copy(step = null))
         error = null
     }
     Text(stringResource(R.string.agent_goal_hint))
-    OutlinedTextField(book.goal, { replace(book.copy(goal = it)) }, enabled = book.results.isEmpty(),
+    OutlinedTextField(book.goal, { replace(book.copy(goal = it)) }, enabled = editable,
         label = { Text(stringResource(R.string.agent_goal)) }, modifier = Modifier.fillMaxWidth())
     FilterChip(selection.includeGoal, onClick = { select(selection.copy(includeGoal = !selection.includeGoal)) },
         label = { Text(stringResource(R.string.agent_include_goal)) })
-    if (book.results.isEmpty()) {
+    if (editable) {
         TextButton(enabled = book.goal.isNotBlank(), onClick = {
             val draft = AgentBook.decompose(book.goal)
             error = draft.errors.firstOrNull()?.message
@@ -229,7 +295,7 @@ private fun AgentPlanEditor(book: AgentBook, selection: AgentSelection, change: 
     error?.let { DiagnosticText(it) }
     Text(stringResource(R.string.agent_format), style = MaterialTheme.typography.bodySmall)
     OutlinedTextField(book.plan, { if (it.length <= TaskPlan.MAX_DRAFT) replace(book.copy(plan = it)) },
-        enabled = book.results.isEmpty(), label = { Text(stringResource(R.string.agent_plan)) }, modifier = Modifier.fillMaxWidth())
+        enabled = editable, label = { Text(stringResource(R.string.agent_plan)) }, modifier = Modifier.fillMaxWidth())
     val steps = remember(book.plan) { book.steps() }
     steps.errors.firstOrNull()?.let { DiagnosticText(it.message) }
     steps.valueOrNull()?.let { ordered ->
@@ -241,6 +307,13 @@ private fun AgentPlanEditor(book: AgentBook, selection: AgentSelection, change: 
             FilterChip(active, enabled = book.available(step),
                 onClick = { select(selection.copy(step = if (active) null else step.slug)) },
                 label = { Text("${step.slug} · ${step.title}") })
+            val point = book.checkpoints[step.slug]
+            if (point != null) {
+                Text(stringResource(R.string.agent_paused, point.progress, point.next))
+                if (!active) TextButton(onClick = { select(selection.copy(step = step.slug)) }) {
+                    Text(stringResource(R.string.agent_resume))
+                }
+            }
             if (waiting.isNotEmpty()) Text(stringResource(R.string.agent_wait, waiting.joinToString()))
             if (result != null) {
                 Text(result)
@@ -249,15 +322,37 @@ private fun AgentPlanEditor(book: AgentBook, selection: AgentSelection, change: 
                     Text(stringResource(R.string.agent_reopen))
                 }
             } else if (active) {
+                TextButton(onClick = { editing = step.slug }) { Text(stringResource(R.string.agent_pause)) }
+                if (point != null) TextButton(onClick = { change(book.copy(checkpoints = book.checkpoints - step.slug)) }) {
+                    Text(stringResource(R.string.agent_clear))
+                }
                 var proof by remember { mutableStateOf("") }
                 OutlinedTextField(proof, { if (it.length <= 1000) proof = it }, label = { Text(stringResource(R.string.agent_result)) })
                 TextButton(enabled = proof.isNotBlank(), onClick = {
-                    change(book.copy(results = book.results + (step.slug to proof.trim())))
+                    change(book.complete(step.slug, proof))
                     select(selection.copy(step = null))
                 }) { Text(stringResource(R.string.agent_done)) }
             }
         }
     }
+}
+
+@Composable
+private fun CheckpointEditor(point: AgentCheckpoint?, close: () -> Unit, apply: (AgentCheckpoint) -> Unit) {
+    var progress by remember { mutableStateOf(point?.progress.orEmpty()) }
+    var next by remember { mutableStateOf(point?.next.orEmpty()) }
+    val draft = AgentCheckpoint(progress.trim(), next.trim())
+    AlertDialog(properties = secureBook, onDismissRequest = close,
+        title = { Text(stringResource(R.string.agent_pause)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(R.string.agent_pause_hint))
+                OutlinedTextField(progress, { if (it.length <= 1000) progress = it }, label = { Text(stringResource(R.string.agent_so_far)) })
+                OutlinedTextField(next, { if (it.length <= 1000) next = it }, label = { Text(stringResource(R.string.agent_next)) })
+            }
+        },
+        confirmButton = { TextButton(enabled = draft.valid(), onClick = { apply(draft) }) { Text(stringResource(R.string.agent_apply)) } },
+        dismissButton = { TextButton(onClick = close) { Text(stringResource(android.R.string.cancel)) } })
 }
 
 private data class AgentEdit(val skill: Boolean, val original: String? = null, val name: String = "",

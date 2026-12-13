@@ -2,6 +2,7 @@ package com.dpsmpx.dpai.android
 
 import com.dpsmpx.dpai.automation.AutomationSource
 import com.dpsmpx.dpai.core.hashing.Hashing
+import com.dpsmpx.dpai.providers.Cancel
 import com.dpsmpx.dpai.ui.EnvironmentPlan
 import com.dpsmpx.dpai.ui.ContextTools
 import com.dpsmpx.dpai.ui.DependencyAutomations
@@ -11,6 +12,10 @@ internal enum class ApiChatAccess(val key: String, val commands: Boolean = false
     TEXT("text"), READ("read"), EDIT("edit"), CONFIRM("confirm", true), AUTOMATIC("automatic", true), FULL("full", true);
 
     val files: Boolean get() = this != TEXT
+
+    /** Пока идёт ход, разрешён только отзыв с остановкой именно этого хода. */
+    fun canApply(active: Cancel?, stop: Cancel?) =
+        this != FULL && active === stop && (active == null || this == TEXT)
 
     fun scope(base: String): String = Hashing.sha256("api-chat-access:$key:$base").hex
 

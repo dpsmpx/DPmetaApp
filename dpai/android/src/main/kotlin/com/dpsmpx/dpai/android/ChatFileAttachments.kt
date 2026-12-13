@@ -204,6 +204,7 @@ internal fun chatQuestion(text: String, images: List<ChatImage>, pdfs: List<Chat
 internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: (() -> Outcome<ChatProjectFiles>)? = null,
                                     imageTypes: Set<String> = emptySet(), allowPdf: Boolean = false,
                                     allowProjectReferences: Boolean = false,
+                                    agentModel: DemoModel? = null,
                                     copyDevice: ((ChatProjectFiles, CliImportFile, List<ChatFileAttachments.Entry>, () -> Boolean) -> Outcome<ChatFileAttachments.Entry>)? = null): ChatFileAttachments {
     val state = remember(key, limit) { ChatFileAttachments(limit) }
     state.resolve = resolveProject
@@ -283,7 +284,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
         onPdf = if (allowPdf) ({ chooseSource = false; launcher.launch(arrayOf(ChatPdf.MEDIA_TYPE)) }) else null,
         onCopyDevice = copyDevice?.let { { chooseSource = false; pickImport() } },
     )
-    if (chooseAgent) AgentBookDialog(state) { chooseAgent = false }
+    if (chooseAgent) AgentBookDialog(state, agentModel) { chooseAgent = false }
     if (chooseProject) ChatProjectPicker(state, allowProjectReferences, reader, maxFiles, onClose = { chooseProject = false })
     return state
 }

@@ -14,6 +14,7 @@ data class AgentBook(
     val results: Map<String, String> = emptyMap(),
     val notes: Map<String, String> = emptyMap(),
     val skills: Map<String, AgentSkill> = emptyMap(),
+    val checkpoints: Map<String, AgentCheckpoint> = emptyMap(),
 ) {
     fun steps(): Outcome<List<TaskPlan.Step>> =
         if (plan.isBlank()) Outcome.success(emptyList()) else TaskPlan.parse(plan)
@@ -25,6 +26,8 @@ data class AgentBook(
                 Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "Путь шага вне профиля чтения")
             results.any { (id, value) -> !valid(value, 1000) || value.isBlank() ||
                 steps.none { it.slug == id && results.keys.containsAll(it.after) } } -> invalid("Проверьте результаты и зависимости шагов")
+            checkpoints.any { (id, point) -> !point.valid() || steps.none { it.slug == id && available(it) } } ->
+                invalid("Точка продолжения требует доступного шага, прогресса и следующего действия до 1000 знаков каждое")
             notes.size > 24 || notes.any { (name, body) -> !valid(name, 80) || name.isBlank() || name.any(Char::isISOControl) ||
                 !valid(body, 4000) || body.isBlank() } -> invalid("До 24 заметок, название до 80 и текст до 4000 знаков")
             skills.size > 16 || skills.any { (name, skill) -> name != skill.name || !skill.valid() } ->
@@ -42,7 +45,20 @@ data class AgentBook(
         for (step in steps().valueOrNull().orEmpty()) {
             if (!retained.keys.containsAll(step.after)) retained.remove(step.slug)
         }
-        return copy(results = retained)
+        val updated = copy(results = retained)
+        val ready = updated.steps().valueOrNull().orEmpty().filter(updated::available).map { it.slug }
+        return updated.copy(checkpoints = checkpoints.filterKeys { it in ready })
+    }
+
+    fun complete(id: String, proof: String) =
+        copy(results = results + (id to proof.trim()), checkpoints = checkpoints - id)
+
+    fun handoff(profile: ContextProfile, selection: AgentSelection): Outcome<AgentHandoff> {
+        val id = selection.step ?: return invalid("Выберите шаг для передачи")
+        return packet(profile, selection).then { text ->
+            val step = steps().valueOrNull().orEmpty().first { it.slug == id }
+            Outcome.success(AgentHandoff(step.title.take(60), text, step.scope.toSet()))
+        }
     }
 
     fun packet(profile: ContextProfile, selection: AgentSelection): Outcome<String> = checked(profile).then { steps ->
@@ -56,6 +72,11 @@ data class AgentBook(
                 appendLine("Выполни шаг ${step.slug}: ${step.title}")
                 if (step.scope.isNotEmpty()) appendLine("Пути: ${step.scope.joinToString()}")
                 for (id in step.after) appendLine("Результат $id: ${results.getValue(id)}")
+                checkpoints[step.slug]?.let {
+                    appendLine("Уже сделано: ${it.progress}")
+                    appendLine("Продолжи отсюда: ${it.next}")
+                    appendLine("Сначала проверь текущее состояние. Не повторяй выполненные действия.")
+                }
                 appendLine("Укажи результат, проверку и оставшиеся ограничения.")
             }
             for ((name, body) in notes) if (name in selection.notes) appendLine("Заметка «$name»:\n$body")
@@ -85,6 +106,13 @@ data class AgentBook(
         }
     }
 }
+
+data class AgentCheckpoint(val progress: String, val next: String) {
+    fun valid() = progress.isNotBlank() && next.isNotBlank() && valid(progress, 1000) && valid(next, 1000)
+}
+
+/** Только явно выбранные данные. История чата и права остаются у отправителя. */
+data class AgentHandoff(val title: String, val text: String, val scope: Set<String>)
 
 data class AgentSelection(
     val includeGoal: Boolean = true,

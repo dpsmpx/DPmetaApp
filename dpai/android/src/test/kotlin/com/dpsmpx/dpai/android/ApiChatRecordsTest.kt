@@ -50,6 +50,21 @@ class ApiChatRecordsTest {
 
     private fun store(vfs: Vfs = NioVfs(dir), cipher: DraftCipher = this.cipher) = ApiChatRecords(DocumentStore(vfs, "docs"), cipher)
 
+    @Test fun importedStepSurvivesRestartWithoutBeingMistakenForAnInterruptedTurn() {
+        val step = chat.copy(entries = listOf(ChatEntry(ChatRole.USER, "step", imported = true))).textTransfer()
+        assertIs<Outcome.Success<Unit>>(store().write(listOf(step), emptyMap(), required = step.id))
+        val restored = store().read().valueOrNull()!!.chats.single()
+        assertFalse(restored.needsRecovery(false))
+        val project = requireNotNull(restored.project).value
+        assertEquals("step", restored.context(ApiChatAccess.TEXT.scope(project)).single().text)
+        assertTrue(restored.context(ApiChatAccess.READ.scope(project)).isEmpty())
+        val started = restored.plus(ChatEntry(ChatRole.USER, "go"))
+        assertTrue(started.needsRecovery(false))
+        val stopped = started.plus(ChatEntry(ChatRole.ASSISTANT, "unfinished", status = com.dpsmpx.dpai.providers.EntryStatus.CANCELLED))
+        assertFalse(stopped.needsRecovery(true))
+        assertEquals(listOf("step", "go"), stopped.context().map { it.text })
+    }
+
     @Test fun restartPreservesTheQuestionFilesAndBindingWithOlderChatsStillReadable() {
         val document = DocumentStore(NioVfs(dir), "docs")
         assertIs<Outcome.Success<*>>(document.write("api-chats", ChatBook.toJson(listOf(chat))))

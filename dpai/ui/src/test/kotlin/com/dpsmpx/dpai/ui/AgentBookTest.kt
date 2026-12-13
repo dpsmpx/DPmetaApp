@@ -36,6 +36,33 @@ class AgentBookTest {
         assertIs<Outcome.Failure>(book.copy(results = mapOf("verify" to "OK")).checked(profile))
     }
 
+    @Test fun resumeOnlySelectedStepAndInvalidateDependentCheckpoints() {
+        val point = AgentCheckpoint("built", "run tests")
+        val paused = book.copy(checkpoints = mapOf("s1" to point))
+        val selected = AgentSelection(false, "s1")
+        val packet = paused.packet(profile, selected).valueOrNull()!!
+        assertTrue("built" in packet && "run tests" in packet)
+        assertFalse("built" in paused.packet(profile, selected.copy(step = "s2")).valueOrNull()!!)
+        assertFalse("built" in paused.packet(profile, AgentSelection()).valueOrNull()!!)
+        assertTrue(paused.complete("s1", "OK").checkpoints.isEmpty())
+        val ready = paused.complete("s1", "OK").complete("s2", "OK").copy(checkpoints = mapOf("verify" to point))
+        assertTrue(ready.reopen("s1").checkpoints.isEmpty())
+        for (id in listOf("missing", "verify")) assertIs<Outcome.Failure>(book.copy(checkpoints = mapOf(id to point)).checked(profile))
+        for (bad in listOf(point.copy(progress = " "), point.copy(next = "a".repeat(1001))))
+            assertIs<Outcome.Failure>(book.copy(checkpoints = mapOf("s1" to bad)).checked(profile))
+    }
+
+    @Test fun transferUsesExactlyThePreviewAndStepScope() {
+        val task = book.copy(plan = "a|Build|src/Main.kt|\nb|Verify||a")
+        val selection = AgentSelection(false, "a", setOf("SDK"))
+        val handoff = task.handoff(profile, selection).valueOrNull()!!
+        assertEquals(setOf("src/Main.kt"), handoff.scope)
+        assertEquals(task.packet(profile, selection).valueOrNull(), handoff.text)
+        assertFalse("hidden note" in handoff.text || skill.body in handoff.text || goal in handoff.text)
+        assertIs<Outcome.Failure>(task.handoff(profile, AgentSelection()))
+        assertIs<Outcome.Failure>(task.complete("a", "OK").handoff(profile, selection))
+    }
+
     @Test fun singleGoalCycleAndScope() {
         val one = AgentBook("Fix", AgentBook.decompose("Fix").valueOrNull()!!)
         assertEquals(listOf("inspect", "implement", "verify"), one.steps().valueOrNull()!!.map { it.slug })
@@ -82,7 +109,13 @@ class AgentBookTest {
         documents().write(other, documents().read(key).valueOrNull()!!.content)
         assertIs<Outcome.Failure>(store(other).load())
         assertIs<Outcome.Failure>(store(other).save(book, null))
-        assertIs<Outcome.Success<Unit>>(store().save(AgentBook(), saved.hash))
+        val paused = book.copy(checkpoints = mapOf("s1" to AgentCheckpoint("checkpoint secret", "verify")))
+        assertIs<Outcome.Success<Unit>>(store().save(paused, saved.hash))
+        assertFalse("checkpoint secret" in dir.resolve("books/$key").toFile().readText())
+        val restored = store().load().valueOrNull()!!
+        assertEquals(paused, restored.book)
+        assertIs<Outcome.Failure>(store().save(AgentBook(), saved.hash))
+        assertIs<Outcome.Success<Unit>>(store().save(AgentBook(), restored.hash))
         assertEquals(AgentBook(), store().load().valueOrNull()!!.book)
     }
 }

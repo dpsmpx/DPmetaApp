@@ -1541,9 +1541,20 @@ class DemoModel(
      * Новая задача контроллеру (D-42): команда с ключом нажатия — повтор
      * того же нажатия задачу не дублирует. Демо задач не берёт.
      */
-    fun addTask(c: Command.AddTask): Outcome<TaskId> {
+    fun addTask(c: Command.AddTask, expectedProject: ProjectEntry? = null): Outcome<TaskId> {
         if (!hasLive()) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "задачи ставятся только контроллеру: заведите target с каталогом Claude")
-        return command(c).then { v ->
+        val accepted = if (expectedProject == null) command(c) else try {
+            val future = lock.withLock {
+                val view = current()
+                if (controller.project() != expectedProject || view.orchestrator.projectConfig.project != expectedProject.project)
+                    return Outcome.failure(DiagCode.STATE_CONFLICT, "проект передачи изменился")
+                view.orchestrator.submit(c).also { view.orchestrator.runCommands() }
+            }
+            await(future, WAIT_MS, null) { it.outcome }
+        } catch (e: Exception) {
+            return Outcome.Failure(listOf(Diagnostic.fromThrowable(DiagCode.INTERNAL_ERROR, "контроллер не принял передачу", e)))
+        }
+        return accepted.then { v ->
             when (v) {
                 is TaskId -> Outcome.success(v)
                 is String -> IdKinds.TASK.parse(v)

@@ -618,4 +618,22 @@
     <string name="agent_reproduce_body">Compare expected and observed behavior. Find minimal reproduction steps, test the hypothesis and propose a regression test. Distinguish observations from assumptions.</string>
     <string name="agent_template">Template “%1$s”</string>
     <string name="agent_full">Entry limit reached. Remove an unused entry.</string>
+    <string name="agent_pause">Checkpoint</string>
+    <string name="agent_pause_hint">Use Stop in the chat to interrupt a running turn. Save the plan after editing this checkpoint.</string>
+    <string name="agent_so_far">Progress so far</string>
+    <string name="agent_next">Next action</string>
+    <string name="agent_clear">Clear checkpoint</string>
+    <string name="agent_paused">Done — %1$s\nNext — %2$s</string>
+    <string name="agent_resume">Resume from here</string>
+    <string name="agent_stop_first">Finish the current turn and clear the queue before transferring.</string>
+    <string name="agent_transfer_hint">The recipient gets this text and the step title. A new API chat starts without tools and waits for you to send. A new CLI task may start immediately under project rules.</string>
+    <string name="agent_transfer">Save and transfer to %1$s</string>
+    <string name="agent_received">Open chat %1$s · %2$s</string>
+    <string name="agent_failed">Could not save this step for the recipient. Check the project and profile.</string>
+    <string name="agent_created">Created CLI task %1$s</string>
+    <string name="agent_accept">Accept task in draft</string>
+    <string name="agent_accept_body">Carry out the transferred task. Check the current state first.</string>
+    <string name="agent_continue">Resume interrupted turn</string>
+    <string name="agent_continue_body">Resume the last task. Check progress first. Ask for clarification if context is missing. Do not repeat completed actions.</string>
+    <string name="agent_revoke">Stop and revoke project access</string>
 </resources>

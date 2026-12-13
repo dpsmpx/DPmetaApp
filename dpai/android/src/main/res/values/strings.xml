@@ -613,4 +613,22 @@
     <string name="agent_reproduce_body">Сравни ожидаемое и наблюдаемое поведение. Найди минимальные шаги воспроизведения, проверь гипотезу и предложи регрессионный тест. Отдели наблюдения от предположений.</string>
     <string name="agent_template">Шаблон «%1$s»</string>
     <string name="agent_full">Достигнут предел записей. Удалите ненужную запись.</string>
+    <string name="agent_pause">Точка продолжения</string>
+    <string name="agent_pause_hint">Чтобы прервать активный ход, нажмите «Стоп» в чате. После правки точки сохраните план.</string>
+    <string name="agent_so_far">Что уже сделано</string>
+    <string name="agent_next">Следующее действие</string>
+    <string name="agent_clear">Убрать точку</string>
+    <string name="agent_paused">Сделано — %1$s\nДальше — %2$s</string>
+    <string name="agent_resume">Продолжить с этой точки</string>
+    <string name="agent_stop_first">Для передачи завершите текущий ход и разберите очередь.</string>
+    <string name="agent_transfer_hint">Исполнитель получит показанный текст и название шага. Новый API-чат начнёт без инструментов и дождётся отправки. Новая задача CLI может запуститься сразу по правилам проекта.</string>
+    <string name="agent_transfer">Сохранить и передать — %1$s</string>
+    <string name="agent_received">Откройте чат %1$s · %2$s</string>
+    <string name="agent_failed">Не удалось сохранить шаг у получателя. Проверьте проект и профиль.</string>
+    <string name="agent_created">Создана задача CLI %1$s</string>
+    <string name="agent_accept">Принять задание в черновик</string>
+    <string name="agent_accept_body">Выполни переданное задание. Сначала проверь текущее состояние.</string>
+    <string name="agent_continue">Продолжить прерванный ход</string>
+    <string name="agent_continue_body">Продолжи последнее задание. Сначала проверь, что уже выполнено. Если контекста недостаточно, запроси уточнение. Не повторяй выполненные действия.</string>
+    <string name="agent_revoke">Остановить и отозвать доступ к проекту</string>
 </resources>

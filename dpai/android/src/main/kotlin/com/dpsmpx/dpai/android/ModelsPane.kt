@@ -699,7 +699,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
         title = { Text("Сменить исполнителя") },
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("API-профиль продолжит эту переписку. При передаче терминальному исполнителю будет создана задача с ограниченным контекстом. Секреты, полномочия и «Полный доступ» не передаются.", style = MaterialTheme.typography.bodySmall)
+                Text("После смены API-профиля история останется в чате, доступ к проекту будет сброшен до текста. При передаче терминальному исполнителю будет создана задача с ограниченным контекстом. Секреты, полномочия и «Полный доступ» не передаются.", style = MaterialTheme.typography.bodySmall)
                 TextButton(enabled = live == null && !transferring, onClick = { addingProfile = true }) {
                     Text(stringResource(com.dpsmpx.dpai.chatui.R.string.chat_add_api_profile))
                 }
@@ -750,7 +750,7 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
     val imageTypes = p?.let { com.dpsmpx.dpai.providers.ApiChatOptions.imageTypes(it, selectedModel ?: it.model) }.orEmpty()
     val allowPdf = p?.let { com.dpsmpx.dpai.providers.ApiChatOptions.supportsPdf(it, selectedModel ?: it.model) } == true
     val attachments = rememberChatAttachments(c.id.value, com.dpsmpx.dpai.providers.ChatBook.MAX_TEXT,
-        c.project?.let { id -> { ChatProjectFiles.api(context.applicationContext, id) } }, imageTypes = imageTypes, allowPdf = allowPdf)
+        c.project?.let { id -> { ChatProjectFiles.api(context.applicationContext, id) } }, imageTypes = imageTypes, allowPdf = allowPdf, agentModel = model.takeIf { live == null && pending == null && !queueUnreadable })
     var sending by remember(c.id.value) { mutableStateOf(false) }
     val list = rememberLazyListState()
     val count = c.entries.size + if (live != null) 1 else 0
@@ -830,6 +830,11 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
                 }
                 if (c.project == null) TextButton(onClick = { close(); ApiQuickStartRequests.request(profile = c.profile.value) }) { Text("Быстрая настройка API-проекта") }
                 if (c.project != null) FlowRow(Modifier.fillMaxWidth()) {
+                    if (live != null && access.files) TextButton(onClick = {
+                        close()
+                        if (!ModelsStore.setChatAccess(c.id, ApiChatAccess.TEXT, fullAccessScope, live.cancel)) note = accessFailed
+                        access = ModelsStore.chatAccess(c.id)
+                    }) { Text(stringResource(R.string.agent_revoke)) }
                     if (fullAccess) FilterChip(selected = true, onClick = {
                         ModelsStore.revokeChatFullAccess(c.id)
                         access = ModelsStore.chatAccess(c.id)
@@ -914,6 +919,19 @@ private fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile>
         (attachments.error ?: attachmentProblem ?: note)?.let { DiagnosticText(it, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         com.dpsmpx.dpai.chatui.ChatTotalUsage(remember(c) { c.tokens })
         val canCompose = pending == null && !queueUnreadable && !sending
+        val last = c.entries.lastOrNull()
+        if (canCompose && live == null && input.isEmpty() && attachments.files.isEmpty() &&
+            attachments.images.isEmpty() && attachments.pdfs.isEmpty() && last != null) {
+            if (last.status == EntryStatus.CANCELLED) {
+                val resume = stringResource(R.string.agent_continue_body)
+                TextButton(onClick = { input = resume }) { Text(stringResource(R.string.agent_continue)) }
+            } else if (last.imported && last.role == ChatRole.USER && c.project != null) {
+                val resume = stringResource(R.string.agent_accept_body)
+                TextButton(onClick = {
+                    input = if (last.contextScope == access.scope(requireNotNull(c.project).value)) resume else last.text
+                }) { Text(stringResource(R.string.agent_accept)) }
+            }
+        }
         com.dpsmpx.dpai.chatui.ChatComposer(
             voiceKey = draftKey,
             value = pending?.submission?.question ?: input, onValueChange = { if (canCompose) input = it }, canEdit = canCompose,
