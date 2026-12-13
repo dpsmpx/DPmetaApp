@@ -1,15 +1,11 @@
 package com.dpsmpx.dpai.android
 
-import com.dpsmpx.dpai.chatui.StudioAppearance
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
-import android.graphics.RectF
-import android.graphics.Typeface
-import android.text.InputType
 import android.util.TypedValue
 import android.view.ActionMode
 import android.view.GestureDetector
@@ -21,29 +17,21 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.WindowInsets
-import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.widget.Toast
 import androidx.core.content.edit
 import androidx.core.graphics.withSave
-import androidx.core.graphics.withScale
 import androidx.core.net.toUri
+import com.dpsmpx.dpai.chatui.StudioAppearance
 import com.dpsmpx.dpai.core.clock.Clock
-import com.dpsmpx.dpai.terminal.Attr
-import com.dpsmpx.dpai.terminal.BoxDrawing
 import com.dpsmpx.dpai.terminal.Key
 import com.dpsmpx.dpai.terminal.Mod
 import com.dpsmpx.dpai.terminal.MouseButton
 import com.dpsmpx.dpai.terminal.MouseMode
-import com.dpsmpx.dpai.terminal.Style
-import com.dpsmpx.dpai.terminal.TermColor
 import com.dpsmpx.dpai.terminal.TerminalEmulator
-import com.dpsmpx.dpai.terminal.TerminalRow
 import com.dpsmpx.dpai.terminal.TerminalSelection
 import kotlin.math.abs
-import kotlin.math.ceil
-import kotlin.math.roundToInt
 
 /**
  * Экран своего терминала (D-71): сетка эмулятора на Canvas, курсор,
@@ -70,57 +58,14 @@ class TerminalView(context: Context) : View(context) {
     /** Залипающие Ctrl и Alt ряда клавиш: читаются и сбрасываются при вводе. */
     var stickyMods: () -> Int = { 0 }
 
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.MONOSPACE }
+    private val frame = TerminalFrame()
+    private val renderer = TerminalRenderer(frame)
+    private val cellW get() = renderer.cellW
+    private val cellH get() = renderer.cellH
     private val fill = Paint()
-    private var cellW = 1f
 
     /** Левый край сетки (терминал:A-24): поле не меньше 4 dp, остаток ширины — поровну слева и справа. */
     private var originX = 0f
-
-    /** Рамки и блоки — по сетке, а не шрифтом (терминал:A-18): толщина тонкой линии от ячейки. */
-    private var boxLight = 1
-    private var boxCanvas: Canvas? = null
-    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val oval = RectF()
-    private val boxSink = object : BoxDrawing.Sink {
-        override fun rect(l: Float, t: Float, r: Float, b: Float, alpha: Float) {
-            val c = boxCanvas ?: return
-            if (alpha >= 1f) {
-                c.drawRect(l, t, r, b, fill)
-                return
-            }
-            val keep = fill.alpha
-            fill.alpha = (keep * alpha).roundToInt()
-            c.drawRect(l, t, r, b, fill)
-            fill.alpha = keep
-        }
-
-        override fun arc(l: Float, t: Float, r: Float, b: Float, startDeg: Float, stroke: Float) {
-            val c = boxCanvas ?: return
-            this@TerminalView.stroke.color = fill.color
-            this@TerminalView.stroke.strokeWidth = stroke
-            oval.set(l, t, r, b)
-            c.drawArc(oval, startDeg, 90f, false, this@TerminalView.stroke)
-        }
-
-        override fun line(x0: Float, y0: Float, x1: Float, y1: Float, stroke: Float) {
-            val c = boxCanvas ?: return
-            this@TerminalView.stroke.color = fill.color
-            this@TerminalView.stroke.strokeWidth = stroke
-            c.drawLine(x0, y0, x1, y1, this@TerminalView.stroke)
-        }
-    }
-
-    /** Нарисовать знак рамки или блока цветом [color]; `false` — знак рисует шрифт. */
-    private fun box(canvas: Canvas, row: TerminalRow, x: Int, left: Float, top: Float, w: Float, color: Int): Boolean {
-        val cp = row.codePoint(x)
-        if (!BoxDrawing.covers(cp) || row.combiningAt(x) != null) return false
-        fill.color = color
-        boxCanvas = canvas
-        BoxDrawing.draw(cp, left, top, w, cellH, boxLight, boxSink)
-        boxCanvas = null
-        return true
-    }
 
     /**
      * Мигание курсора (терминал:A-18) — когда его просит программа
@@ -150,8 +95,6 @@ class TerminalView(context: Context) : View(context) {
             runCatching { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putBoolean(BOLD_BRIGHT, value) } }
             invalidate()
         }
-    private var cellH = 1f
-    private var ascent = 0f
 
     /** На сколько строк экран отведён назад в историю (0 — низ). */
     private var scrollBack = 0
@@ -302,14 +245,7 @@ class TerminalView(context: Context) : View(context) {
 
     private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
-    private fun metrics() {
-        paint.textSize = fontPx
-        cellW = paint.measureText("M").coerceAtLeast(1f)
-        val fm = paint.fontMetrics
-        cellH = ceil(fm.descent - fm.ascent).coerceAtLeast(1f)
-        ascent = -fm.ascent
-        boxLight = BoxDrawing.lightWidth(cellW)
-    }
+    private fun metrics() = renderer.metrics(fontPx)
 
     /** Размер сетки по размеру окна и шрифту; программа узнаёт о нём по SIGWINCH. */
     private fun regrid() {
@@ -757,41 +693,7 @@ class TerminalView(context: Context) : View(context) {
 
     override fun onCheckIsTextEditor(): Boolean = true
 
-    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
-        // Без подсказок и автоисправлений: клавиатура шлёт символы, а не слова.
-        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        // Без обучения клавиатуры: тип «видимый пароль» его не запрещает, а здесь набирают коды и пароли (терминал:A-11).
-        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE or
-            EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-        return object : BaseInputConnection(this, true) {
-            private fun flush() {
-                val e = editable ?: return
-                if (e.isEmpty()) return
-                val s = e.toString()
-                e.clear()
-                input(s)
-            }
-
-            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                super.commitText(text, newCursorPosition)
-                flush()
-                return true
-            }
-
-            override fun finishComposingText(): Boolean {
-                super.finishComposingText()
-                flush()
-                return true
-            }
-
-            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                val e = editable
-                if (e != null && e.isNotEmpty()) return super.deleteSurroundingText(beforeLength, afterLength)
-                repeat(beforeLength.coerceAtLeast(1)) { key(Key.BACKSPACE) }
-                return true
-            }
-        }
-    }
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection = terminalInputConnection(outAttrs)
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val t = tab ?: return super.onKeyDown(keyCode, event)
@@ -821,24 +723,7 @@ class TerminalView(context: Context) : View(context) {
         if (event.isShiftPressed) mods = mods or Mod.SHIFT
         if (event.isAltPressed) mods = mods or Mod.ALT
         if (event.isCtrlPressed) mods = mods or Mod.CTRL
-        val k = when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_UP -> Key.UP
-            KeyEvent.KEYCODE_DPAD_DOWN -> Key.DOWN
-            KeyEvent.KEYCODE_DPAD_LEFT -> Key.LEFT
-            KeyEvent.KEYCODE_DPAD_RIGHT -> Key.RIGHT
-            KeyEvent.KEYCODE_MOVE_HOME -> Key.HOME
-            KeyEvent.KEYCODE_MOVE_END -> Key.END
-            KeyEvent.KEYCODE_PAGE_UP -> Key.PAGE_UP
-            KeyEvent.KEYCODE_PAGE_DOWN -> Key.PAGE_DOWN
-            KeyEvent.KEYCODE_INSERT -> Key.INSERT
-            KeyEvent.KEYCODE_FORWARD_DEL -> Key.DELETE
-            KeyEvent.KEYCODE_DEL -> Key.BACKSPACE
-            KeyEvent.KEYCODE_TAB -> Key.TAB
-            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> Key.ENTER
-            KeyEvent.KEYCODE_ESCAPE -> Key.ESCAPE
-            in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> Key.valueOf("F${keyCode - KeyEvent.KEYCODE_F1 + 1}")
-            else -> null
-        }
+        val k = terminalKey(keyCode)
         if (k != null) {
             key(k, mods)
             return true
@@ -956,42 +841,6 @@ class TerminalView(context: Context) : View(context) {
         speakable()
     }
 
-    /**
-     * Снимок кадра (терминал:A-10): под замком сессии — копия видимых строк
-     * и курсора, а рисование идёт без замка, и поток вывода не ждёт конца
-     * кадра. Строки снимка переиспользуются от кадра к кадру. Сверху и снизу —
-     * до [LINK_SPAN] строк продолжения переноса: адрес, начатый за краем
-     * экрана, подчёркнут и на экране.
-     */
-    private class Frame {
-        var rows: Array<TerminalRow> = emptyArray()
-        var count = 0
-        var top = 0
-        var visible = 0
-        var first = 0
-        var cols = 0
-        var screenRows = 0
-        var lineCount = 0
-        var defFg = 0
-        var defBg = 0
-        var cursorX = 0
-        var cursorY = 0
-        var cursorOn = false
-        var cursorShape = 0
-        var cursorBlink = false
-
-        fun row(i: Int): TerminalRow {
-            if (i >= rows.size) {
-                val old = rows
-                rows = Array(maxOf(i + 1, old.size * 2)) { if (it < old.size) old[it] else TerminalRow(0) }
-            }
-            return rows[i]
-        }
-    }
-
-    private val frame = Frame()
-    private val frameRow: (Int) -> TerminalRow = { frame.rows[it] }
-
     private fun capture(emu: TerminalEmulator) {
         if (anchored) {
             val dropped = (emu.historyDropped - seenDropped).toInt()
@@ -1020,39 +869,13 @@ class TerminalView(context: Context) : View(context) {
             awayShown = away
             post { onAway?.invoke(away) }
         }
-        val f = frame
-        emu.foregroundRgb = appPalette.onSurface.toInt() and 0x00ffffff
-        emu.backgroundRgb = appPalette.background.toInt() and 0x00ffffff
-        f.defFg = 0xff000000.toInt() or (if (emu.reverseVideo) emu.backgroundRgb else emu.foregroundRgb)
-        f.defBg = 0xff000000.toInt() or (if (emu.reverseVideo) emu.foregroundRgb else emu.backgroundRgb)
-        f.first = emu.scrollbackSize - scrollBack
-        f.cols = emu.cols
-        f.screenRows = emu.rows
-        f.lineCount = emu.lineCount
-        val end = minOf(f.first + emu.rows, emu.lineCount)
-        var from = f.first
-        while (from > 0 && f.first - from < LINK_SPAN && emu.line(from - 1).wrapped) from--
-        var to = end
-        while (to < emu.lineCount && to - end < LINK_SPAN && emu.line(to - 1).wrapped) to++
-        f.top = f.first - from
-        f.visible = end - f.first
-        f.count = to - from
-        for (i in 0 until f.count) emu.line(from + i).copyInto(f.row(i))
-        f.cursorX = emu.cursorX
-        f.cursorY = emu.cursorY
-        f.cursorOn = emu.cursorVisible
-        f.cursorShape = emu.cursorShape
-        f.cursorBlink = emu.cursorBlink
+        frame.capture(emu, scrollBack, appPalette.onSurface.toInt(), appPalette.background.toInt())
     }
 
     private fun paint(canvas: Canvas) {
         val f = frame
         val sel = selection?.let(::ordered)
-        for (y in 0 until f.visible) {
-            // Адреса и ссылки OSC 8 — подчёркнуты (терминал:A-19): видно, что касание их откроет.
-            val links = TerminalEmulator.linkCells(f.count, frameRow, f.top + y)
-            drawRow(canvas, f.rows[f.top + y], y, f.first + y, links, sel)
-        }
+        renderer.drawRows(canvas, sel, boldBright)
         val cursor = scrollBack == 0 && f.cursorOn && f.cursorY < f.visible
         val blink = cursor && f.cursorBlink && hasFocus() && android.animation.ValueAnimator.areAnimatorsEnabled()
         if (!blink) {
@@ -1065,7 +888,7 @@ class TerminalView(context: Context) : View(context) {
             blinkPosted = true
             postDelayed(blinker, BLINK_MS)
         }
-        if (cursor && blinkOn) drawCursor(canvas)
+        if (cursor && blinkOn) renderer.drawCursor(canvas, hasFocus())
         if (sel != null) drawHandles(canvas, sel, f.first)
     }
 
@@ -1093,191 +916,6 @@ class TerminalView(context: Context) : View(context) {
         }
     }
 
-    private fun inSelection(s: IntArray, line: Int, col: Int): Boolean {
-        if (line < s[0] || line > s[2]) return false
-        if (line == s[0] && col < s[1]) return false
-        if (line == s[2] && col > s[3]) return false
-        return true
-    }
-
-    private fun color(c: Int, fg: Boolean, bold: Boolean, defFg: Int, defBg: Int): Int = when {
-        c == TermColor.DEFAULT -> if (fg) defFg else defBg
-        TermColor.isRgb(c) -> 0xff000000.toInt() or TermColor.rgbValue(c)
-        else -> {
-            var i = TermColor.index(c)
-            // Жирный — ярче для восьми основных цветов, как в xterm; выключается настройкой (терминал:A-18).
-            if (fg && bold && i < 8 && boldBright) i += 8
-            0xff000000.toInt() or TermColor.PALETTE[i]
-        }
-    }
-
-    /** Стиль ячейки на экране: адрес или ссылка OSC 8 — с подчёркиванием (терминал:A-19). */
-    private fun shown(row: TerminalRow, x: Int, links: BooleanArray): Style {
-        val st = row.style(x)
-        return if (x < links.size && links[x] && !st.has(Attr.UNDERLINE)) st.with(Attr.UNDERLINE, true) else st
-    }
-
-    /** Цвета ячейки — в [cellFg] и [cellBg], без объектов на каждую ячейку кадра. */
-    private var cellFg = 0
-    private var cellBg = 0
-
-    private fun colors(style: Style, selected: Boolean) {
-        val f = frame
-        var fg = color(style.fg, true, style.has(Attr.BOLD), f.defFg, f.defBg)
-        var bg = color(style.bg, false, false, f.defFg, f.defBg)
-        if (style.has(Attr.INVERSE) != selected) {
-            val k = fg
-            fg = bg
-            bg = k
-        }
-        if (style.has(Attr.DIM)) fg = (fg and 0x00ffffff) or 0x99000000.toInt()
-        cellFg = fg
-        cellBg = bg
-    }
-
-    private fun wideAt(row: TerminalRow, x: Int): Boolean = x + 1 < row.cols && row.codePoint(x + 1) == TerminalRow.WIDE_TAIL
-
-    /** Буфер куска ASCII одного стиля: одна строка — один `drawText` (терминал:A-10). */
-    private val run = CharArray(TerminalEmulator.MAX_COLS)
-
-    /**
-     * Строка экрана (терминал:A-10): сначала фон — подряд идущие ячейки
-     * одного цвета одним прямоугольником, потом текст — подряд идущий ASCII
-     * одного стиля одним `drawText` и без замера ширины (у моноширинного
-     * шрифта она равна ячейке); прочие знаки — по ячейке.
-     */
-    private fun drawRow(canvas: Canvas, row: TerminalRow, y: Int, line: Int, links: BooleanArray, sel: IntArray?) {
-        val n = minOf(frame.cols, row.cols)
-        val top = y * cellH
-        var start = 0
-        var end = 0
-        var bgRun = frame.defBg
-        for (x in 0 until n) {
-            if (row.codePoint(x) == TerminalRow.WIDE_TAIL) continue
-            colors(shown(row, x, links), sel != null && inSelection(sel, line, x))
-            val span = if (wideAt(row, x)) 2 else 1
-            if (cellBg == bgRun && x == end) {
-                end = x + span
-                continue
-            }
-            if (bgRun != frame.defBg && end > start) {
-                fill.color = bgRun
-                canvas.drawRect(start * cellW, top, end * cellW, top + cellH, fill)
-            }
-            bgRun = cellBg
-            start = x
-            end = x + span
-        }
-        if (bgRun != frame.defBg && end > start) {
-            fill.color = bgRun
-            canvas.drawRect(start * cellW, top, end * cellW, top + cellH, fill)
-        }
-        var x = 0
-        while (x < n) {
-            val cp = row.codePoint(x)
-            if (cp == TerminalRow.WIDE_TAIL || cp == TerminalRow.EMPTY) {
-                x++
-                continue
-            }
-            val style = shown(row, x, links)
-            val selected = sel != null && inSelection(sel, line, x)
-            colors(style, selected)
-            if (style.has(Attr.INVISIBLE)) {
-                x++
-                continue
-            }
-            val left = x * cellW
-            if (cp in ASCII && row.combiningAt(x) == null) {
-                var k = 0
-                var next = x
-                while (next < n) {
-                    val c = row.codePoint(next)
-                    if (c !in ASCII || row.combiningAt(next) != null) break
-                    if (next > x && (shown(row, next, links) != style || (sel != null && inSelection(sel, line, next)) != selected)) break
-                    run[k++] = c.toChar()
-                    next++
-                }
-                text(style)
-                canvas.drawText(run, 0, k, left, top + ascent, paint)
-                decorate(canvas, style, left, next * cellW, top)
-                x = next
-                continue
-            }
-            val right = left + cellW * (if (wideAt(row, x)) 2 else 1)
-            if (!box(canvas, row, x, left, top, right - left, cellFg)) {
-                text(style)
-                val s = row.text(x)
-                val base = top + ascent
-                // Знак шрифта бывает шире своих ячеек (широкие, эмодзи): сжать, чтобы не налезал на соседа.
-                val need = right - left
-                val w = paint.measureText(s)
-                if (w > need * 1.05f) {
-                    canvas.withScale(need / w, 1f, left, base) {
-                        drawText(s, left, base, paint)
-                    }
-                } else {
-                    canvas.drawText(s, left, base, paint)
-                }
-            }
-            decorate(canvas, style, left, right, top)
-            x++
-        }
-    }
-
-    private fun text(style: Style) {
-        paint.color = cellFg
-        paint.isFakeBoldText = style.has(Attr.BOLD)
-        paint.textSkewX = if (style.has(Attr.ITALIC)) -0.25f else 0f
-    }
-
-    /** Подчёркивание, зачёркивание и надчёркивание куска `left..right` цветом текста. */
-    private fun decorate(canvas: Canvas, style: Style, left: Float, right: Float, top: Float) {
-        if (style.has(Attr.UNDERLINE) || style.has(Attr.DOUBLE_UNDERLINE)) {
-            fill.color = cellFg
-            canvas.drawRect(left, top + cellH - 2f, right, top + cellH - 1f, fill)
-            if (style.has(Attr.DOUBLE_UNDERLINE)) canvas.drawRect(left, top + cellH - 4f, right, top + cellH - 3f, fill)
-        }
-        if (style.has(Attr.STRIKE)) {
-            fill.color = cellFg
-            canvas.drawRect(left, top + cellH / 2, right, top + cellH / 2 + 1f, fill)
-        }
-        if (style.has(Attr.OVERLINE)) {
-            fill.color = cellFg
-            canvas.drawRect(left, top, right, top + 1f, fill)
-        }
-    }
-
-    private fun drawCursor(canvas: Canvas) {
-        val f = frame
-        val x = f.cursorX
-        val y = f.cursorY
-        val left = x * cellW
-        val top = y * cellH
-        val row = f.rows[f.top + y]
-        val right = left + cellW * (if (wideAt(row, x)) 2 else 1)
-        fill.color = f.defFg
-        if (!hasFocus()) {
-            fill.style = Paint.Style.STROKE
-            canvas.drawRect(left + 0.5f, top + 0.5f, right - 0.5f, top + cellH - 0.5f, fill)
-            fill.style = Paint.Style.FILL
-            return
-        }
-        when (f.cursorShape) {
-            3, 4 -> canvas.drawRect(left, top + cellH - 3f, right, top + cellH, fill)
-            5, 6 -> canvas.drawRect(left, top, left + 3f, top + cellH, fill)
-            else -> {
-                canvas.drawRect(left, top, right, top + cellH, fill)
-                val cp = if (x < row.cols) row.codePoint(x) else TerminalRow.EMPTY
-                if (cp != TerminalRow.EMPTY && cp != TerminalRow.WIDE_TAIL && !box(canvas, row, x, left, top, right - left, f.defBg)) {
-                    paint.color = f.defBg
-                    paint.isFakeBoldText = false
-                    paint.textSkewX = 0f
-                    canvas.drawText(row.text(x), left, top + ascent, paint)
-                }
-            }
-        }
-    }
-
     companion object {
         private const val DEFAULT_SP = 13f
 
@@ -1301,12 +939,6 @@ class TerminalView(context: Context) : View(context) {
         fun setKeepScreenOn(context: Context, on: Boolean) {
             runCatching { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putBoolean(KEEP_ON, on) } }
         }
-
-        /** Печатный ASCII: его ширина — ячейка, кусок рисуется одним вызовом. */
-        private val ASCII = 0x20..0x7E
-
-        /** Строк продолжения переноса над и под экраном в снимке кадра — для подчёркивания адресов. */
-        private const val LINK_SPAN = 8
 
         /** Полупериод мигания курсора, мс — как у xterm и VTE. */
         private const val BLINK_MS = 530L

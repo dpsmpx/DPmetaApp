@@ -191,6 +191,20 @@ User intent ─► Task (tasks) ─► Scheduler: зависимости → п�
 `SessionChatInput`. Создание задачи вынесено в `NewTaskDialog`, поиск и
 подтверждения — в `StudioDialogs`, общие элементы — в `StudioControls`.
 
+Вкладки моделей связывает `ModelsPane`. Профиль редактирует `ApiProfileDialog`,
+расход показывает `ApiUsagePane`, переписку — `ApiChatPane`. Запросы доступа
+из чата обрабатывает `ApiChatAccessDialog`.
+
+`TerminalEmulator` хранит состояние терминала и передаёт события через
+`TerminalHost`. Атрибуты текста разбирает `TerminalSgr`, перенос строк при
+изменении размера выполняет `TerminalReflow`, поиск и выделение — `TerminalText`.
+`TerminalLinks` определяет границы ссылок для касания и подсветки.
+
+На Android `TerminalView` копирует строки и состояние курсора в `TerminalFrame`
+под блокировкой сессии. После освобождения блокировки `TerminalRenderer`
+рисует символы по снимку. Обработчики экранной и физической клавиатур
+находятся в `TerminalInput.kt`.
+
 ### 3.2. Событие исполнителя → состояние
 
 ```

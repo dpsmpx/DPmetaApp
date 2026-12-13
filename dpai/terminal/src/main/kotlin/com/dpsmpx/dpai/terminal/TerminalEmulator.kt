@@ -1,25 +1,6 @@
 package com.dpsmpx.dpai.terminal
 
 /**
- * Что эмулятор отдаёт наружу (D-71): ответы терминала программе (`DA`,
- * `DSR`, отчёты о цветах — в сессию, тем же путём, что ввод), заголовок,
- * звонок, запись в буфер обмена (OSC 52 — экран спрашивает человека).
- */
-interface TerminalHost {
-    fun write(bytes: ByteArray) {}
-    fun title(title: String) {}
-    fun bell() {}
-    fun clipboard(text: String) {}
-
-    companion object {
-        val NONE: TerminalHost = object : TerminalHost {}
-    }
-}
-
-/** Отслеживание мыши программой (DECSET 1000, 1002, 1003). */
-enum class MouseMode { NONE, PRESS, DRAG, ANY }
-
-/**
  * Эмулятор xterm своего терминала (D-71): байты вывода программы →
  * экран. Разбор — машиной состояний ESC/CSI/OSC/DCS; поддержано то, что
  * нужно оболочке, редакторам и интерфейсу Claude Code: курсор и области
@@ -401,7 +382,7 @@ class TerminalEmulator(
                 3 -> tabs.fill(false)
             }
             'h', 'l' -> for (i in params.indices) ansiMode(raw(i), final == 'h')
-            'm' -> sgr()
+            'm' -> style = applySgr(style, params)
             'n' -> when (raw(0)) {
                 5 -> reply("${ESC_S}[0n")
                 6 -> reply("${ESC_S}[${cursorRow() + 1};${cursorX + 1}R")
@@ -484,88 +465,6 @@ class TerminalEmulator(
             else -> return 0
         }
         return if (v) 1 else 2
-    }
-
-    // ---- SGR ----
-
-    private fun sgr() {
-        if (params.isEmpty()) {
-            style = Style.DEFAULT
-            return
-        }
-        var i = 0
-        while (i < params.size) {
-            val group = params[i]
-            when (val code = group[0].coerceAtLeast(0)) {
-                0 -> style = Style.DEFAULT
-                1 -> style = style.with(Attr.BOLD, true)
-                2 -> style = style.with(Attr.DIM, true)
-                3 -> style = style.with(Attr.ITALIC, true)
-                4 -> {
-                    val kind = group.getOrNull(1) ?: 1
-                    style = style.with(Attr.UNDERLINE, kind != 0 && kind != 2).with(Attr.DOUBLE_UNDERLINE, kind == 2)
-                }
-                5, 6 -> style = style.with(Attr.BLINK, true)
-                7 -> style = style.with(Attr.INVERSE, true)
-                8 -> style = style.with(Attr.INVISIBLE, true)
-                9 -> style = style.with(Attr.STRIKE, true)
-                21 -> style = style.with(Attr.DOUBLE_UNDERLINE, true)
-                22 -> style = style.with(Attr.BOLD, false).with(Attr.DIM, false)
-                23 -> style = style.with(Attr.ITALIC, false)
-                24 -> style = style.with(Attr.UNDERLINE, false).with(Attr.DOUBLE_UNDERLINE, false)
-                25 -> style = style.with(Attr.BLINK, false)
-                27 -> style = style.with(Attr.INVERSE, false)
-                28 -> style = style.with(Attr.INVISIBLE, false)
-                29 -> style = style.with(Attr.STRIKE, false)
-                in 30..37 -> style = style.withFg(TermColor.indexed(code - 30))
-                38, 48, 58 -> {
-                    val (color, used) = extendedColor(i)
-                    if (color != null) {
-                        if (code == 38) style = style.withFg(color) else if (code == 48) style = style.withBg(color)
-                    }
-                    i += used
-                }
-                39 -> style = style.withFg(TermColor.DEFAULT)
-                in 40..47 -> style = style.withBg(TermColor.indexed(code - 40))
-                49 -> style = style.withBg(TermColor.DEFAULT)
-                53 -> style = style.with(Attr.OVERLINE, true)
-                55 -> style = style.with(Attr.OVERLINE, false)
-                in 90..97 -> style = style.withFg(TermColor.indexed(code - 90 + 8))
-                in 100..107 -> style = style.withBg(TermColor.indexed(code - 100 + 8))
-                else -> Unit
-            }
-            i++
-        }
-    }
-
-    /**
-     * Цвет 38/48 в двух записях: через `:` в одной группе (`38:5:n`,
-     * `38:2::r:g:b`, `38:2:r:g:b`) и через `;` (`38;5;n`, `38;2;r;g;b`).
-     * Итог — цвет и сколько групп `;` занято сверх первой.
-     */
-    private fun extendedColor(i: Int): Pair<Int?, Int> {
-        val g = params[i]
-        if (g.size > 1) {
-            return when (g[1]) {
-                5 -> (g.getOrNull(2)?.takeIf { it in 0..255 }?.let(TermColor::indexed)) to 0
-                2 -> {
-                    val rgb = if (g.size >= 6) g.copyOfRange(3, 6) else g.copyOfRange(2, minOf(5, g.size))
-                    (if (rgb.size == 3 && rgb.all { it in 0..255 }) TermColor.rgb(rgb[0], rgb[1], rgb[2]) else null) to 0
-                }
-                else -> null to 0
-            }
-        }
-        fun at(k: Int) = params.getOrNull(i + k)?.firstOrNull() ?: -1
-        return when (at(1)) {
-            5 -> (at(2).takeIf { it in 0..255 }?.let(TermColor::indexed)) to 2
-            2 -> {
-                val r = at(2)
-                val gg = at(3)
-                val b = at(4)
-                (if (r in 0..255 && gg in 0..255 && b in 0..255) TermColor.rgb(r, gg, b) else null) to 4
-            }
-            else -> null to 0
-        }
     }
 
     // ---- OSC ----
@@ -958,7 +857,7 @@ class TerminalEmulator(
         } else {
             savedMain?.let { history.size + it.y to it.x + (if (it.wrap) 1 else 0) }
         }
-        val (newMain, cursor) = reflow(main, newCols, newRows, mainCursor)
+        val (newMain, cursor) = reflow(history, scrollbackMax, main, newCols, newRows, mainCursor)
         main = newMain
         alt = Array(newRows) { y -> (alt.getOrNull(y) ?: TerminalRow(newCols)).also { it.resize(newCols) } }
         cols = newCols
@@ -985,103 +884,6 @@ class TerminalEmulator(
         version++
     }
 
-    private class Cell(val cp: Int, val style: Long, val combining: String?, val link: String? = null)
-
-    /** Перестройка истории и основного экрана; итог — экран и новое место курсора (строка экрана, столбец). */
-    private fun reflow(screenRows: Array<TerminalRow>, newCols: Int, newRows: Int, cursor: Pair<Int, Int>?): Pair<Array<TerminalRow>, Pair<Int, Int>?> {
-        val all = ArrayList<TerminalRow>(history.size + screenRows.size).apply { addAll(history); addAll(screenRows) }
-        // Пустые строки под курсором (и под последней непустой) — не содержимое.
-        var last = all.size - 1
-        val keepTo = cursor?.first ?: -1
-        while (last > keepTo && all[last].used() == 0 && !all[last].wrapped) last--
-        val out = ArrayList<TerminalRow>()
-        var newCursor: Pair<Int, Int>? = null
-        var i = 0
-        while (i <= last) {
-            // Логическая строка: подряд строки с мягким переносом.
-            val cells = ArrayList<Cell>()
-            var cursorOffset = -1
-            while (true) {
-                val r = all[i]
-                // Пустой хвост перенесённой строки — отступ перед широким символом, не содержимое.
-                val width = r.used()
-                if (cursor != null && i == cursor.first) {
-                    // Номер ячейки курсора в логической строке: правые половины широких — не ячейки.
-                    var idx = cells.size
-                    for (c in 0 until minOf(cursor.second, width)) if (r.codePoint(c) != TerminalRow.WIDE_TAIL) idx++
-                    cursorOffset = idx + (cursor.second - width).coerceAtLeast(0)
-                }
-                for (c in 0 until width) {
-                    val cp = r.codePoint(c)
-                    if (cp == TerminalRow.WIDE_TAIL) continue
-                    cells += Cell(cp, r.styles[c], r.combiningAt(c), r.linkAt(c))
-                }
-                if (!r.wrapped || i == last) break
-                i++
-            }
-            i++
-            // Раскладка по новой ширине.
-            val startRow = out.size
-            var row = TerminalRow(newCols)
-            var x = 0
-            var cursorPlaced = false
-            fun placeCursorIfHere(cellIndex: Int) {
-                if (!cursorPlaced && cursorOffset >= 0 && cellIndex >= cursorOffset) {
-                    newCursor = out.size to x
-                    cursorPlaced = true
-                }
-            }
-            for ((k, cell) in cells.withIndex()) {
-                // Широкий знак в один столбец не входит: занимает одну ячейку, без правой половины.
-                val wide = cell.cp != TerminalRow.EMPTY && CharWidth.cluster(cell.cp, cell.combining) == 2 && newCols >= 2
-                val w = if (wide) 2 else 1
-                if (x + w > newCols) {
-                    row.wrapped = true
-                    out += row
-                    row = TerminalRow(newCols)
-                    x = 0
-                }
-                placeCursorIfHere(k)
-                row.set(x, cell.cp, Style(cell.style))
-                cell.combining?.codePoints()?.forEach { row.combine(x, it) }
-                row.setLink(x, cell.link)
-                if (wide) {
-                    row.set(x + 1, TerminalRow.WIDE_TAIL, Style(cell.style))
-                    row.setLink(x + 1, cell.link)
-                }
-                x += w
-            }
-            if (!cursorPlaced && cursorOffset >= 0) {
-                // Курсор за последним символом: столбец — отступ от начала логической строки.
-                val extra = cursorOffset - cells.size
-                var cx = x + extra
-                // Ровно за последним символом во всю ширину — отложенный перенос: тот же ряд, столбец newCols.
-                while (cx > newCols || (cx == newCols && extra > 0)) {
-                    row.wrapped = true
-                    out += row
-                    row = TerminalRow(newCols)
-                    cx -= newCols
-                }
-                newCursor = out.size to cx
-            }
-            out += row
-            if (out.size == startRow) out += TerminalRow(newCols)
-        }
-        // Курсор ниже всего содержимого (пустые строки внизу экрана).
-        if (cursor != null && newCursor == null) newCursor = out.size to cursor.second.coerceAtMost(newCols - 1)
-        val cursorLine = newCursor?.first ?: (out.size - 1)
-        while (out.size <= cursorLine) out += TerminalRow(newCols)
-        // Окно экрана: последние строки, но курсор — на экране.
-        val end = maxOf(out.size, cursorLine + 1)
-        // Строк под курсором больше, чем рядов, — лишние нижние уходят, а не строка курсора в историю.
-        val start = (end - newRows).coerceAtLeast(0).let { if (cursor != null) minOf(it, cursorLine) else it }
-        history.clear()
-        for (k in 0 until start) history.addLast(out[k])
-        while (history.size > scrollbackMax) history.removeFirst()
-        val screenOut = Array(newRows) { y -> out.getOrNull(start + y) ?: TerminalRow(newCols) }
-        return screenOut to newCursor?.let { (it.first - start) to it.second }
-    }
-
     // ---- чтение экрана ----
 
     /** Строка экрана [y] (0 — верхняя) активного экрана. */
@@ -1100,18 +902,6 @@ class TerminalEmulator(
     /** Текст экрана: строки без пустого хвоста, через `\n`. */
     fun screenText(): String = (0 until rows).joinToString("\n") { screen[it].text() }.trimEnd('\n')
 
-    /**
-     * Ссылка `http(s)://` под ячейкой ([line] — сквозной номер, [col] —
-     * столбец) или `null`. Логическая строка собирается из мягких
-     * переносов: длинный адрес входа Claude (`/login`) переносится по
-     * ширине экрана. Другие схемы (`intent:`, `file:`) не ссылки — их
-     * программа на target могла бы подсунуть.
-     */
-    /**
-     * Какие ячейки строки [line] — ссылка (терминал:A-19): OSC 8 и найденные
-     * адреса `http(s)` логической строки; экран их подчёркивает. Один разбор
-     * на строку, а не на ячейку.
-     */
     /** Найденное поиском: строка (сквозной номер) и столбцы совпадения. */
     data class Match(val line: Int, val cols: IntRange)
 
@@ -1120,75 +910,30 @@ class TerminalEmulator(
      * [up] — к старым, от строки перед [from], иначе — к новым, от строки
      * после [from]; нет — `null`. Совпадение — столбцами, для подсветки.
      */
-    fun find(query: String, from: Int, up: Boolean): Match? {
-        if (query.isEmpty()) return null
-        val range = if (up) (minOf(from, lineCount) - 1) downTo 0 else (maxOf(from, -1) + 1) until lineCount
-        for (l in range) {
-            val r = line(l)
-            val text = StringBuilder()
-            val colOf = IntArray(r.cols * 2 + 8)
-            var n = 0
-            for (c in 0 until r.cols) {
-                val piece = r.text(c)
-                for (ch in piece) {
-                    if (n >= colOf.size) break
-                    colOf[n++] = c
-                    text.append(ch)
-                }
-            }
-            val at = text.indexOf(query, ignoreCase = true)
-            if (at >= 0) {
-                val end = at + query.length - 1
-                return Match(l, colOf[at]..colOf[end.coerceAtMost(n - 1)])
-            }
-        }
-        return null
-    }
+    fun find(query: String, from: Int, up: Boolean): Match? = findText(query, from, up)
 
+    /**
+     * Какие ячейки строки [line] — ссылка (терминал:A-19): OSC 8 и найденные
+     * адреса `http(s)` логической строки; экран их подчёркивает. Один разбор
+     * на строку, а не на ячейку.
+     */
     fun linkCells(line: Int): BooleanArray = linkCells(lineCount, ::line, line)
 
-    fun linkAt(line: Int, col: Int): String? {
-        if (line !in 0 until lineCount) return null
-        // Правая половина широкого знака — тот же знак: иначе касание попадало бы в следующую ячейку.
-        val cell = if (col > 0 && col < line(line).cols && line(line).codePoint(col) == TerminalRow.WIDE_TAIL) col - 1 else col
-        // Ссылка OSC 8 у ячейки — первой: её адрес назвала программа (терминал:A-19).
-        if (cell in 0 until line(line).cols) line(line).linkAt(cell)?.let { return it }
-        var first = line
-        while (first > 0 && line(first - 1).wrapped) first--
-        var last = line
-        while (last < lineCount - 1 && line(last).wrapped) last++
-        val text = StringBuilder()
-        var at = -1
-        for (l in first..last) {
-            val r = line(l)
-            for (c in 0 until r.cols) {
-                if (l == line && c == cell) at = text.length
-                text.append(r.text(c))
-            }
-        }
-        if (at < 0) return null
-        for (m in LINK.findAll(text)) {
-            val url = m.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '»', '"', '\'')
-            if (at >= m.range.first && at < m.range.first + url.length) return url
-        }
-        return null
-    }
+    /**
+     * Ссылка `http(s)://` под ячейкой ([line] — сквозной номер, [col] —
+     * столбец) или `null`. Логическая строка собирается из мягких
+     * переносов: длинный адрес входа Claude (`/login`) переносится по
+     * ширине экрана. Другие схемы (`intent:`, `file:`) не ссылки — их
+     * программа на target могла бы подсунуть.
+     */
+    fun linkAt(line: Int, col: Int): String? = TerminalLinks.at(lineCount, ::line, line, col)
 
     /**
      * Текст выделения по сквозным номерам строк: от ([fromLine], [fromCol])
      * до ([toLine], [toCol]) включительно; мягкий перенос — без `\n`.
      */
-    fun text(fromLine: Int, fromCol: Int, toLine: Int, toCol: Int): String = buildString {
-        for (l in fromLine..toLine.coerceAtMost(lineCount - 1)) {
-            val r = line(l)
-            val a = if (l == fromLine) fromCol.coerceIn(0, r.cols) else 0
-            val b = if (l == toLine) (toCol + 1).coerceIn(a, r.cols) else r.cols
-            val piece = StringBuilder()
-            for (c in a until b) piece.append(r.text(c))
-            append(if (r.wrapped && l != toLine) piece else piece.trimEnd())
-            if (l != toLine && !r.wrapped) append('\n')
-        }
-    }
+    fun text(fromLine: Int, fromCol: Int, toLine: Int, toCol: Int): String =
+        selectedText(fromLine, fromCol, toLine, toCol)
 
     companion object {
         /**
@@ -1196,34 +941,8 @@ class TerminalEmulator(
          * адреса в тексте, в том числе перенесённые с соседних строк. Тот же
          * разбор — у снимка кадра экрана без замка сессии (терминал:A-10).
          */
-        fun linkCells(count: Int, row: (Int) -> TerminalRow, line: Int): BooleanArray {
-            if (line !in 0 until count) return BooleanArray(0)
-            val r = row(line)
-            val out = BooleanArray(r.cols) { r.linkAt(it) != null }
-            var first = line
-            while (first > 0 && row(first - 1).wrapped) first--
-            var last = line
-            while (last < count - 1 && row(last).wrapped) last++
-            val text = StringBuilder()
-            // Начало текста каждой ячейки строки [line] в логической строке.
-            val starts = IntArray(r.cols) { -1 }
-            for (l in first..last) {
-                val cur = row(l)
-                for (c in 0 until cur.cols) {
-                    if (l == line) starts[c] = text.length
-                    text.append(cur.text(c))
-                }
-            }
-            for (m in LINK.findAll(text)) {
-                val end = m.range.first + m.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '»', '"', '\'').length
-                for (c in 0 until r.cols) if (starts[c] in m.range.first until end) out[c] = true
-            }
-            // Правая половина широкого знака — как левая.
-            for (c in 1 until r.cols) if (r.codePoint(c) == TerminalRow.WIDE_TAIL && out[c - 1]) out[c] = true
-            return out
-        }
-
-        private val LINK = Regex("https?://[^\\s<>\"'`]+")
+        fun linkCells(count: Int, row: (Int) -> TerminalRow, line: Int): BooleanArray =
+            TerminalLinks.cells(count, row, line)
 
         /** Служебный OSC 9: число и `;` или конец (`9;4;1;50`, `9;9;C:\\`). */
         private val OSC9_SERVICE = Regex("^\\d+(;|$)")
