@@ -750,6 +750,13 @@ def android_sdk(root):
 
 
 def gradle_run(cmd, cwd):
+    # На одноразовом Linux runner дождаться сброса записей большой сборки
+    # до старта измерительной JVM. Не синхронизировать диски локального разработчика.
+    if (":tests:integration:performanceTest" in cmd and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and sys.platform == "linux"):
+        sync = subprocess.run(["sync", "-f", "."], cwd=cwd, capture_output=True, text=True, timeout=120)
+        if sync.returncode:
+            return sync.returncode, "Не удалось синхронизировать файловую систему до замеров: " + sync.stderr
     p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=3600)
     return p.returncode, p.stdout + p.stderr
 

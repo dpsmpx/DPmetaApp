@@ -57,6 +57,21 @@ class DocumentStoreTest {
     }
 
     @Test
+    fun canonicalEnvelopeAndRepeatedWritesKeepDurableFallback() {
+        val content = JsonObject.of("я" to v2, "escape" to json("\n\"\\"))
+        val hash = com.dpsmpx.dpai.core.hashing.Hashing.sha256(content)
+        val envelope = JsonObject(linkedMapOf(*com.dpsmpx.dpai.core.serialization.FormatHeader.write(
+            DocumentStore.FORMAT, DocumentStore.VERSION), "sha256" to json(hash.toString()), "content" to content))
+        val expected = (com.dpsmpx.dpai.core.serialization.CanonicalJson.write(envelope) + "\n").toByteArray()
+        val disk = SimulatedVfs()
+        val store = DocumentStore(disk, "d")
+        for (next in listOf(v1, content, content)) assertTrue(store.write("item", next).isSuccess)
+        disk.crash()
+        assertContentEquals(expected, disk.read("d/item"))
+        assertContentEquals(expected, disk.read("d/item.prev"))
+    }
+
+    @Test
     fun writeReadAndAbsent() {
         val store = DocumentStore(SimulatedVfs(), "data")
         assertNull(store.read("settings").valueOrNull())

@@ -31,6 +31,9 @@ tasks.register<Test>("performanceTest") {
     classpath = sourceSets["test"].runtimeClasspath
     filter { includeTestsMatching("com.dpsmpx.dpai.tests.integration.PerformanceTest") }
     maxParallelForks = 1
+    // Короткий последовательный замер на малом хосте: компилятор C2 и фоновые
+    // потоки сборщика не должны расходовать квоту CPU во время такта.
+    jvmArgs("-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC")
     // Замер относится к этому прогону и хосту: кеш не заменяет измерение.
     outputs.upToDateWhen { false }
     outputs.doNotCacheIf("Замеры выполняются заново на текущем хосте") { true }

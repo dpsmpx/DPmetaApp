@@ -41,6 +41,17 @@ import kotlin.time.Duration
  * логика, переход между подписками просто не случается.
  */
 class Accounts(val policy: AccountPolicy = AccountPolicy()) {
+    // При переборе targets одного снимка повторять полную нормализацию слотов незачем.
+    // Кэшируем только отсутствие событий. Переходы по времени и новый снимок всегда пересчитываются.
+    private class Stable(val state: AccountsState, val at: Timestamp)
+    @Volatile private var stable: Stable? = null
+
+    private fun beforeLease(state: AccountsState, now: Timestamp, active: Map<String, Int>): List<AccountEvent> {
+        val known = stable
+        if (known?.state === state && known.at == now) return emptyList()
+        return tick(state, now, active).also { if (it.isEmpty()) stable = Stable(state, now) }
+    }
+
     /** Аренда слота сессией; [events] — что записать в журнал. */
     data class Lease(val slot: AccountId, val subscription: SubscriptionId, val events: List<AccountEvent>)
 
@@ -264,7 +275,7 @@ class Accounts(val policy: AccountPolicy = AccountPolicy()) {
             }
         }
         val active = activeBySubscription(state)
-        val ticked = tick(state, now, active)
+        val ticked = beforeLease(state, now, active)
         val s1 = ticked.fold(state, ::apply)
         // Подписка задачи у этого исполнителя (D-100): переход к другому исполнителю — у предела или
         // ревьюером по выбору — не переход подписки D-57, его правила к нему не применяются.

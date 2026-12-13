@@ -634,6 +634,31 @@ class GradleTest(unittest.TestCase):
         self.assertEqual(3, len(calls))
         self.assertEqual(calls[1] + ["--refresh-dependencies", "--info"], calls[2])
 
+    def test_only_hosted_linux_flushes_build_writes_before_measurements(self):
+        from unittest.mock import patch
+        perf = ["gradlew", ":tests:integration:performanceTest"]
+        with patch.object(check.sys, "platform", "linux"), patch.dict(os.environ, {
+            "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"
+        }), patch.object(check.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, "OK", "")
+            check.gradle_run(["gradlew", "build"], ROOT)
+            check.gradle_run(perf, ROOT)
+            os.environ["RUNNER_ENVIRONMENT"] = "self-hosted"
+            check.gradle_run(perf, ROOT)
+            self.assertEqual([["gradlew", "build"], ["sync", "-f", "."], perf, perf],
+                             [c.args[0] for c in run.call_args_list])
+
+    def test_disk_sync_failure_is_not_a_passing_measurement(self):
+        from unittest.mock import patch
+        with patch.object(check.sys, "platform", "linux"), patch.dict(os.environ, {
+            "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"
+        }), patch.object(check.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 1, "", "I/O error")
+            rc, diagnostic = check.gradle_run(["gradlew", ":tests:integration:performanceTest"], ROOT)
+            self.assertEqual(1, rc)
+            self.assertIn("I/O error", diagnostic)
+            self.assertEqual(1, run.call_count)
+
     def test_measurements_start_in_separate_call_after_root_build(self):
         calls = []
 

@@ -2540,11 +2540,20 @@ class Orchestrator(
         val tree = treeOf[task]?.let { worktrees.worktrees.getValue(it) }
         val path = tree?.path ?: config.worktreeRoot ?: "."
         val flow = ok(completion.onClaimedDone(tasks, task, config.profile, config.level, path), "проверка задачи") ?: return
-        batch {
+        // Если между VERIFIED и DONE нет действий снаружи, журналу достаточно одного fsync.
+        // Коммит, автоматизация, ревью и запросы человеку по-прежнему требуют отдельной границы.
+        val completedHere = batch {
             testMessage(task, flow.report)
             commitTasks(flow.events)
+            val record = tasks.tasks.getValue(task)
+            val direct = tree == null && task !in treeOf && automationGate === com.dpsmpx.dpai.automation.AutomationGate.NONE &&
+                flow.report.verdict == com.dpsmpx.dpai.verification.Verdict.PASSED &&
+                record.state == TaskState.VERIFIED && record.reviewRoles().isEmpty()
+            if (direct) commitCompletion(task)
+            direct
         }
-        afterVerification(task, session, flow.report, tree, path)
+        if (completedHere) announceCompletion(task, "проверка прошла")
+        else afterVerification(task, session, flow.report, tree, path)
     }
 
     /**
@@ -2610,9 +2619,17 @@ class Orchestrator(
         // DONE и запрос слияния — одной пачкой журнала (ревью A-56): сбой между ними оставлял
         // задачу DONE без запроса, и слияния не было бы никогда.
         batch {
-            commitTasks(ok(tasksLogic.complete(tasks, task, clock.now()), "завершение задачи").orEmpty())
+            commitCompletion(task)
             if (tree != null && tasks.tasks[task]?.state == TaskState.DONE) recordMergeRequest(task, tree.branch, tree.path, verifiedHead)
         }
+        announceCompletion(task, why)
+    }
+
+    private fun commitCompletion(task: TaskId) {
+        commitTasks(ok(tasksLogic.complete(tasks, task, clock.now()), "завершение задачи").orEmpty())
+    }
+
+    private fun announceCompletion(task: TaskId, why: String) {
         if (tasks.tasks[task]?.state != TaskState.DONE) return
         progress(task, NotificationCategory.SUCCESS, "Задача выполнена", why)
         mergesState.pending.values.firstOrNull { it.task == task }?.let { askMerge(it) }

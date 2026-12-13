@@ -14,7 +14,6 @@ import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonArray
 import com.dpsmpx.dpai.core.serialization.JsonValue
 import com.dpsmpx.dpai.core.serialization.JsonParser
-import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.storage.migration.Migrator
 import com.dpsmpx.dpai.storage.vfs.Vfs
 import java.io.IOException
@@ -75,7 +74,7 @@ class DocumentStore(private val vfs: Vfs, private val dir: String) {
         return try {
             vfs.mkdirs(dir)
             // Не усекать единственный целый tmp, оставшийся после предыдущего отказа.
-            val intact = promoteReadable(main)
+            val intact = promoteReadable(main, bytes)
             vfs.write(tmp, bytes)
             vfs.fsync(tmp)
             // Испорченную основную версию не делаем «прежней».
@@ -94,8 +93,11 @@ class DocumentStore(private val vfs: Vfs, private val dir: String) {
      * При отказе до fsyncDir старое имя всё ещё может пережить сбой, поэтому
      * следующий временный файл создаётся только после фиксации каталога.
      */
-    private fun promoteReadable(main: String): Boolean {
-        if (decode(vfs.read(main)) != null) return true
+    private fun promoteReadable(main: String, replacement: ByteArray? = null): Boolean {
+        val existing = vfs.read(main)
+        // Точное совпадение с только что проверенным конвертом исключает повторный разбор.
+        // Сама замена, сохранение .prev и обе синхронизации обязательны даже в этом случае.
+        if ((replacement != null && existing.contentEquals(replacement)) || decode(existing) != null) return true
         for (candidate in listOf("$main$TMP", "$main$PREV")) {
             if (decode(vfs.read(candidate)) == null) continue
             vfs.fsync(candidate)
@@ -404,11 +406,11 @@ class DocumentStore(private val vfs: Vfs, private val dir: String) {
         }
 
         internal fun encode(content: JsonObject): Pair<ByteArray, ContentHash> {
-            val hash = Hashing.sha256(content)
-            val envelope = JsonObject(
-                linkedMapOf(*FormatHeader.write(FORMAT, VERSION), "sha256" to JsonString(hash.toString()), "content" to content),
-            )
-            return (CanonicalJson.write(envelope) + "\n").encodeToByteArray(throwOnInvalidSequence = true) to hash
+            val payload = CanonicalJson.write(content)
+            val hash = Hashing.sha256(payload)
+            // Канонический порядок полей dpai.stored v1. Содержимое сериализуем один раз.
+            val envelope = """{"content":$payload,"format":"$FORMAT","sha256":"$hash","version":$VERSION}"""
+            return (envelope + "\n").encodeToByteArray(throwOnInvalidSequence = true) to hash
         }
 
         /** Конверт цел: формат, версия, хеш содержимого сходятся. Иначе — `null`. */

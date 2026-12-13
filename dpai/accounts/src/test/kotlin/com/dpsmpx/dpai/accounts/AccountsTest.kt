@@ -163,6 +163,24 @@ class AccountsTest {
     }
 
     @Test
+    fun repeatedLeaseRechecksSnapshotAndResetBoundary() {
+        val f = Fixture()
+        val slot = f.slot(f.subscription())
+        f.login(slot)
+        val session = f.ids.next(IdKinds.SESSION)
+        val task = f.task()
+        fun candidate() = f.accounts.lease(f.state, session, task, f.now)
+        assertEquals(candidate().valueOrNull(), candidate().valueOrNull())
+        f.ok(f.accounts.observeLimit(f.state, slot, LimitWindow.SESSION, LimitLevel.REACHED, f.now + 1.hours, f.now))
+        repeat(2) { assertIs<Outcome.Failure>(candidate()) }
+        f.clock.advance(1.hours)
+        repeat(2) {
+            val lease = assertIs<Outcome.Success<Accounts.Lease>>(candidate()).value
+            assertEquals(1, lease.events.filterIsInstance<AccountEvent.LimitReset>().size)
+        }
+    }
+
+    @Test
     fun limitReachedWaitsForResetTime() {
         val f = Fixture()
         val sub = f.subscription()
