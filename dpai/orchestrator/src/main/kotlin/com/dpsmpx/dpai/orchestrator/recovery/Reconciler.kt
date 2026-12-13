@@ -4,6 +4,9 @@ import com.dpsmpx.dpai.core.clock.Clock
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.Diagnostic
 import com.dpsmpx.dpai.core.events.EventType
+import com.dpsmpx.dpai.core.events.StreamRef
+import com.dpsmpx.dpai.core.ids.Executor
+import com.dpsmpx.dpai.core.ids.ProviderSessionId
 import com.dpsmpx.dpai.core.ids.SessionId
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.JsonBool
@@ -12,7 +15,9 @@ import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.core.state.SessionState
 import com.dpsmpx.dpai.execution.agent.AgentClient
 import com.dpsmpx.dpai.execution.agent.ExitReason
+import com.dpsmpx.dpai.execution.agent.RunEventSource
 import com.dpsmpx.dpai.execution.agent.RunState
+import com.dpsmpx.dpai.execution.agent.RunStatus
 import com.dpsmpx.dpai.execution.claude.ClaudeTurnAssembler
 import com.dpsmpx.dpai.execution.claude.TurnStatus
 import com.dpsmpx.dpai.sessions.SessionEvent
@@ -107,7 +112,12 @@ class Reconciler(private val sessions: Sessions, private val clock: Clock, priva
                 }
             }
             RunState.EXITED -> {
-                val turn = lastTurn(id, requireNotNull(r.provider), agent, executor)
+                val turn = when (val read = lastTurn(status, requireNotNull(r.provider), agent, executor)) {
+                    is Outcome.Success -> read.value
+                    is Outcome.Failure -> return Result(id, Resolution.UNKNOWN, emptyList(), listOf(
+                        Diagnostic.warning(DiagCode.STATE_CONFLICT, "выход процесса известен, итог хода ещё не подтверждён",
+                            "session $id").withCauses(read.errors)))
+                }
                 when (turn) {
                     TurnStatus.COMPLETED -> resolve(Resolution.RESOLVED_COMPLETED, SessionState.COMPLETED, null, "ход завершился, пока приложения не было")
                     TurnStatus.INCOMPLETE -> resolve(Resolution.RESOLVED_FAILED, SessionState.PAUSED, DiagCode.CLAUDE_STREAM_INCOMPLETE, "ход прерван, пока приложения не было")
@@ -117,43 +127,63 @@ class Reconciler(private val sessions: Sessions, private val clock: Clock, priva
         }
     }
 
-    /** Итог последнего хода — из событий агента: начало хода, вывод, выход. */
-    private fun lastTurn(id: SessionId, provider: com.dpsmpx.dpai.core.ids.ProviderSessionId, agent: AgentClient, executor: com.dpsmpx.dpai.core.ids.Executor): TurnStatus? {
-        // Все страницы (ревью A-64): одна страница с начала — первые [pageSize] событий и не больше
-        // объёма строки ответа агента; итог последнего хода длинной сессии оставался за ней.
-        // В памяти — только хвост с последнего начала хода.
-        val events = mutableListOf<com.dpsmpx.dpai.core.events.EventEnvelope>()
+    /** Читаем до границы из status. У агента more может означать только обрезку по байтам. */
+    internal fun lastTurn(status: RunStatus, provider: ProviderSessionId, agent: RunEventSource, executor: Executor): Outcome<TurnStatus> {
+        val id = status.id
+        val stream = StreamRef.of(id)
+        fun invalid() = Outcome.failure(DiagCode.AGENT_REPLY_INVALID, "неполный или несогласованный журнал хода", "session $id")
         var after = 0L
-        while (true) {
-            val page = agent.events(id, after, pageSize).valueOrNull() ?: return null
-            for (e in page.events) {
-                if (e.type == EventType.TARGET_PROCESS_STARTED) events.clear()
-                events += e
+        var assembler: ClaudeTurnAssembler? = null
+        while (after < status.lastSequence) {
+            val page = when (val result = agent.events(id, after, pageSize)) {
+                is Outcome.Failure -> return result
+                is Outcome.Success -> result.value
             }
-            if (!page.more || page.events.isEmpty()) break
-            after = page.events.last().sequence
-        }
-        val startIdx = events.indexOfLast { it.type == EventType.TARGET_PROCESS_STARTED }
-        if (startIdx < 0) return null
-        val asm = ClaudeTurnAssembler(provider, executor)
-        var exitCode: Int? = null
-        var reason: ExitReason? = null
-        for (e in events.drop(startIdx + 1)) {
-            when (e.type) {
-                EventType.TARGET_PROCESS_OUTPUT -> if ((e.payload["stream"] as? JsonString)?.value == "stdout") {
-                    asm.feedAll((e.payload["text"] as? JsonString)?.value.orEmpty(), (e.payload["truncated"] as? JsonBool)?.value ?: false)
-                } else {
-                    // Отказ входа Gemini — только в stderr (D-100).
-                    asm.stderr((e.payload["text"] as? JsonString)?.value.orEmpty())
+            if (page.run != status || page.events.isEmpty()) return invalid()
+            for ((index, event) in page.events.withIndex()) {
+                // После очистки старых ходов первая сохранившаяся запись может иметь номер больше 1.
+                if (event.stream != stream || event.sequence <= after || event.sequence > status.lastSequence ||
+                    (after != 0L && event.sequence != after + 1)) return invalid()
+                after = event.sequence
+                val payload = event.payload
+                val turn = when (val value = payload["turn"]) {
+                    null -> 1L
+                    is JsonNumber -> value.toLongExact() ?: return invalid()
+                    else -> return invalid()
                 }
-                EventType.TARGET_PROCESS_EXITED -> {
-                    exitCode = (e.payload["exitCode"] as? JsonNumber)?.toLongExact()?.toInt()
-                    reason = (e.payload["reason"] as? JsonString)?.value?.let { n -> ExitReason.entries.firstOrNull { it.name == n } }
+                when (event.type) {
+                    EventType.TARGET_PROCESS_STARTED -> {
+                        if (assembler != null) return invalid()
+                        if (turn == status.turn.toLong()) assembler = ClaudeTurnAssembler(provider, executor)
+                    }
+                    EventType.TARGET_PROCESS_OUTPUT -> {
+                        val asm = assembler ?: continue
+                        val text = (payload["text"] as? JsonString)?.value ?: return invalid()
+                        when ((payload["stream"] as? JsonString)?.value) {
+                            "stdout" -> asm.feedAll(text, (payload["truncated"] as? JsonBool)?.value ?: false)
+                            "stderr" -> asm.stderr(text)
+                            else -> return invalid()
+                        }
+                    }
+                    EventType.TARGET_PROCESS_EXITED -> {
+                        if (turn != status.turn.toLong()) {
+                            if (assembler != null) return invalid()
+                            continue
+                        }
+                        if (after != status.lastSequence || index != page.events.lastIndex || page.more ||
+                            (payload["exitCode"] as? JsonNumber)?.toLongExact() != status.exitCode?.toLong() ||
+                            (payload["reason"] as? JsonString)?.value != status.reason?.name) return invalid()
+                        // До запуска процесса агент может записать только выход.
+                        if (assembler == null && status.reason in setOf(ExitReason.START_FAILED, ExitReason.STOPPED))
+                            return Outcome.success(TurnStatus.FAILED)
+                        val asm = assembler ?: return invalid()
+                        return Outcome.success(asm.finish(status.exitCode, status.reason).status)
+                    }
+                    else -> Unit
                 }
-                else -> Unit
             }
         }
-        return asm.finish(exitCode, reason).status
+        return invalid()
     }
 
     private fun reasonCode(r: ExitReason): DiagCode = when (r) {

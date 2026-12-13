@@ -2,11 +2,21 @@ package com.dpsmpx.dpai.orchestrator.recovery
 
 import com.dpsmpx.dpai.core.clock.RandomSource
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.ids.Executor
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.ids.SessionId
 import com.dpsmpx.dpai.core.state.SessionState
 import com.dpsmpx.dpai.core.state.TaskState
+import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.execution.agent.AgentClient
+import com.dpsmpx.dpai.execution.agent.AgentReply
+import com.dpsmpx.dpai.execution.agent.RunEventSource
 import com.dpsmpx.dpai.execution.agent.RunState
+import com.dpsmpx.dpai.execution.claude.TurnStatus
+import com.dpsmpx.dpai.execution.process.OutputLine
+import com.dpsmpx.dpai.execution.process.ProcessHost
+import com.dpsmpx.dpai.execution.process.ProcessSpec
+import com.dpsmpx.dpai.execution.process.RunningProcess
 import com.dpsmpx.dpai.execution.claude.MockScenario
 import com.dpsmpx.dpai.git.Repository
 import com.dpsmpx.dpai.git.Worktrees
@@ -99,6 +109,57 @@ class RecoveryTest {
         h.crash()
         assertEquals(listOf(Resolution.RESOLVED_COMPLETED), h.resolutions)
         assertEquals(SessionState.COMPLETED, h.sessions.sessions.getValue(s).state)
+    }
+
+    @Test fun connectionLostOnSecondPageKeepsLeaseUntilExitIsConfirmed() {
+        val h = RecoveryHarness(Files.createTempDirectory(dir, "pages"), 1, reconcilePage = 2)
+        h.slots(1)
+        val id = h.launch(MockScenario.SLOW_OUTPUT)
+        h.pollAll()
+        while (h.host.advance(id)) continue
+        h.host.reachable = false
+        h.crash()
+        h.host.reachable = true
+        var pages = 0
+        val flaky = object : ProcessHost {
+            override fun start(spec: ProcessSpec, onOutput: (OutputLine) -> Unit): Outcome<RunningProcess> {
+                if ("events" in spec.command && ++pages == 2)
+                    return Outcome.failure(DiagCode.SSH_CONNECTION_FAILED, "Connection reset", "ssh")
+                return h.host.start(spec, onOutput)
+            }
+        }
+        val result = Reconciler(com.dpsmpx.dpai.sessions.Sessions(), h.clock, 2)
+            .reconcile(h.sessions, id, AgentClient(flaky, listOf("dpai"), null, "target mock"))
+        assertEquals(2, pages)
+        assertEquals(Resolution.UNKNOWN, result.resolution)
+        assertTrue(result.events.isEmpty())
+        assertTrue(result.diagnostics.single().causes.any { it.code == DiagCode.SSH_CONNECTION_FAILED })
+        assertTrue(h.accounts.slots.values.any { id in it.sessions })
+        h.reconcilePending()
+        assertEquals(Resolution.RESOLVED_COMPLETED, h.resolutions.last())
+        assertEquals(SessionState.COMPLETED, h.sessions.sessions.getValue(id).state)
+        assertTrue(h.accounts.slots.values.none { id in it.sessions })
+        assertEquals(setOf(id), h.host.runIds())
+    }
+
+    @Test fun exitNeedsContinuousPagesOfTheSameTurnEvenWhenMoreIsFalse() {
+        val h = harness()
+        h.slots(1)
+        val id = h.launch(MockScenario.SLOW_OUTPUT)
+        h.pollAll()
+        while (h.host.advance(id)) continue
+        val status = requireNotNull(h.agent.status(id).valueOrNull())
+        val provider = requireNotNull(h.sessions.sessions.getValue(id).provider)
+        val reader = Reconciler(com.dpsmpx.dpai.sessions.Sessions(), h.clock, 2)
+        fun read(change: (AgentReply) -> AgentReply) = reader.lastTurn(status, provider, RunEventSource { run, after, limit ->
+            val page = requireNotNull(h.agent.events(run, after, limit).valueOrNull())
+            Outcome.success(change(page.copy(more = false)))
+        }, Executor.CLAUDE)
+        assertEquals(TurnStatus.COMPLETED, read { it }.valueOrNull())
+        assertTrue(read { it.copy(events = emptyList()) } is Outcome.Failure)
+        assertTrue(read { it.copy(run = status.copy(turn = status.turn + 1)) } is Outcome.Failure)
+        assertTrue(read { page -> page.copy(events = page.events.filterNot { it.sequence == 2L }) } is Outcome.Failure)
+        assertTrue(read { page -> page.copy(events = page.events.filterNot { it.sequence == status.lastSequence }) } is Outcome.Failure)
     }
 
     @Test

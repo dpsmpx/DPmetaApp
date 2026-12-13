@@ -7,6 +7,7 @@ import com.dpsmpx.dpai.core.ids.AccountId
 import com.dpsmpx.dpai.core.ids.CorrelationId
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.ids.OperationId
+import com.dpsmpx.dpai.core.measure.ChatDecisions
 import com.dpsmpx.dpai.core.measure.ChatTokens
 import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
@@ -48,6 +49,7 @@ data class ChatEntry(
     /** Последние ответы DeepSeek могут продолжаться в том же чате до закрытия процесса. */
     val deepSeekTurn: DeepSeekTurn? = null,
     val additionalImages: List<ChatImageReceipt> = emptyList(),
+    val decisions: ChatDecisions? = null,
 ) {
     val images: List<ChatImageReceipt> get() = listOfNotNull(image) + additionalImages
     val contextText: String get() = poll?.question?.forContext(text) ?: text
@@ -135,13 +137,13 @@ private fun List<ChatEntry>.tokensSince(initial: ChatTokens): ChatTokens =
 data class ProjectChatContext(val messages: List<ChatMessage>, val omitted: Int)
 
 /**
- * Переписка чатов — документ `dpai.api-chats` v8, читает v1–v7 (`docs/DATA_MODEL.md`).
+ * Переписка чатов — документ `dpai.api-chats` v9, читает v1–v8 (`docs/DATA_MODEL.md`).
  * Пределы держат документ небольшим: старые разговоры и реплики
  * вытесняются новыми; текст длиннее [MAX_TEXT] обрезается при записи.
  */
 object ChatBook {
     const val FORMAT = "dpai.api-chats"
-    const val VERSION = 8
+    const val VERSION = 9
     const val MAX_CONVERSATIONS = 50
     const val MAX_ENTRIES = 400
     const val MAX_TEXT = 200_000
@@ -177,6 +179,10 @@ object ChatBook {
             e.note?.let { m["note"] = JsonString(it) }
             e.inputTokens?.let { m["inputTokens"] = JsonNumber.of(it) }
             e.outputTokens?.let { m["outputTokens"] = JsonNumber.of(it) }
+            e.decisions?.let {
+                m["decisions"] = JsonObject.of("approved" to JsonNumber.of(it.approved),
+                    "declined" to JsonNumber.of(it.declined), "unanswered" to JsonNumber.of(it.unanswered))
+            }
             e.work?.let { m["work"] = it.toJson() }
             e.poll?.let { m["poll"] = it.toJson() }
             e.image?.let { m["image"] = imageJson(it) }
@@ -236,6 +242,17 @@ object ChatBook {
         val output = e.optLong("outputTokens")
         val work = if (version >= 4) e.optObj("work")?.let(ChatWork::read) else null
         val imported = version >= 4 && e.optBoolean("imported") == true
+        val decisions = if (version >= 9) e.optObj("decisions")?.let { fields ->
+            val approved = fields.int("approved")
+            val declined = fields.int("declined")
+            val unanswered = fields.int("unanswered")
+            fields.finish()
+            if (role != ChatRole.ASSISTANT || imported || approved == null || declined == null || unanswered == null ||
+                minOf(approved, declined, unanswered) < 0) {
+                d.error(DiagCode.VALUE_INVALID, "неверные счётчики разрешений хода", "$at.decisions")
+                null
+            } else ChatDecisions(approved, declined, unanswered)
+        } else null
         val poll = if (version >= 5) e.optObj("poll")?.let(ChatPoll::read) else null
         if (poll != null && (role != ChatRole.ASSISTANT || status != EntryStatus.OK || imported || model.isNullOrBlank()))
             d.error(DiagCode.VALUE_INVALID, "вопросу нужен завершённый ответ модели", "$at.poll")
@@ -287,6 +304,6 @@ object ChatBook {
             d.error(DiagCode.VALUE_INVALID, "реплика неполна или значение не из перечня", at)
             return null
         }
-        return ChatEntry(role, text, model, status, note, input, output, contextScope, contextSources, contextCommit, work, imported, poll, image, additionalImages = additional)
+        return ChatEntry(role, text, model, status, note, input, output, contextScope, contextSources, contextCommit, work, imported, poll, image, additionalImages = additional, decisions = decisions)
     }
 }

@@ -6,6 +6,7 @@ import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.ApprovalId
 import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.measure.ChatDecisions
 import com.dpsmpx.dpai.core.operations.ActionLevel
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.security.Approval
@@ -37,6 +38,44 @@ internal class EnvironmentApprovalBroker(private val clock: Clock, private val i
         }
     }
     private data class Waiting(val request: Request, val answer: CompletableFuture<Outcome<Grant?>>)
+    /** Один счётчик на ход чата. Вложенные автоматизации могут ожидать ответ на другом потоке. */
+    class Turn {
+        private var approved = 0
+        private var declined = 0
+        private var unanswered = 0
+        private var complete = true
+
+        @Synchronized internal fun record(answer: Boolean?) {
+            when (answer) {
+                true -> approved++
+                false -> declined++
+                null -> unanswered++
+            }
+        }
+
+        @Synchronized internal fun ambiguous() { complete = false }
+        @Synchronized fun snapshot(): ChatDecisions? = if (complete) ChatDecisions(approved, declined, unanswered) else null
+    }
+
+    private val observers = mutableMapOf<String, Turn>()
+
+    fun <T> observe(owner: String, turn: Turn, action: () -> T): T {
+        val registered = synchronized(this) {
+            val current = observers[owner]
+            if (current == null) observers[owner] = turn
+            else if (current !== turn) {
+                current.ambiguous()
+                turn.ambiguous()
+            }
+            current == null
+        }
+        try {
+            return action()
+        } finally {
+            if (registered) synchronized(this) { observers.remove(owner) }
+        }
+    }
+
     private val waiting = HashMap<String, Waiting>()
     private val flow = MutableStateFlow<Map<String, Request>>(emptyMap())
     val pending: StateFlow<Map<String, Request>> = flow
@@ -57,10 +96,11 @@ internal class EnvironmentApprovalBroker(private val clock: Clock, private val i
         if (plan.level == ActionLevel.SIGNIFICANT) return Outcome.failure(DiagCode.APPROVAL_REQUIRED, "действие уровня 2 требует штатного входа PIN/биометрией")
         val request = Request(ids.next(IdKinds.APPROVAL), owner, project.root.trimEnd('/').substringAfterLast('/'), project.root, targetLabel, plan, plan.proposal(project, revision))
         val held = Waiting(request, CompletableFuture())
-        synchronized(this) {
+        val observer = synchronized(this) {
             if (owner in waiting) return Outcome.failure(DiagCode.STATE_CONFLICT, "уже ожидается подтверждение другого плана")
             waiting[owner] = held
             flow.value = flow.value + (owner to request)
+            observers[owner]
         }
         try {
             while (true) {
@@ -69,6 +109,8 @@ internal class EnvironmentApprovalBroker(private val clock: Clock, private val i
             }
         } finally {
             synchronized(this) {
+                // Только answer() завершает future. Отмена ожидания без решения не является отказом.
+                observer?.record(held.answer.getNow(null)?.let { it is Outcome.Success })
                 if (waiting[owner] === held) { waiting.remove(owner); flow.value = flow.value - owner }
             }
         }

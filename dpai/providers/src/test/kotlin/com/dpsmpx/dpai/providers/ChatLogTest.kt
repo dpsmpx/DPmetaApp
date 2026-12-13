@@ -2,6 +2,7 @@ package com.dpsmpx.dpai.providers
 
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.measure.ChatDecisions
 import com.dpsmpx.dpai.core.measure.ChatToolCall
 import com.dpsmpx.dpai.core.measure.ChatTools
 import com.dpsmpx.dpai.core.measure.ChatTokens
@@ -61,7 +62,7 @@ class ChatLogTest {
         assertEquals(listOf(first, second), restored.entries.single().images)
         assertEquals(listOf(ChatMessage(ChatRole.USER, "Сравни")), restored.context())
         val oldChat = chat.copy(entries = listOf(entry.copy(additionalImages = emptyList())))
-        val oldJson = ChatBook.toJson(listOf(oldChat)).toString().replace("\"version\":8", "\"version\":7")
+        val oldJson = ChatBook.toJson(listOf(oldChat)).toString().replace("\"version\":${ChatBook.VERSION}", "\"version\":7")
         assertEquals(listOf(oldChat), ChatBook.fromJson(JsonParser().parse(oldJson).valueOrNull()!!).valueOrNull())
         for (invalid in listOf(entry.copy(additionalImages = listOf(first)),
             entry.copy(additionalImages = List(4) { second }), entry.copy(role = ChatRole.ASSISTANT))) {
@@ -155,6 +156,22 @@ class ChatLogTest {
         assertEquals(5, back.entries.size, "видимая история сохранена")
         val oldVersion = com.dpsmpx.dpai.core.serialization.CanonicalJson.write(ChatBook.toJson(listOf(stamped))).replace("\"version\":${ChatBook.VERSION}", "\"version\":2")
         assertIs<Outcome.Failure>(ChatBook.fromJson(JsonParser().parse(oldVersion).valueOrNull()!!))
+    }
+
+    @Test fun permissionCountsAreLocalAndMissingHistoryStaysUnknown() {
+        val measured = conversation.copy(entries = conversation.entries.mapIndexed { index, e ->
+            if (index == 1) e.copy(decisions = ChatDecisions(3, 1, 2)) else e
+        })
+        val json = ChatBook.toJson(listOf(measured))
+        val restored = ChatBook.fromJson(json).valueOrNull()!!.single()
+        assertEquals(measured, restored)
+        assertEquals(conversation.context(), restored.context())
+        val old = ChatBook.toJson(listOf(conversation)).toString().replace("\"version\":${ChatBook.VERSION}", "\"version\":8")
+        assertEquals(conversation, ChatBook.fromJson(JsonParser().parse(old).valueOrNull()!!).valueOrNull()!!.single())
+        val negative = json.toString().replace("\"approved\":3", "\"approved\":-1")
+        assertIs<Outcome.Failure>(ChatBook.fromJson(JsonParser().parse(negative).valueOrNull()!!))
+        for (invalid in listOf(measured.entries[1].copy(imported = true), measured.entries[1].copy(role = ChatRole.USER)))
+            assertIs<Outcome.Failure>(ChatBook.fromJson(ChatBook.toJson(listOf(measured.copy(entries = listOf(invalid))))))
     }
 
     @Test fun totalsSurviveHistoryEvictionAndModelHandoff() {

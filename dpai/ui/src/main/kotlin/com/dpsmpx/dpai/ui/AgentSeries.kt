@@ -17,6 +17,10 @@ data class AgentSeries(
     val polls: Int,
     val answered: Int,
     val pollSamples: Int,
+    val decisionSamples: Int,
+    val approved: Long,
+    val declined: Long,
+    val unanswered: Long,
     val durationMs: TrialMedian,
     val tokens: TrialMedian,
 )
@@ -28,12 +32,17 @@ fun agentSeries(trials: List<AgentTrial>, required: List<String>, requireCommand
     return trials.groupBy { it.identity }.map { (executor, group) ->
         val scores = group.map { it.evaluate(required, requireCommand) }
         val polls = group.mapNotNull { it.poll }
+        val decisions = group.mapNotNull { it.decisions }
         AgentSeries(
             executor, group.size, group.count { it.finished == true }, group.count { it.finished == null },
             accepted = scores.count { it.passed == it.total },
             inconclusive = scores.count { it.unknown > 0 && it.passed + it.unknown == it.total },
             polls = polls.count { it != TrialPoll.NONE }, answered = polls.count { it == TrialPoll.ANSWERED },
             pollSamples = polls.size,
+            decisionSamples = decisions.size,
+            approved = decisions.sumOf { it.approved.toLong() },
+            declined = decisions.sumOf { it.declined.toLong() },
+            unanswered = decisions.sumOf { it.unanswered.toLong() },
             durationMs = median(group.mapNotNull { it.work?.durationMs }),
             tokens = median(group.mapNotNull { it.work?.tokens?.takeUnless { usage -> usage.incomplete }?.known }),
         )

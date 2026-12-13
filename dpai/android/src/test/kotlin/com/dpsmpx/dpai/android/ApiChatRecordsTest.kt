@@ -7,6 +7,7 @@ import com.dpsmpx.dpai.core.clock.RandomSource
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.measure.ChatDecisions
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.files.ChatAttachments
 import com.dpsmpx.dpai.providers.ApiChatOptions
@@ -68,6 +69,20 @@ class ApiChatRecordsTest {
         assertEquals(2, row.polls)
         assertEquals(1, row.answered)
         assertEquals(3, row.pollSamples)
+    }
+
+    @Test fun permissionTotalsSurviveReopeningAndExcludeUnmeasuredTurns() {
+        val user = chat.entries.single()
+        val reply = ChatEntry(ChatRole.ASSISTANT, "finished", model = "alpha")
+        val history = chat.copy(entries = listOf(user, reply, user, reply.copy(decisions = ChatDecisions(1, 2, 0)),
+            user, reply.copy(decisions = ChatDecisions(2, 0, 1)), user, reply.copy(decisions = ChatDecisions(0, 0, 0))))
+        assertIs<Outcome.Success<Unit>>(store().write(listOf(history), emptyMap(), required = chat.id))
+        val row = agentSeries(apiTrials(store().read().valueOrNull()!!.chats.single()), emptyList(), false).single()
+        assertEquals(4, row.attempts)
+        assertEquals(3, row.decisionSamples)
+        assertEquals(3L, row.approved)
+        assertEquals(2L, row.declined)
+        assertEquals(1L, row.unanswered)
     }
 
     @Test fun comparisonExcludesImportsUnsentRequestsAndBinaryTurns() {

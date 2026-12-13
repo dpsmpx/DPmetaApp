@@ -2,6 +2,7 @@ package com.dpsmpx.dpai.ui
 
 import com.dpsmpx.dpai.contexts.ContextProfile
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.measure.ChatDecisions
 import com.dpsmpx.dpai.core.measure.ChatToolState
 import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
@@ -48,6 +49,7 @@ data class AgentTrial(
     val finished: Boolean?, val position: Int,
     val identity: TrialExecutor = TrialExecutor("cli", executor, executor),
     val poll: TrialPoll? = null,
+    val decisions: ChatDecisions? = null,
 ) {
     fun evaluate(required: List<String>, requireCommand: Boolean): AgentScore {
         val tools = work?.tools

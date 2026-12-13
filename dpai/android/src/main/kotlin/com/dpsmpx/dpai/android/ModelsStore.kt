@@ -792,6 +792,8 @@ object ModelsStore {
             val started = Clock.SYSTEM.monotonicNanos()
             var measured = ChatTokens()
             val activity = ChatTools.Recorder(Clock.SYSTEM)
+            val decisions = EnvironmentApprovalBroker.Turn()
+            val owner = EnvironmentApprovalBroker.chat(conversationId.value)
             val recordUsage: (Long?, Long?) -> Unit = { input, output -> measured += ChatTokens.of(input, output) }
             val sb = StringBuilder()
             val onText: (String) -> Unit = { piece ->
@@ -828,7 +830,7 @@ object ModelsStore {
                         request.copy(messages = history.dropLast(1) + prompt, system = null)
                     } else request
                     selectedProvider.chat(compatible, cancel, onText)
-                } else when (val opened = ApiProjectRuntime.open(app, project, EnvironmentApprovalBroker.chat(conversationId.value))) {
+                } else when (val opened = ApiProjectRuntime.open(app, project, owner)) {
                     is Outcome.Failure -> opened
                     is Outcome.Success -> {
                         val tools = selectedProvider as? com.dpsmpx.dpai.providers.ToolChat
@@ -865,7 +867,7 @@ object ModelsStore {
                                     else session.tools.firstOrNull { it.name == call.name }?.description
                                 val observed = activity.begin(call.name, purpose, command)
                                 val result = try {
-                                    session.run(call, cancel)
+                                    EnvironmentApprovalBroker.shared.observe(owner, decisions) { session.run(call, cancel) }
                                 } catch (failure: RuntimeException) {
                                     activity.finish(observed, ChatToolState.FAILED)
                                     throw failure
@@ -929,7 +931,7 @@ object ModelsStore {
                     r is Outcome.Failure -> measured.copy(incomplete = true)
                     else -> measured
                 }
-                e.copy(work = ChatWork(tokens, elapsed, activity.snapshot()))
+                e.copy(work = ChatWork(tokens, elapsed, activity.snapshot()), decisions = decisions.snapshot())
             }
             synchronized(this@ModelsStore) {
                 val latest = chatFlow.value.firstOrNull { it.id == conversationId }

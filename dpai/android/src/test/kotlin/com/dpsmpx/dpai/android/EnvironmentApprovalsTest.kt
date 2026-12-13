@@ -5,6 +5,7 @@ import com.dpsmpx.dpai.core.clock.RandomSource
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.measure.ChatDecisions
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.ui.EnvironmentPlan
 import com.dpsmpx.dpai.ui.AutomationPlan
@@ -31,6 +32,7 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 
 class EnvironmentApprovalsTest {
+    private val turn = EnvironmentApprovalBroker.Turn()
     private val clock = ManualClock()
     private val ids = IdGenerator(clock, RandomSource.seeded(216))
     private val project = ProjectEntry(ids.next(IdKinds.PROJECT), ids.next(IdKinds.REPOSITORY), ids.next(IdKinds.TARGET), "/root/project", "/root/trees", "main", emptyList())
@@ -41,6 +43,7 @@ class EnvironmentApprovalsTest {
         assertFalse(broker.answer("test", request.id, true, "wrong"))
         assertTrue(broker.answer("test", request.id, true, "project"))
         val grant = answer.get(5, TimeUnit.SECONDS).valueOrNull()!!
+        assertEquals(ChatDecisions(1, 0, 0), turn.snapshot())
         assertEquals(DiagCode.APPROVAL_INVALID, grant.consume(request.proposal.copy(arguments = listOf("подмена"))).diagnostics.single().code)
         assertIs<Outcome.Success<Unit>>(grant.consume(request.proposal))
         assertEquals(DiagCode.APPROVAL_INVALID, grant.consume(request.proposal).diagnostics.single().code)
@@ -59,6 +62,7 @@ class EnvironmentApprovalsTest {
     @Test fun cancellationDoesNotTurnIntoApprovalAndRejectsLateClick() = waiting(command()) { broker, request, answer, stop ->
         stop.set(true)
         assertEquals(DiagCode.CANCELLED_BY_USER, answer.get(5, TimeUnit.SECONDS).diagnostics.single().code)
+        assertEquals(ChatDecisions(0, 0, 1), turn.snapshot())
         assertFalse(broker.answer("test", request.id, true, "project"))
     }
 
@@ -76,7 +80,10 @@ class EnvironmentApprovalsTest {
             enabled.get() && owner == "chat:actual" && p == project && t == target
         }
         val plan = command()
-        val grant = broker.await("chat:actual", project, plan, "revision", target = target) { false }.valueOrNull()!!
+        val grant = broker.observe("chat:actual", turn) {
+            broker.await("chat:actual", project, plan, "revision", target = target) { false }.valueOrNull()!!
+        }
+        assertEquals(ChatDecisions(0, 0, 0), turn.snapshot())
         assertTrue(broker.pending.value.isEmpty(), "пользователь уже включил доступ к своему чату")
         assertEquals(DiagCode.APPROVAL_INVALID, grant.consume(plan.proposal(project, "other-revision")).diagnostics.single().code)
         assertIs<Outcome.Success<Unit>>(grant.consume(plan.proposal(project, "revision")))
@@ -108,6 +115,7 @@ class EnvironmentApprovalsTest {
     @Test fun declinedPlanDoesNotIssueAGrant() = waiting(command()) { broker, request, answer, _ ->
         assertTrue(broker.answer("test", request.id, false))
         assertEquals(DiagCode.OPERATION_NOT_ALLOWED, answer.get(5, TimeUnit.SECONDS).diagnostics.single().code)
+        assertEquals(ChatDecisions(0, 1, 0), turn.snapshot())
         assertFalse(broker.answer("test", request.id, true, "project"))
     }
 
@@ -122,6 +130,17 @@ class EnvironmentApprovalsTest {
         assertTrue(broker.pending.value.isEmpty())
     }
 
+    @Test fun failedToolReleasesItsObserverAndOverlappingOwnersAreNotMixed() {
+        val broker = EnvironmentApprovalBroker(clock, ids)
+        kotlin.test.assertFailsWith<IllegalStateException> { broker.observe("A", turn) { error("tool") } }
+        val other = EnvironmentApprovalBroker.Turn()
+        broker.observe("A", other) { broker.observe("B", turn) { Unit } }
+        assertEquals(ChatDecisions(0, 0, 0), other.snapshot())
+        broker.observe("A", other) { broker.observe("A", turn) { Unit } }
+        assertEquals(null, other.snapshot())
+        assertEquals(null, turn.snapshot())
+    }
+
     private fun command() = EnvironmentPlan.create("environment.command", mapOf("argv" to "[\"java\",\"-version\"]")).valueOrNull()!!
     private fun waiting(plan: AutomationPlan, block: (EnvironmentApprovalBroker, EnvironmentApprovalBroker.Request,
         CompletableFuture<Outcome<EnvironmentApprovalBroker.Grant?>>, AtomicBoolean) -> Unit) {
@@ -131,7 +150,9 @@ class EnvironmentApprovalsTest {
         scope.launch { broker.pending.collect { if ("test" in it) seen.countDown() } }
         val executor = Executors.newSingleThreadExecutor()
         val stop = AtomicBoolean(false)
-        val answer = CompletableFuture.supplyAsync({ broker.await("test", project, plan, "revision") { stop.get() } }, executor)
+        val answer = CompletableFuture.supplyAsync({
+            broker.observe("test", turn) { broker.await("test", project, plan, "revision") { stop.get() } }
+        }, executor)
         try {
             assertTrue(seen.await(5, TimeUnit.SECONDS), "план должен стать видимым человеку")
             block(broker, broker.pending.value.getValue("test"), answer, stop)

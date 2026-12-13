@@ -47,7 +47,7 @@ internal fun apiTrials(chat: Conversation): List<AgentTrial> = buildList {
             else -> TrialPoll.ANSWERED
         }
         add(AgentTrial(prompt, label, reply.text, reply.chatWork, reply.status == EntryStatus.OK && reply.poll == null,
-            index + 1, identity, poll))
+            index + 1, identity, poll, reply.decisions))
     }
 }
 
@@ -102,6 +102,8 @@ internal fun AgentComparison(project: ProjectId, session: SessionScreen?, chatKe
             Text(stringResource(R.string.agent_series, row.attempts, row.completed, row.completionUnknown,
                 row.accepted, row.inconclusive))
             Text(stringResource(R.string.agent_medians, metric(row.durationMs), metric(row.tokens)))
+            if (row.decisionSamples > 0) Text(stringResource(R.string.agent_decisions,
+                row.approved, row.declined, row.unanswered, row.decisionSamples))
             if (row.pollSamples > 0) Text(stringResource(R.string.agent_polls, row.polls, row.answered))
         }
         if (shown < series.size) TextButton(onClick = { shown += 6 }) { Text(stringResource(R.string.agent_more)) }
@@ -125,6 +127,10 @@ internal fun AgentComparison(project: ProjectId, session: SessionScreen?, chatKe
             metric(tokens?.known, delta?.tokens, tokens?.incomplete == true)))
         Text(stringResource(R.string.agent_details, mark(score.completed), mark(score.nonempty), mark(score.toolsClean)),
             style = MaterialTheme.typography.bodySmall)
+        trial.decisions?.let {
+            Text(stringResource(R.string.agent_decisions, it.approved, it.declined, it.unanswered, 1),
+                style = MaterialTheme.typography.bodySmall)
+        }
         if (requireCommand) Text(mark(score.command) + " " + stringResource(R.string.agent_command))
         for ((fragment, ok) in score.fragments) Text(mark(ok) + " " + fragment)
         var expanded by remember(trial) { mutableStateOf(false) }
