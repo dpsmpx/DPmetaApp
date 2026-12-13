@@ -631,4 +631,23 @@
     <string name="agent_continue">Продолжить прерванный ход</string>
     <string name="agent_continue_body">Продолжи последнее задание. Сначала проверь, что уже выполнено. Если контекста недостаточно, запроси уточнение. Не повторяй выполненные действия.</string>
     <string name="agent_revoke">Остановить и отозвать доступ к проекту</string>
+    <string name="agent_compare">Сравнение</string>
+    <string name="agent_compare_hint">API-чаты проекта и текущая CLI-сессия. Сравнивается один и тот же текст запроса. История и окружение могут отличаться. Выберите ход для отсчёта разницы. Оценка показывает пройденные условия, а не корректность кода.</string>
+    <string name="agent_no_trials">Пока нет подходящих ходов с текстовым запросом.</string>
+    <string name="agent_choose_prompt">Выбрать запрос · %1$d / %2$d</string>
+    <string name="agent_search">Поиск по запросам</string>
+    <string name="agent_more">Показать ещё</string>
+    <string name="agent_fragments">Что должно быть в ответе, по строке</string>
+    <string name="agent_command">Команда с кодом выхода 0</string>
+    <string name="agent_repeat">Для сравнения повторите тот же запрос. Отправка выполняется вручную.</string>
+    <string name="agent_baseline"> · база</string>
+    <string name="agent_quality">Пройдено %1$d из %2$d · неизвестно %3$d</string>
+    <string name="agent_metrics">Время (мс) %1$s · токены %2$s</string>
+    <string name="agent_details">Завершение %1$s · текст %2$s · инструменты без ошибок %3$s</string>
+    <string name="agent_show_answer">Фрагмент ответа</string>
+    <string name="agent_checks">Условия приёмки файлов</string>
+    <string name="agent_checks_hint">Необязательно. До 8 строк вида src/App.kt | class App. Точный текст с учётом регистра, UTF-8 до 256 КиБ. Условия остаются на устройстве. Для правки плана очистите условия.</string>
+    <string name="agent_verify_done">Проверить файлы и завершить</string>
+    <string name="agent_verified">Файлы прошли проверку при завершении шага</string>
+    <string name="agent_clear_checks">Убрать все условия и разрешить правку плана</string>
 </resources>

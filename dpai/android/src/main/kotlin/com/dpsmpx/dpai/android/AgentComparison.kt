@@ -1,0 +1,107 @@
+package com.dpsmpx.dpai.android
+
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import com.dpsmpx.dpai.core.ids.ProjectId
+import com.dpsmpx.dpai.providers.ChatRole
+import com.dpsmpx.dpai.providers.Conversation
+import com.dpsmpx.dpai.providers.EntryStatus
+import com.dpsmpx.dpai.ui.AgentTrial
+import com.dpsmpx.dpai.ui.SessionScreen
+import com.dpsmpx.dpai.ui.cliTrials
+
+/** Только соседние запрос и ответ. В тексте запроса нет байтов изображения или PDF. */
+internal fun apiTrials(chat: Conversation): List<AgentTrial> = buildList {
+    for (index in 1 until chat.entries.size) {
+        val user = chat.entries[index - 1]
+        val reply = chat.entries[index]
+        if (user.role != ChatRole.USER || reply.role != ChatRole.ASSISTANT || user.imported || reply.imported ||
+            user.text.isBlank() || user.images.isNotEmpty() || user.note != null) continue
+        val transfer = chat.entries.getOrNull(index - 2)?.takeIf { it.imported && it.role == ChatRole.USER }
+        val prompt = if (transfer == null) user.text else transfer.text + "\n\n" + user.text
+        val label = "API · ${reply.model ?: "?"} · ${chat.id.value.takeLast(6)}"
+        add(AgentTrial(prompt, label, reply.text, reply.chatWork, reply.status == EntryStatus.OK && reply.poll == null, index + 1))
+    }
+}
+
+@Composable
+internal fun AgentComparison(project: ProjectId, session: SessionScreen?, chatKey: String) {
+    // Фиксируем выборку до выхода из вкладки, чтобы новый ответ не смещал базовый ход.
+    val groups = remember(project, chatKey) {
+        val cli = session?.takeIf { it.project == project }?.let { cliTrials(it.chat, "CLI · " + it.executor.title) }.orEmpty()
+        val api = ModelsStore.chats.value.filter { it.project == project }
+            .sortedWith(compareByDescending<Conversation> { it.id.value == chatKey }.thenByDescending { it.updatedAt })
+            .flatMap { apiTrials(it).asReversed() }
+        (cli.asReversed() + api).groupBy { it.prompt }.values.sortedByDescending { it.size }
+    }
+    Text(stringResource(R.string.agent_compare_hint), style = MaterialTheme.typography.bodySmall)
+    if (groups.isEmpty()) {
+        Text(stringResource(R.string.agent_no_trials))
+        return
+    }
+    var group by remember { mutableIntStateOf(0) }
+    var chooser by remember { mutableStateOf(false) }
+    val trials = groups[group]
+    TextButton(onClick = { chooser = !chooser }) { Text(stringResource(R.string.agent_choose_prompt, group + 1, groups.size)) }
+    if (chooser) {
+        var search by remember { mutableStateOf("") }
+        OutlinedTextField(search, { search = it }, label = { Text(stringResource(R.string.agent_search)) })
+        var limit by remember(search) { mutableIntStateOf(12) }
+        val matches = groups.indices.filter { groups[it].first().prompt.contains(search, ignoreCase = true) }
+        for (i in matches.take(limit)) TextButton(onClick = { group = i; chooser = false }) {
+            Text("#${i + 1} ×${groups[i].size} · " + groups[i].first().prompt.take(100))
+        }
+        if (matches.size > limit) TextButton(onClick = { limit += 12 }) { Text(stringResource(R.string.agent_more)) }
+        return
+    }
+    var baseline by remember(group) { mutableIntStateOf(0) }
+    var criteria by remember(group) { mutableStateOf("") }
+    var requireCommand by remember(group) { mutableStateOf(false) }
+    var count by remember(group) { mutableIntStateOf(6) }
+    Text(trials.first().prompt.take(500), style = MaterialTheme.typography.bodySmall)
+    OutlinedTextField(criteria, { if (it.length <= 512 && it.lines().size <= 8) criteria = it },
+        label = { Text(stringResource(R.string.agent_fragments)) }, modifier = Modifier.fillMaxWidth())
+    FilterChip(requireCommand, onClick = { requireCommand = !requireCommand },
+        label = { Text(stringResource(R.string.agent_command)) })
+    if (trials.size == 1) Text(stringResource(R.string.agent_repeat))
+    val required = criteria.lines().map(String::trim).filter(String::isNotEmpty).distinct()
+    for ((i, trial) in trials.take(count).withIndex()) {
+        HorizontalDivider()
+        val score = trial.evaluate(required, requireCommand)
+        val base = trials[baseline]
+        val delta = trial.compareToBaseline(base)
+        FilterChip(i == baseline, onClick = { baseline = i },
+            label = { Text("${trial.executor} #${trial.position}" + if (i == baseline) stringResource(R.string.agent_baseline) else "") })
+        fun mark(value: Boolean?) = when (value) { true -> "✓"; false -> "✗"; null -> "?" }
+        fun metric(value: Long?, diff: Long?, partial: Boolean = false): String {
+            if (value == null) return "?"
+            val change = if (i == baseline || diff == null) "" else " (Δ " + (if (diff > 0) "+" else "") + diff + ")"
+            return (if (partial) "≥" else "") + value + change
+        }
+        val tokens = trial.work?.tokens
+        Text(stringResource(R.string.agent_quality, score.passed, score.total, score.unknown))
+        Text(stringResource(R.string.agent_metrics, metric(trial.work?.durationMs, delta?.durationMs),
+            metric(tokens?.known, delta?.tokens, tokens?.incomplete == true)))
+        Text(stringResource(R.string.agent_details, mark(score.completed), mark(score.nonempty), mark(score.toolsClean)),
+            style = MaterialTheme.typography.bodySmall)
+        if (requireCommand) Text(mark(score.command) + " " + stringResource(R.string.agent_command))
+        for ((fragment, ok) in score.fragments) Text(mark(ok) + " " + fragment)
+        var expanded by remember(trial) { mutableStateOf(false) }
+        if (trial.answer.isNotBlank()) TextButton(onClick = { expanded = !expanded }) { Text(stringResource(R.string.agent_show_answer)) }
+        if (expanded) Text(trial.answer.take(4000), style = MaterialTheme.typography.bodySmall)
+    }
+    if (count < trials.size) TextButton(onClick = { count += 6 }) { Text(stringResource(R.string.agent_more)) }
+}

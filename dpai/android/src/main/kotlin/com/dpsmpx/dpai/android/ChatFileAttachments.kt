@@ -205,6 +205,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
                                     imageTypes: Set<String> = emptySet(), allowPdf: Boolean = false,
                                     allowProjectReferences: Boolean = false,
                                     agentModel: DemoModel? = null,
+                                    session: com.dpsmpx.dpai.ui.SessionScreen? = null,
                                     copyDevice: ((ChatProjectFiles, CliImportFile, List<ChatFileAttachments.Entry>, () -> Boolean) -> Outcome<ChatFileAttachments.Entry>)? = null): ChatFileAttachments {
     val state = remember(key, limit) { ChatFileAttachments(limit) }
     state.resolve = resolveProject
@@ -284,7 +285,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
         onPdf = if (allowPdf) ({ chooseSource = false; launcher.launch(arrayOf(ChatPdf.MEDIA_TYPE)) }) else null,
         onCopyDevice = copyDevice?.let { { chooseSource = false; pickImport() } },
     )
-    if (chooseAgent) AgentBookDialog(state, agentModel) { chooseAgent = false }
+    if (chooseAgent) AgentBookDialog(state, agentModel, key, session) { chooseAgent = false }
     if (chooseProject) ChatProjectPicker(state, allowProjectReferences, reader, maxFiles, onClose = { chooseProject = false })
     return state
 }

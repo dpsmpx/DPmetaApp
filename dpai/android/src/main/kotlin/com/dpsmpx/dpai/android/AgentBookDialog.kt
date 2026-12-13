@@ -43,6 +43,8 @@ import com.dpsmpx.dpai.orchestrator.commands.TaskPlan
 import com.dpsmpx.dpai.storage.document.DocumentStore
 import com.dpsmpx.dpai.storage.vfs.NioVfs
 import com.dpsmpx.dpai.ui.AgentBook
+import com.dpsmpx.dpai.ui.AgentChecks
+import com.dpsmpx.dpai.ui.SessionScreen
 import com.dpsmpx.dpai.ui.AgentCheckpoint
 import com.dpsmpx.dpai.ui.AgentHandoff
 import com.dpsmpx.dpai.ui.NewTaskForm
@@ -57,12 +59,14 @@ import kotlinx.coroutines.withContext
 private val secureBook = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
 
 @Composable
-internal fun AgentBookDialog(state: ChatFileAttachments, model: DemoModel?, close: () -> Unit) {
+internal fun AgentBookDialog(state: ChatFileAttachments, model: DemoModel?, chatKey: String, session: SessionScreen?, close: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var place by remember { mutableStateOf<ChatProjectFiles?>(null) }
     var saved by remember { mutableStateOf<AgentBookStore.Saved?>(null) }
     var book by remember { mutableStateOf(AgentBook()) }
+    var proofDrafts by remember { mutableStateOf(emptyMap<String, String>()) }
+    var verified by remember { mutableStateOf(emptySet<String>()) }
     var selected by remember { mutableStateOf(AgentSelection()) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(true) }
@@ -80,6 +84,39 @@ internal fun AgentBookDialog(state: ChatFileAttachments, model: DemoModel?, clos
     val target = place
     val packet = remember(book, selected, target) { target?.let { book.packet(it.profile, selected) } }
     val label = stringResource(R.string.agent_context)
+    fun verify(current: ChatProjectFiles, snapshot: AgentBook, ids: Set<String>): Outcome<Unit> {
+        if (target == null || current.revision != target.revision)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "Дерево или профиль изменились")
+        if (ids.none { it in snapshot.checks }) return Outcome.success(Unit)
+        return snapshot.checked(current.profile).then { steps ->
+            current.read(context) { tree ->
+                for (step in steps.filter { it.slug in ids }) {
+                    val rules = snapshot.checks[step.slug] ?: continue
+                    val check = AgentChecks.verify(rules, step.scope, current.profile, tree::read)
+                    if (check is Outcome.Failure) return@read check
+                }
+                Outcome.success(Unit)
+            }
+        }
+    }
+    fun complete(id: String, proof: String) {
+        if (busy) return
+        val snapshot = book
+        fun accept() {
+            book = snapshot.complete(id, proof)
+            proofDrafts = proofDrafts - id
+            verified = verified + id
+            selected = selected.copy(step = null)
+            error = null
+        }
+        if (id !in snapshot.checks) return accept()
+        busy = true
+        scope.launch {
+            val check = withContext(Dispatchers.IO) { resolve().then { verify(it, snapshot, setOf(id)) } }
+            busy = false
+            if (check is Outcome.Failure) error = check.errors.first().message else accept()
+        }
+    }
     fun save(attach: Boolean, transfer: ((AgentHandoff) -> Outcome<String>)? = null) {
         if (busy || target == null) return
         val snapshot = book
@@ -90,12 +127,15 @@ internal fun AgentBookDialog(state: ChatFileAttachments, model: DemoModel?, clos
             if (check is Outcome.Failure) { error = check.errors.first().message; return }
         }
         busy = true
+        val previous = saved?.book
+        val changed = snapshot.results.keys.filterTo(mutableSetOf()) { id ->
+            id in verified || previous?.results?.get(id) != snapshot.results[id] || previous?.checks?.get(id) != snapshot.checks[id]
+        }
         val expected = saved?.hash
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 resolve().then { current ->
-                    if (current.revision != target.revision) Outcome.failure(DiagCode.STATE_CONFLICT, "Дерево или профиль изменились")
-                    else store(current).save(snapshot, expected)
+                    verify(current, snapshot, changed).then { store(current).save(snapshot, expected) }
                 }
             }
             busy = false
@@ -146,7 +186,7 @@ internal fun AgentBookDialog(state: ChatFileAttachments, model: DemoModel?, clos
                 error?.let { DiagnosticText(it, color = MaterialTheme.colorScheme.error) }
                 if (!busy && target != null) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf(R.string.agent_plan, R.string.agent_memory, R.string.agent_skills, R.string.agent_preview)
+                        listOf(R.string.agent_plan, R.string.agent_memory, R.string.agent_skills, R.string.agent_preview, R.string.agent_compare)
                             .forEachIndexed { index, id ->
                                 FilterChip(tab == index, onClick = { tab = index; error = null }, label = { Text(stringResource(id)) })
                             }
@@ -155,7 +195,14 @@ internal fun AgentBookDialog(state: ChatFileAttachments, model: DemoModel?, clos
                         Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             when (tab) {
-                                0 -> AgentPlanEditor(book, selected, { book = it; error = null }, { selected = it },
+                                4 -> AgentComparison(target.project.project, session, chatKey)
+                                0 -> AgentPlanEditor(book, selected, ::complete, proofDrafts, { id, proof ->
+                                    proofDrafts = proofDrafts + (id to proof)
+                                }, {
+                                    if (it.plan != book.plan || it.goal != book.goal) proofDrafts = emptyMap()
+                                    book = it
+                                    error = null
+                                }, { selected = it },
                                     { name, result -> edit = AgentEdit(false, name = name.take(80), body = result) })
                                 1, 2 -> {
                                     val skills = tab == 2
@@ -263,10 +310,11 @@ private fun AgentTransfer(model: DemoModel, place: ChatProjectFiles, send: ((Age
 }
 
 @Composable
-private fun AgentPlanEditor(book: AgentBook, selection: AgentSelection, change: (AgentBook) -> Unit,
+private fun AgentPlanEditor(book: AgentBook, selection: AgentSelection, complete: (String, String) -> Unit,
+                            drafts: Map<String, String>, draft: (String, String) -> Unit, change: (AgentBook) -> Unit,
                             select: (AgentSelection) -> Unit, rememberResult: (String, String) -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
-    val editable = book.results.isEmpty() && book.checkpoints.isEmpty()
+    val editable = book.results.isEmpty() && book.checkpoints.isEmpty() && book.checks.isEmpty()
     var editing by remember { mutableStateOf<String?>(null) }
     editing?.let { id ->
         CheckpointEditor(book.checkpoints[id], { editing = null }) { point ->
@@ -284,6 +332,9 @@ private fun AgentPlanEditor(book: AgentBook, selection: AgentSelection, change: 
         label = { Text(stringResource(R.string.agent_goal)) }, modifier = Modifier.fillMaxWidth())
     FilterChip(selection.includeGoal, onClick = { select(selection.copy(includeGoal = !selection.includeGoal)) },
         label = { Text(stringResource(R.string.agent_include_goal)) })
+    if (book.checks.isNotEmpty() && book.results.isEmpty() && book.checkpoints.isEmpty()) {
+        TextButton(onClick = { change(book.copy(checks = emptyMap())) }) { Text(stringResource(R.string.agent_clear_checks)) }
+    }
     if (editable) {
         TextButton(enabled = book.goal.isNotBlank(), onClick = {
             val draft = AgentBook.decompose(book.goal)
@@ -317,6 +368,7 @@ private fun AgentPlanEditor(book: AgentBook, selection: AgentSelection, change: 
             if (waiting.isNotEmpty()) Text(stringResource(R.string.agent_wait, waiting.joinToString()))
             if (result != null) {
                 Text(result)
+                if (step.slug in book.checks) Text(stringResource(R.string.agent_verified))
                 TextButton(onClick = { rememberResult(step.title, result) }) { Text(stringResource(R.string.agent_remember)) }
                 TextButton(onClick = { change(book.reopen(step.slug)); select(selection.copy(step = null)) }) {
                     Text(stringResource(R.string.agent_reopen))
@@ -326,12 +378,17 @@ private fun AgentPlanEditor(book: AgentBook, selection: AgentSelection, change: 
                 if (point != null) TextButton(onClick = { change(book.copy(checkpoints = book.checkpoints - step.slug)) }) {
                     Text(stringResource(R.string.agent_clear))
                 }
-                var proof by remember { mutableStateOf("") }
-                OutlinedTextField(proof, { if (it.length <= 1000) proof = it }, label = { Text(stringResource(R.string.agent_result)) })
-                TextButton(enabled = proof.isNotBlank(), onClick = {
-                    change(book.complete(step.slug, proof))
-                    select(selection.copy(step = null))
-                }) { Text(stringResource(R.string.agent_done)) }
+                val rules = book.checks[step.slug].orEmpty()
+                Text(stringResource(R.string.agent_checks_hint), style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(rules, { text ->
+                    if (text.length <= AgentChecks.MAX_CHARS) change(book.copy(checks = if (text.isBlank())
+                        book.checks - step.slug else book.checks + (step.slug to text)))
+                }, label = { Text(stringResource(R.string.agent_checks)) }, modifier = Modifier.fillMaxWidth())
+                val proof = drafts[step.slug].orEmpty()
+                OutlinedTextField(proof, { if (it.length <= 1000) draft(step.slug, it) }, label = { Text(stringResource(R.string.agent_result)) })
+                TextButton(enabled = proof.isNotBlank(), onClick = { complete(step.slug, proof) }) {
+                    Text(stringResource(if (rules.isBlank()) R.string.agent_done else R.string.agent_verify_done))
+                }
             }
         }
     }

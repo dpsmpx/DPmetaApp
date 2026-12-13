@@ -50,6 +50,22 @@ class ApiChatRecordsTest {
 
     private fun store(vfs: Vfs = NioVfs(dir), cipher: DraftCipher = this.cipher) = ApiChatRecords(DocumentStore(vfs, "docs"), cipher)
 
+    @Test fun comparisonExcludesImportsUnsentRequestsAndBinaryTurns() {
+        val user = chat.entries.single()
+        val answer = ChatEntry(ChatRole.ASSISTANT, "finished", model = "alpha", inputTokens = 7, outputTokens = 3)
+        val history = chat.copy(entries = listOf(user.copy(imported = true), answer.copy(imported = true),
+            user, answer, user.copy(note = "PDF"), answer, user,
+            answer.copy(status = com.dpsmpx.dpai.providers.EntryStatus.CANCELLED), user))
+        val trials = apiTrials(history)
+        assertEquals(2, trials.size)
+        assertEquals(10L, trials.first().work?.tokens?.known)
+        assertEquals(true, trials.first().finished)
+        assertEquals(false, trials.last().finished)
+        assertTrue(trials.first().executor.contains("alpha"))
+        val transferred = apiTrials(chat.copy(entries = listOf(user.copy(imported = true), user.copy(text = "start"), answer)))
+        assertEquals(user.text + "\n\nstart", transferred.single().prompt)
+    }
+
     @Test fun importedStepSurvivesRestartWithoutBeingMistakenForAnInterruptedTurn() {
         val step = chat.copy(entries = listOf(ChatEntry(ChatRole.USER, "step", imported = true))).textTransfer()
         assertIs<Outcome.Success<Unit>>(store().write(listOf(step), emptyMap(), required = step.id))

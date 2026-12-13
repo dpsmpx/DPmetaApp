@@ -63,6 +63,14 @@ class AgentBookTest {
         assertIs<Outcome.Failure>(task.complete("a", "OK").handoff(profile, selection))
     }
 
+    @Test fun checksRemainLocalAndCannotTargetAnUnknownStep() {
+        val rules = "src/file|private criteria"
+        val checked = book.copy(checks = mapOf("s1" to rules))
+        assertFalse("private criteria" in checked.packet(profile, AgentSelection(step = "s1")).valueOrNull()!!)
+        assertEquals(checked.checks, checked.complete("s1", "OK").reopen("s1").checks)
+        assertIs<Outcome.Failure>(book.copy(checks = mapOf("missing" to rules)).checked(profile))
+    }
+
     @Test fun singleGoalCycleAndScope() {
         val one = AgentBook("Fix", AgentBook.decompose("Fix").valueOrNull()!!)
         assertEquals(listOf("inspect", "implement", "verify"), one.steps().valueOrNull()!!.map { it.slug })
@@ -109,7 +117,7 @@ class AgentBookTest {
         documents().write(other, documents().read(key).valueOrNull()!!.content)
         assertIs<Outcome.Failure>(store(other).load())
         assertIs<Outcome.Failure>(store(other).save(book, null))
-        val paused = book.copy(checkpoints = mapOf("s1" to AgentCheckpoint("checkpoint secret", "verify")))
+        val paused = book.copy(checks = mapOf("s1" to "src/file|expected"), checkpoints = mapOf("s1" to AgentCheckpoint("checkpoint secret", "verify")))
         assertIs<Outcome.Success<Unit>>(store().save(paused, saved.hash))
         assertFalse("checkpoint secret" in dir.resolve("books/$key").toFile().readText())
         val restored = store().load().valueOrNull()!!

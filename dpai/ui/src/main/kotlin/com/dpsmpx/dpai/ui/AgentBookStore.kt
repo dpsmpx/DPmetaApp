@@ -61,6 +61,7 @@ class AgentBookStore(
         put("skills", JsonObject(book.skills.mapValues { (_, skill) ->
             JsonObject.of("description" to json(skill.description), "body" to json(skill.body))
         }))
+        if (book.checks.isNotEmpty()) put("checks", JsonObject(book.checks.mapValues { json(it.value) }))
         if (book.checkpoints.isNotEmpty()) put("checkpoints", JsonObject(book.checkpoints.mapValues { (_, point) ->
             JsonObject.of("progress" to json(point.progress), "next" to json(point.next))
         }))
@@ -76,7 +77,8 @@ class AgentBookStore(
             val p = value as JsonObject
             AgentCheckpoint((p["progress"] as JsonString).value, (p["next"] as JsonString).value)
         }
-        AgentBook((obj["goal"] as JsonString).value, (obj["plan"] as JsonString).value, texts("results"), texts("notes"), skills, points)
+        AgentBook((obj["goal"] as JsonString).value, (obj["plan"] as JsonString).value, texts("results"), texts("notes"), skills, points,
+            if (obj["checks"] == null) emptyMap() else texts("checks"))
             .also { require(encode(it) == obj) }
     }.getOrNull()
 

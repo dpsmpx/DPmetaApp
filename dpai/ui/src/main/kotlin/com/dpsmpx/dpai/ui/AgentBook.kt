@@ -15,6 +15,7 @@ data class AgentBook(
     val notes: Map<String, String> = emptyMap(),
     val skills: Map<String, AgentSkill> = emptyMap(),
     val checkpoints: Map<String, AgentCheckpoint> = emptyMap(),
+    val checks: Map<String, String> = emptyMap(),
 ) {
     fun steps(): Outcome<List<TaskPlan.Step>> =
         if (plan.isBlank()) Outcome.success(emptyList()) else TaskPlan.parse(plan)
@@ -26,6 +27,8 @@ data class AgentBook(
                 Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "Путь шага вне профиля чтения")
             results.any { (id, value) -> !valid(value, 1000) || value.isBlank() ||
                 steps.none { it.slug == id && results.keys.containsAll(it.after) } } -> invalid("Проверьте результаты и зависимости шагов")
+            checks.any { (id, source) -> steps.none { it.slug == id && AgentChecks.valid(source, it.scope, profile) } } ->
+                invalid("Проверьте условия приёмки, область шага и профиль чтения")
             checkpoints.any { (id, point) -> !point.valid() || steps.none { it.slug == id && available(it) } } ->
                 invalid("Точка продолжения требует доступного шага, прогресса и следующего действия до 1000 знаков каждое")
             notes.size > 24 || notes.any { (name, body) -> !valid(name, 80) || name.isBlank() || name.any(Char::isISOControl) ||

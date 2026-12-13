@@ -636,4 +636,23 @@
     <string name="agent_continue">Resume interrupted turn</string>
     <string name="agent_continue_body">Resume the last task. Check progress first. Ask for clarification if context is missing. Do not repeat completed actions.</string>
     <string name="agent_revoke">Stop and revoke project access</string>
+    <string name="agent_compare">Compare</string>
+    <string name="agent_compare_hint">Project API chats and the current CLI session. Only identical prompt text is compared. History and environment may differ. Select a baseline turn. Scores count passed checks and do not establish code correctness.</string>
+    <string name="agent_no_trials">No eligible text turns yet.</string>
+    <string name="agent_choose_prompt">Select prompt · %1$d / %2$d</string>
+    <string name="agent_search">Search prompts</string>
+    <string name="agent_more">Show more</string>
+    <string name="agent_fragments">Required answer fragments, one per line</string>
+    <string name="agent_command">Command with exit code 0</string>
+    <string name="agent_repeat">Repeat the same prompt to compare. Send it manually.</string>
+    <string name="agent_baseline"> · baseline</string>
+    <string name="agent_quality">Passed %1$d of %2$d · unknown %3$d</string>
+    <string name="agent_metrics">Time (ms) %1$s · tokens %2$s</string>
+    <string name="agent_details">Completed %1$s · text %2$s · tools without errors %3$s</string>
+    <string name="agent_show_answer">Answer excerpt</string>
+    <string name="agent_checks">File acceptance checks</string>
+    <string name="agent_checks_hint">Optional. Up to 8 lines like src/App.kt | class App. Case-sensitive text, UTF-8 up to 256 KiB. Checks stay on this device. Clear checks before editing the plan.</string>
+    <string name="agent_verify_done">Check files and complete</string>
+    <string name="agent_verified">Files passed checks when this step was completed</string>
+    <string name="agent_clear_checks">Clear all file checks to edit the plan</string>
 </resources>
