@@ -95,4 +95,5 @@
     <string name="chat_access_pult">The assistant can read project snapshots and attached file snapshots.</string>
     <string name="chat_attachment_copy_device">Copy file to workspace</string>
     <string name="chat_attachment_copy_device_hint">Up to 64 MiB, idle workspace only. The copy stays on the target when the draft reference is removed and may be included in Git.</string>
+    <string name="chat_agent_book">Agent · Plan, memory and skills</string>
 </resources>

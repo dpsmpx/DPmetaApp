@@ -172,7 +172,7 @@ class ApiChatRecordsTest {
         val restarted = store()
         val restored = restarted.open(chat.id, restarted.read().valueOrNull()!!.queued.getValue(chat.id)).valueOrNull()!!
         assertEquals(visual.text, restored.text)
-        assertIs<Outcome.Failure>(restored.checkProjectMedia { id ->
+        assertIs<Outcome.Failure>(restored.checkProjectAttachments { id ->
             assertEquals(chat.project, id)
             Outcome.failure(DiagCode.STATE_CONFLICT, "проект удалён")
         })

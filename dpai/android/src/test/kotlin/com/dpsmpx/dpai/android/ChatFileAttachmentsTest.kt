@@ -91,6 +91,20 @@ class ChatFileAttachmentsTest {
         assertIs<Outcome.Failure>(draft.message("") { Outcome.success(place.copy(location = location.copy(path = "/root/other"))) })
         val restricted = place.copy(profile = ContextProfile(mode = ContextMode.MINIMAL, roots = listOf("src")))
         assertIs<Outcome.Failure>(draft.message("") { Outcome.success(restricted) })
+        val agent = ChatFileAttachments(2000)
+        val chosen = com.dpsmpx.dpai.ui.AgentBook(goal = "Проверить сборку", notes = mapOf("SDK" to "API 30"))
+            .packet(place.profile, com.dpsmpx.dpai.ui.AgentSelection(notes = setOf("SDK"))).valueOrNull()!!
+        val entry = ChatFileAttachments.Entry("Контекст агента", chosen, place.revision)
+        agent.add(Outcome.success(entry))
+        agent.resolve = { Outcome.success(place) }
+        val api = agent.message("Проверь").valueOrNull()!!
+        assertTrue("API 30" in api)
+        assertEquals(api, agent.cliSubmission("Проверь") { _, _ -> error("no references") }.valueOrNull()!!.text)
+        assertIs<Outcome.Failure>(agent.checkAddition(entry.copy(text = "x".repeat(2001))))
+        assertEquals(listOf(entry), agent.files)
+        agent.resolve = { Outcome.success(restricted) }
+        assertIs<Outcome.Failure>(agent.message(""))
+        assertIs<Outcome.Failure>(agent.cliSubmission("") { _, _ -> error("no references") })
         val conversation = ids.next(IdKinds.CORRELATION)
         val binding = place.binding(EnvironmentApprovalBroker.chat(conversation.value))
         val artifacts = ChatArtifactFiles.Api(project.project, conversation, binding.revision)

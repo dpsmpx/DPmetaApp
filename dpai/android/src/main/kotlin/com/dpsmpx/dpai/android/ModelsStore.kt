@@ -103,8 +103,8 @@ object ModelsStore {
         val mediaRevisions: List<String> get() =
             images.mapNotNull(ChatImage::projectRevision) + pdfs.mapNotNull(ChatPdf::projectRevision)
 
-        fun checkProjectMedia(resolve: (ProjectId) -> Outcome<ChatProjectFiles>): Outcome<Unit> {
-            val revisions = mediaRevisions
+        fun checkProjectAttachments(resolve: (ProjectId) -> Outcome<ChatProjectFiles>): Outcome<Unit> {
+            val revisions = mediaRevisions + attachments.mapNotNull(ChatFileAttachments.Entry::projectRevision)
             if (revisions.isEmpty()) return Outcome.success(Unit)
             val id = project ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "проект вложений недоступен")
             val current = when (val result = resolve(id)) {
@@ -595,7 +595,7 @@ object ModelsStore {
             return start(conv, message, options)
         }
         ApiChatOptions.attachmentFailure(profile, options.model, message.images, message.pdfs)?.let { return it.errors.first().message }
-        val checked = message.checkProjectMedia { ChatProjectFiles.api(app, it) }
+        val checked = message.checkProjectAttachments { ChatProjectFiles.api(app, it) }
         if (checked is Outcome.Failure) return checked.errors.first().message
         if (active?.cancel !== after || after.cancelled) return "текущий ход завершился или остановлен: отправьте сообщение снова"
         val project = conv.project.takeIf { access.files }
@@ -722,7 +722,7 @@ object ModelsStore {
         val image = message.image
         val pdf = message.pdf
         ApiChatOptions.attachmentFailure(profile, options.model, message.images, message.pdfs)?.let { return it.errors.first().message }
-        val checked = message.checkProjectMedia { ChatProjectFiles.api(app, it) }
+        val checked = message.checkProjectAttachments { ChatProjectFiles.api(app, it) }
         if (checked is Outcome.Failure) return checked.errors.first().message
         val handoverRevision = message.handoverRevision
         val modelRef = AiModelRef.api(profile, options.model)
@@ -788,7 +788,7 @@ object ModelsStore {
                     (expectedRevision != null || pollReply) && attempt.profile !in profileFlow.value ->
                         Outcome.failure(DiagCode.STATE_CONFLICT, "профиль запроса изменился")
                     pollReply -> AiAdmission.global.check(modelRef)
-                    else -> message.checkProjectMedia { ChatProjectFiles.api(app, it) }
+                    else -> message.checkProjectAttachments { ChatProjectFiles.api(app, it) }
                 }
                 val ready = authorize()
                 if (ready is Outcome.Failure) return@runCatching ready

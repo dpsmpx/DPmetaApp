@@ -29,7 +29,7 @@ class EditorDraftStoreTest {
     private fun draft(key: String = "file:workspace:project-a\u0001src/main.kt", text: String = "private source marker for editor copy") =
         SavedFileDraft(key, byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + "original\r\n".toByteArray(), text, EditorSelection(text.length, 0), "/root/project-a/src/main.kt")
 
-    private class TestCipher : DraftCipher {
+    internal class TestCipher : DraftCipher {
         private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
         override fun seal(record: String, bytes: ByteArray): Outcome<ByteArray> {
             val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key); updateAAD(record.toByteArray()) }

@@ -122,12 +122,15 @@ internal class ChatFileAttachments(private val limit: Int) {
             parts.filter { includeReferences || !it.reference }.map(Entry::part), limit)
     }
 
+    fun checkAddition(entry: Entry): Outcome<String> =
+        ChatAttachments.checkedMessage("", (files + entry).distinct().map(Entry::part), limit)
+
     fun add(result: Outcome<Entry>) {
         when (result) {
             is Outcome.Failure -> error = result.diagnostics.first().message
             is Outcome.Success -> {
                 val next = (files + result.value).distinct()
-                error = when (val checked = ChatAttachments.checkedMessage("", next.map(Entry::part), limit)) {
+                error = when (val checked = checkAddition(result.value)) {
                     is Outcome.Failure -> checked.diagnostics.first().message
                     is Outcome.Success -> null.also { files = next }
                 }
@@ -212,6 +215,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
     val pdfNotSupported = stringResource(R.string.chat_pdf_model_required)
     val reader = ChatSnapshotReader(pickerTypes, allowPdf, imageNotSupported, pdfNotSupported,
         ::readChatImage, { inspectChatPdf(context, it) })
+    var chooseAgent by remember(key) { mutableStateOf(false) }
     var chooseSource by remember(key) { mutableStateOf(false) }
     var chooseProject by remember(key) { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -271,6 +275,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
     }
     state.pick = { if (resolveProject == null && imageTypes.isEmpty() && !allowPdf) device() else chooseSource = true }
     if (chooseSource) ChatAttachmentSource(
+        onAgent = resolveProject?.let { { chooseSource = false; chooseAgent = true } },
         onProject = resolveProject?.let { { chooseSource = false; chooseProject = true } },
         onDevice = { chooseSource = false; device() },
         onDismiss = { chooseSource = false },
@@ -278,6 +283,7 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
         onPdf = if (allowPdf) ({ chooseSource = false; launcher.launch(arrayOf(ChatPdf.MEDIA_TYPE)) }) else null,
         onCopyDevice = copyDevice?.let { { chooseSource = false; pickImport() } },
     )
+    if (chooseAgent) AgentBookDialog(state) { chooseAgent = false }
     if (chooseProject) ChatProjectPicker(state, allowProjectReferences, reader, maxFiles, onClose = { chooseProject = false })
     return state
 }
