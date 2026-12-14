@@ -236,6 +236,10 @@ val hostNative = tasks.register<Exec>("hostNative") {
 }
 tasks.withType<Test>().configureEach {
     dependsOn(hostNative)
+    // Только для запуска проверки приёмки файлов через локальный OpenSSH (docs/TESTING.md).
+    for (key in listOf("dpai.test.ssh", "dpai.test.ssh.identity", "dpai.test.ssh.knownHosts", "dpai.test.ssh.sftp.root")) {
+        providers.systemProperty(key).orNull?.let { systemProperty(key, it) }
+    }
     systemProperty("dpai.native.library", layout.buildDirectory.file("host-native/libdpai-native.so").get().asFile.path)
 }
 

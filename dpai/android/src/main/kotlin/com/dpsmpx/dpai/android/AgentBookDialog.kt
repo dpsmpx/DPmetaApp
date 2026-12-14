@@ -42,6 +42,7 @@ import com.dpsmpx.dpai.core.result.then
 import com.dpsmpx.dpai.orchestrator.commands.TaskPlan
 import com.dpsmpx.dpai.storage.document.DocumentStore
 import com.dpsmpx.dpai.storage.vfs.NioVfs
+import com.dpsmpx.dpai.ui.AgentAcceptance
 import com.dpsmpx.dpai.ui.AgentBook
 import com.dpsmpx.dpai.ui.AgentChecks
 import com.dpsmpx.dpai.ui.SessionScreen
@@ -66,7 +67,7 @@ internal fun AgentBookDialog(state: ChatFileAttachments, model: DemoModel?, chat
     var saved by remember { mutableStateOf<AgentBookStore.Saved?>(null) }
     var book by remember { mutableStateOf(AgentBook()) }
     var proofDrafts by remember { mutableStateOf(emptyMap<String, String>()) }
-    var verified by remember { mutableStateOf(emptySet<String>()) }
+    var verified by remember { mutableStateOf(emptyMap<String, AgentAcceptance>()) }
     var selected by remember { mutableStateOf(AgentSelection()) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(true) }
@@ -84,37 +85,42 @@ internal fun AgentBookDialog(state: ChatFileAttachments, model: DemoModel?, chat
     val target = place
     val packet = remember(book, selected, target) { target?.let { book.packet(it.profile, selected) } }
     val label = stringResource(R.string.agent_context)
-    fun verify(current: ChatProjectFiles, snapshot: AgentBook, ids: Set<String>): Outcome<Unit> {
+    fun currentPlace(): Outcome<ChatProjectFiles> = resolve().then { current ->
         if (target == null || current.revision != target.revision)
-            return Outcome.failure(DiagCode.STATE_CONFLICT, "Дерево или профиль изменились")
-        if (ids.none { it in snapshot.checks }) return Outcome.success(Unit)
-        return snapshot.checked(current.profile).then { steps ->
-            current.read(context) { tree ->
-                for (step in steps.filter { it.slug in ids }) {
-                    val rules = snapshot.checks[step.slug] ?: continue
-                    val check = AgentChecks.verify(rules, step.scope, current.profile, tree::read)
-                    if (check is Outcome.Failure) return@read check
-                }
-                Outcome.success(Unit)
-            }
-        }
+            Outcome.failure(DiagCode.STATE_CONFLICT, "Дерево или профиль изменились")
+        else Outcome.success(current)
     }
     fun complete(id: String, proof: String) {
         if (busy) return
-        val snapshot = book
+        val repeat = id in book.results
+        val candidate = book.complete(id, proof)
         fun accept() {
-            book = snapshot.complete(id, proof)
+            book = candidate
             proofDrafts = proofDrafts - id
-            verified = verified + id
-            selected = selected.copy(step = null)
+            if (!repeat) selected = selected.copy(step = null)
             error = null
         }
-        if (id !in snapshot.checks) return accept()
+        if (id !in candidate.checks) return accept()
         busy = true
         scope.launch {
-            val check = withContext(Dispatchers.IO) { resolve().then { verify(it, snapshot, setOf(id)) } }
+            val check = withContext(Dispatchers.IO) {
+                currentPlace().then { current ->
+                    current.read(context) { tree ->
+                        AgentAcceptance.check(candidate, id, current.revision, current.profile, tree::read) {
+                            currentPlace().map { }
+                        }
+                    }
+                }
+            }
             busy = false
-            if (check is Outcome.Failure) error = check.errors.first().message else accept()
+            when (check) {
+                is Outcome.Failure -> error = check.errors.first().message
+                is Outcome.Success -> {
+                    verified = verified + (id to check.value)
+                    accept()
+                    if (repeat) android.widget.Toast.makeText(context, R.string.agent_rechecked, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
     fun save(attach: Boolean, transfer: ((AgentHandoff) -> Outcome<String>)? = null) {
@@ -127,15 +133,16 @@ internal fun AgentBookDialog(state: ChatFileAttachments, model: DemoModel?, chat
             if (check is Outcome.Failure) { error = check.errors.first().message; return }
         }
         busy = true
-        val previous = saved?.book
-        val changed = snapshot.results.keys.filterTo(mutableSetOf()) { id ->
-            id in verified || previous?.results?.get(id) != snapshot.results[id] || previous?.checks?.get(id) != snapshot.checks[id]
-        }
+        val proofs = verified
         val expected = saved?.hash
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                resolve().then { current ->
-                    verify(current, snapshot, changed).then { store(current).save(snapshot, expected) }
+                currentPlace().then { current ->
+                    val storage = store(current)
+                    if (proofs.isEmpty()) storage.save(snapshot, expected)
+                    else current.read(context) { tree ->
+                        storage.save(snapshot, expected, proofs, tree::read) { currentPlace().map { } }
+                    }
                 }
             }
             busy = false
@@ -144,10 +151,7 @@ internal fun AgentBookDialog(state: ChatFileAttachments, model: DemoModel?, chat
                 if (transfer != null && step != null) {
                     busy = true
                     val delivery = withContext(Dispatchers.IO) {
-                        resolve().then { current ->
-                            if (current.revision != target.revision) Outcome.failure(DiagCode.STATE_CONFLICT, "Дерево или профиль изменились")
-                            else transfer(step)
-                        }
+                        currentPlace().then { transfer(step) }
                     }
                     busy = false
                     when (delivery) {
@@ -200,6 +204,7 @@ internal fun AgentBookDialog(state: ChatFileAttachments, model: DemoModel?, chat
                                     proofDrafts = proofDrafts + (id to proof)
                                 }, {
                                     if (it.plan != book.plan || it.goal != book.goal) proofDrafts = emptyMap()
+                                    verified = verified.filterKeys { id -> id in it.results }
                                     book = it
                                     error = null
                                 }, { selected = it },
@@ -369,7 +374,11 @@ private fun AgentPlanEditor(book: AgentBook, selection: AgentSelection, complete
             if (waiting.isNotEmpty()) Text(stringResource(R.string.agent_wait, waiting.joinToString()))
             if (result != null) {
                 Text(result)
-                if (step.slug in book.checks) Text(stringResource(R.string.agent_verified))
+                if (step.slug in book.checks) {
+                    Text(stringResource(R.string.agent_verified))
+                    Text(book.checks.getValue(step.slug), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { complete(step.slug, result) }) { Text(stringResource(R.string.agent_recheck)) }
+                }
                 TextButton(onClick = { rememberResult(step.title, result) }) { Text(stringResource(R.string.agent_remember)) }
                 TextButton(onClick = { change(book.reopen(step.slug)); select(selection.copy(step = null)) }) {
                     Text(stringResource(R.string.agent_reopen))

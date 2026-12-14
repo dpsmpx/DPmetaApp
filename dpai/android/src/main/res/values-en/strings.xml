@@ -662,6 +662,8 @@
     <string name="agent_checks">File acceptance checks</string>
     <string name="agent_checks_hint">Optional. Up to 8 lines like src/App.kt | class App. Case-sensitive text, UTF-8 up to 256 KiB. Checks stay on this device. Clear checks before editing the plan.</string>
     <string name="agent_verify_done">Check files and complete</string>
+    <string name="agent_recheck">Recheck files</string>
+    <string name="agent_rechecked">Checks passed. Files will be checked again when saving.</string>
     <string name="agent_verified">Files passed checks when this step was completed</string>
     <string name="agent_clear_checks">Clear all file checks to edit the plan</string>
 </resources>

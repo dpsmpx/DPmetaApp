@@ -37,13 +37,33 @@ class AgentBookStore(
         }
     }
 
-    fun save(book: AgentBook, expected: String?): Outcome<Unit> = synchronized(lock) {
+    fun save(book: AgentBook, expected: String?, verified: Map<String, AgentAcceptance> = emptyMap(),
+             read: ((String, Long) -> Outcome<ByteArray>)? = null,
+             stillCurrent: () -> Outcome<Unit> = { Outcome.success(Unit) }): Outcome<Unit> {
         val checked = book.checked(profile)
-        if (checked is Outcome.Failure) return@synchronized checked
+        if (checked is Outcome.Failure) return checked
+        // Чтение по SFTP не должно удерживать общий замок всех проектов.
+        if (verified.isNotEmpty()) {
+            if (read == null) return Outcome.failure(DiagCode.STATE_CONFLICT, "Нет доступа к проверенным файлам")
+            val confirmed = AgentAcceptance.confirm(book, requireNotNull(checked.valueOrNull()), revision, profile, verified) { path, limit ->
+                stillCurrent().then { read(path, limit) }
+            }
+            if (confirmed is Outcome.Failure) return confirmed
+        }
+        return stillCurrent().then { commit(book, expected, verified.keys) }
+    }
+
+    private fun commit(book: AgentBook, expected: String?, verified: Set<String>): Outcome<Unit> = synchronized(lock) {
         val old = load()
         if (old is Outcome.Failure) return@synchronized old
-        if (old.valueOrNull()?.hash != expected)
+        val previous = requireNotNull(old.valueOrNull())
+        if (previous.hash != expected)
             return@synchronized Outcome.failure(DiagCode.STATE_CONFLICT, "Записи изменились в другом чате. Откройте их заново")
+        for ((id, result) in book.results) {
+            if (id in book.checks && id !in verified && (previous.book.results[id] != result ||
+                previous.book.checks[id] != book.checks[id] || previous.book.plan != book.plan))
+                return@synchronized Outcome.failure(DiagCode.STATE_CONFLICT, "Повторите проверку файлов шага $id")
+        }
         if (book == AgentBook()) return@synchronized docs.delete(revision)
         cipher.seal(record, CanonicalJson.write(encode(book)).toByteArray(Charsets.UTF_8)).then { bytes ->
             val sealed = Base64.getEncoder().encodeToString(bytes)

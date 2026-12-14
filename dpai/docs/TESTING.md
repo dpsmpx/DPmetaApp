@@ -193,6 +193,23 @@ Linux-target в облачной сессии (8 октября 2026) — Ubuntu
 256 значений байта — без изменений, остановка закрытием stdin — код 0,
 сеансы gdb и debugpy — точка, переменная, выход с кодом 3.
 
+Приёмку файлов плана через SFTP можно проверить на локальном OpenSSH.
+Укажите пользователя и порт, путь к ключу и файлу с проверенным ключом
+сервера. Для `sftp.root` нужен отдельный временный каталог, доступный
+по одному абсолютному пути и из JVM, и по SFTP. Из каталога `dpai` выполните
+
+```sh
+./gradlew :android:testDebugUnitTest --tests '*AgentAcceptanceSftpTest' \
+  -Ddpai.test.ssh=user@127.0.0.1:2222:posix \
+  -Ddpai.test.ssh.identity="$KEY" -Ddpai.test.ssh.knownHosts="$KNOWN_HOSTS" \
+  -Ddpai.test.ssh.sftp.root="$SHARED_DIR"
+```
+
+Тест создаёт временную подпапку, проверяет файл по SFTP, локально меняет
+один байт вне проверяемого фрагмента и подключается снова. Сохранение
+должно вернуть `STATE_CONFLICT` до записи плана. Без настроек локального
+SFTP этот тест пропускается.
+
 Предпросмотр на ПК (D-169) — `PcPreviewTest.realProjectRenders` 13 ноября
 2026 с `-Ddpai.test.preview=<Android-проект с gradlew>`: образец — модуль
 `app` (AGP, Compose BOM 2026.09.00, Material 3, `compileSdk` 37), две

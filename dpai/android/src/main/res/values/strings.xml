@@ -657,6 +657,8 @@
     <string name="agent_checks">Условия приёмки файлов</string>
     <string name="agent_checks_hint">Необязательно. До 8 строк вида src/App.kt | class App. Точный текст с учётом регистра, UTF-8 до 256 КиБ. Условия остаются на устройстве. Для правки плана очистите условия.</string>
     <string name="agent_verify_done">Проверить файлы и завершить</string>
+    <string name="agent_recheck">Проверить файлы заново</string>
+    <string name="agent_rechecked">Условия выполнены. При сохранении файлы будут сверены ещё раз.</string>
     <string name="agent_verified">Файлы прошли проверку при завершении шага</string>
     <string name="agent_clear_checks">Убрать все условия и разрешить правку плана</string>
 </resources>
