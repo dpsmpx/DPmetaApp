@@ -642,7 +642,8 @@
     <string name="agent_repeat">Для сравнения повторите тот же запрос. Отправка выполняется вручную.</string>
     <string name="agent_baseline"> · база</string>
     <string name="agent_series">Попыток %1$d · завершено %2$d (неизвестно %3$d)\nВсе условия выполнены %4$d · недостаточно данных %5$d</string>
-    <string name="agent_medians">Медиана · мс %1$s · токены %2$s</string>
+    <string name="agent_medians">Медиана всех попыток · мс %1$s · токены %2$s</string>
+    <string name="agent_accepted_medians">Медиана прошедших проверку · мс %1$s · токены %2$s</string>
     <string name="agent_task_activity">Действия по всей задаче с начала учёта\nСохранено правок в редакторе %1$d · остановок %2$d · продолжений %3$d · передач %4$d\nВ очередь добавлено %5$d · отозвано %6$d · ответов на опросы %7$d</string>
     <string name="agent_activity_unknown">По действиям в задаче пока нет данных</string>
     <string name="agent_activity_unavailable">Не удалось прочитать действия по задаче</string>

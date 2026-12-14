@@ -135,6 +135,42 @@ class AgentEvaluationTest {
         assertEquals(0, agentSeries(attempts, emptyList(), true).single().inconclusive)
     }
 
+    @Test fun acceptedMediansFollowCriteriaAndKeepMeasurementSamplesIndependent() {
+        val fast = trial.copy(answer = "partial", work = work.copy(durationMs = 10, tokens = ChatTokens(10)))
+        val interrupted = fast.copy(finished = false, answer = "success")
+        val unknown = fast.copy(finished = null, answer = "success")
+        val lowerBound = trial.copy(work = work.copy(durationMs = 600, tokens = ChatTokens(1000, true)))
+        val noTime = trial.copy(work = work.copy(durationMs = null, tokens = ChatTokens(0)))
+        val attempts = listOf(trial, fast, interrupted, unknown, lowerBound, noTime)
+        val strict = agentSeries(attempts, listOf("success"), true).single()
+        assertEquals(3, strict.accepted)
+        assertEquals(1, strict.inconclusive)
+        assertEquals(TrialMedian(10, 5), strict.durationMs)
+        assertEquals(TrialMedian(10, 5), strict.tokens)
+        assertEquals(TrialMedian(500, 2), strict.acceptedDurationMs)
+        assertEquals(TrialMedian(110, 2), strict.acceptedTokens)
+        val relaxed = agentSeries(attempts, emptyList(), true).single()
+        assertEquals(TrialMedian(400, 3), relaxed.acceptedDurationMs)
+        assertEquals(TrialMedian(10, 3), relaxed.acceptedTokens)
+        val none = agentSeries(attempts, listOf("missing"), false).single()
+        assertEquals(TrialMedian(null, 0), none.acceptedDurationMs)
+        assertEquals(TrialMedian(null, 0), none.acceptedTokens)
+    }
+
+    @Test fun acceptedMediansRequireCommandEvidenceWhenSelectedAndStayWithinExecutor() {
+        val other = trial.copy(identity = TrialExecutor("api", "b", "B"),
+            work = work.copy(durationMs = 50, tokens = ChatTokens(20)))
+        val noCommand = trial.copy(work = work.copy(tools = ChatTools(0, 0, emptyList()), durationMs = 2))
+        val attempts = listOf(trial, other, noCommand)
+        val (first, second) = agentSeries(attempts, emptyList(), true)
+        assertEquals(TrialMedian(400, 1), first.acceptedDurationMs)
+        assertEquals(TrialMedian(50, 1), second.acceptedDurationMs)
+        assertEquals(second.tokens, second.acceptedTokens)
+        val relaxed = agentSeries(attempts, emptyList(), false).first()
+        assertEquals(TrialMedian(201, 2), relaxed.acceptedDurationMs)
+        assertEquals(relaxed.tokens, relaxed.acceptedTokens)
+    }
+
     @Test fun seriesRequiresExactPromptAndUsesCompleteMeasurementsWithoutOverflow() {
         kotlin.test.assertFailsWith<IllegalArgumentException> {
             agentSeries(listOf(trial, trial.copy(prompt = "Build ")), emptyList(), false)

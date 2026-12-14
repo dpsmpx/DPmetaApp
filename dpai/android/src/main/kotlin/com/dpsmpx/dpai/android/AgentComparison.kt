@@ -131,6 +131,10 @@ internal fun AgentComparison(project: ProjectId, session: SessionScreen?, chatKe
             Text(stringResource(R.string.agent_series, row.attempts, row.completed, row.completionUnknown,
                 row.accepted, row.inconclusive))
             Text(stringResource(R.string.agent_medians, metric(row.durationMs), metric(row.tokens)))
+            if (row.accepted in 1 until row.attempts) {
+                Text(stringResource(R.string.agent_accepted_medians,
+                    metric(row.acceptedDurationMs), metric(row.acceptedTokens)))
+            }
             if (row.decisionSamples > 0) Text(stringResource(R.string.agent_decisions,
                 row.approved, row.declined, row.unanswered, row.decisionSamples))
             if (row.pollSamples > 0) Text(stringResource(R.string.agent_polls, row.polls, row.answered, row.pollSamples))

@@ -23,6 +23,8 @@ data class AgentSeries(
     val unanswered: Long,
     val durationMs: TrialMedian,
     val tokens: TrialMedian,
+    val acceptedDurationMs: TrialMedian,
+    val acceptedTokens: TrialMedian,
 )
 
 /** Одна и та же задача, все попытки, включая прерванные. Пропуски не заменяются нулями. */
@@ -30,24 +32,40 @@ fun agentSeries(trials: List<AgentTrial>, required: List<String>, requireCommand
     val prompt = trials.firstOrNull()?.prompt ?: return emptyList()
     require(prompt.isNotBlank() && trials.all { it.prompt == prompt })
     return trials.groupBy { it.identity }.map { (executor, group) ->
-        val scores = group.map { it.evaluate(required, requireCommand) }
+        var inconclusive = 0
+        val accepted = group.filter {
+            val score = it.evaluate(required, requireCommand)
+            if (score.unknown > 0 && score.passed + score.unknown == score.total) inconclusive++
+            score.passed == score.total
+        }
+        // Короткое прерывание не должно снижать медиану времени принятых ответов.
+        val duration = group.durationMedian()
+        val tokens = group.tokenMedian()
+        val allAccepted = accepted.size == group.size
         val polls = group.mapNotNull { it.poll }
         val decisions = group.mapNotNull { it.decisions }
         AgentSeries(
             executor, group.size, group.count { it.finished == true }, group.count { it.finished == null },
-            accepted = scores.count { it.passed == it.total },
-            inconclusive = scores.count { it.unknown > 0 && it.passed + it.unknown == it.total },
+            accepted = accepted.size,
+            inconclusive = inconclusive,
             polls = polls.count { it != TrialPoll.NONE }, answered = polls.count { it == TrialPoll.ANSWERED },
             pollSamples = polls.size,
             decisionSamples = decisions.size,
             approved = decisions.sumOf { it.approved.toLong() },
             declined = decisions.sumOf { it.declined.toLong() },
             unanswered = decisions.sumOf { it.unanswered.toLong() },
-            durationMs = median(group.mapNotNull { it.work?.durationMs }),
-            tokens = median(group.mapNotNull { it.work?.tokens?.takeUnless { usage -> usage.incomplete }?.known }),
+            durationMs = duration,
+            tokens = tokens,
+            acceptedDurationMs = if (allAccepted) duration else accepted.durationMedian(),
+            acceptedTokens = if (allAccepted) tokens else accepted.tokenMedian(),
         )
     }
 }
+
+private fun List<AgentTrial>.durationMedian() = median(mapNotNull { it.work?.durationMs })
+
+private fun List<AgentTrial>.tokenMedian() =
+    median(mapNotNull { it.work?.tokens?.takeUnless { usage -> usage.incomplete }?.known })
 
 private fun median(values: List<Long>): TrialMedian {
     if (values.isEmpty()) return TrialMedian(null, 0)
