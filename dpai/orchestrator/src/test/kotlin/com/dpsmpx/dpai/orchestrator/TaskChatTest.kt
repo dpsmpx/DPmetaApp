@@ -46,6 +46,26 @@ class TaskChatTest {
     }
 
     @Test
+    fun requestLinksValidateRolesOrderAndBatchSize() {
+        val source = ids.next(IdKinds.SESSION)
+        val target = ids.next(IdKinds.SESSION)
+        val link = ChatRequestLink(ids.next(IdKinds.HANDOFF), 0, 2)
+        val launch = TaskChat.entry(Timestamp(2), ChatRole.EVENT, "старт", target).copy(request = link)
+        val first = TaskChat.entry(Timestamp(1), ChatRole.USER, "A", source).copy(request = link.copy(part = 1))
+        val second = first.copy(text = "B", request = link.copy(part = 2))
+        val batch = listOf(first, second, launch)
+        assertEquals(batch, TaskChat.fromJson(TaskChat.toJson(batch)).valueOrNull())
+        val parts = batch.take(2).map { it.request!! to it.text }
+        assertEquals("A\n\nB", link.prompt(parts))
+        assertEquals(null, link.prompt(parts.reversed()))
+        assertEquals(null, link.prompt(parts + parts))
+        assertEquals(null, link.copy(handoff = ids.next(IdKinds.HANDOFF)).prompt(parts))
+        for (bad in listOf(launch.copy(session = null), first.copy(request = link), launch.copy(request = first.request),
+            launch.copy(request = link.copy(count = QueuedMessages.MAX + 1)), second.copy(request = link.copy(part = 3))))
+            assertIs<Outcome.Failure>(TaskChat.fromJson(TaskChat.toJson(listOf(bad))))
+    }
+
+    @Test
     fun terminalStatusRequiresSessionAndWorkAndIsNeverInferredForOldEntries() {
         val session = ids.next(IdKinds.SESSION)
         val event = TaskChat.entry(Timestamp(5), ChatRole.EVENT, "COMPLETED", session)
@@ -53,12 +73,15 @@ class TaskChatTest {
         val old = TaskChat.toJson(listOf(event))
         val v4 = JsonObject(old.fields + ("version" to com.dpsmpx.dpai.core.serialization.JsonNumber.of(4L)))
         assertEquals(listOf(event), TaskChat.fromJson(v4).valueOrNull())
+        val completed = event.copy(turnStatus = TurnStatus.COMPLETED)
+        val v5 = JsonObject(TaskChat.toJson(listOf(completed)).fields +
+            ("version" to com.dpsmpx.dpai.core.serialization.JsonNumber.of(5L)))
+        assertEquals(listOf(completed), TaskChat.fromJson(v5).valueOrNull())
         val results = TurnStatus.entries.map { event.copy(turnStatus = it) }
         assertEquals(results, TaskChat.fromJson(TaskChat.toJson(results)).valueOrNull())
-        val done = event.copy(turnStatus = TurnStatus.COMPLETED)
-        for (invalid in listOf(done.copy(role = ChatRole.ASSISTANT), done.copy(session = null), done.copy(work = null)))
+        for (invalid in listOf(completed.copy(role = ChatRole.ASSISTANT), completed.copy(session = null), completed.copy(work = null)))
             assertIs<Outcome.Failure>(TaskChat.fromJson(TaskChat.toJson(listOf(invalid))))
-        val invalid = CanonicalJson.write(TaskChat.toJson(listOf(done))).replace("COMPLETED", "MAYBE")
+        val invalid = CanonicalJson.write(TaskChat.toJson(listOf(completed))).replace("COMPLETED", "MAYBE")
         assertIs<Outcome.Failure>(TaskChat.fromJson(JsonParser().parse(invalid).valueOrNull() as JsonObject))
     }
 

@@ -40,6 +40,8 @@ import com.dpsmpx.dpai.sessions.PromptMode
 import com.dpsmpx.dpai.tasks.TaskPolicy
 import com.dpsmpx.dpai.ui.Screens
 import com.dpsmpx.dpai.ui.TrialPoll
+import com.dpsmpx.dpai.ui.cliTaskTrials
+import com.dpsmpx.dpai.ui.taskChat
 import com.dpsmpx.dpai.ui.cliTrials
 import com.dpsmpx.dpai.verification.VerificationProfile
 import com.dpsmpx.dpai.verification.Verifier
@@ -64,6 +66,8 @@ class SessionCommandsTest {
 
     private val clock = ManualClock()
     private val ids = IdGenerator(clock, RandomSource.seeded(342))
+    // Перезапуск контроллера не должен выдавать повторно первый UUID провайдера.
+    private val providerIds = RandomSource.seeded(344)
     private val host = MockAgentHost(clock, IdGenerator(clock, RandomSource.seeded(343)))
     private val targets = List(1) { TargetSlot(ids.next(IdKinds.TARGET), emptySet(), maxSessions = 2) }
     private val login = AuthStatus(true, AuthStatus.CLAUDE_AI, AuthStatus.FIRST_PARTY, AuthStatus.fingerprint("org", "a@example.org"), "max")
@@ -85,7 +89,7 @@ class SessionCommandsTest {
         val runner = MockRunner.create(clock, RandomSource.seeded(clock.now().epochMillis), host) { _, _ -> scenario }
         val profile = VerificationProfile(project, mapOf(VerifyLevel.NORMAL to listOf(VerifyStep("ок", listOf("ok")))))
         val o = Orchestrator(
-            clock, ids, RandomSource.seeded(344), journal, runner, ProjectConfig(project, null, dir.toString(), profile), targets, null,
+            clock, ids, providerIds, journal, runner, ProjectConfig(project, null, dir.toString(), profile), targets, null,
             Verifier({ _, _, _ -> Outcome.success(Completed(0, emptyList(), emptyList())) }, clock), accounts,
             documents = DocumentStore(vfs, "docs"),
         )
@@ -186,12 +190,76 @@ class SessionCommandsTest {
         advance(o, runner, 3)
         val second = sessionsOf(o, t).last()
         assertTrue(second.id != first.id)
+        val timeline = taskChat(o, t, first.id, clock.now())
+        assertEquals(listOf("задача\n\nцель", "добавь ещё одну проверку"), cliTaskTrials(timeline).map { it.prompt })
+        assertEquals("добавь ещё одну проверку", cliTrials(taskChat(o, t, second.id, clock.now()), "CLI").single().prompt)
+        assertEquals(1, timeline.count { it.mine && it.text == "добавь ещё одну проверку" })
         assertEquals(first.provider, second.provider, "новый ход той же сессии провайдера (--resume)")
         assertEquals("haiku", second.usage.lastPrompt?.model)
         assertEquals("low", second.usage.lastPrompt?.effort)
         assertTrue(o.lastContext(t)!!.sources.any { "добавь ещё одну проверку" in it.content }, "текст запроса — в контексте хода")
         assertEquals(TaskState.DONE, o.tasks.tasks.getValue(t).state)
         assertEquals(DiagCode.OPERATION_NOT_ALLOWED, o.run(Command.SendToSession(first.id, "в старую")).diagnostics.single().code, "запрос — в последнюю сессию")
+    }
+
+    @Test
+    fun onlyTheLastExplicitHandoffIsComparedAfterRestart() {
+        val (o, runner) = boot()
+        val task = o.addTask("цель", "цель").valueOrNull()!!
+        advance(o, runner, 3)
+        val first = sessionsOf(o, task).single().id
+        for (text in listOf("первый", "второй"))
+            assertEquals(OperationStatus.SUCCEEDED, o.run(Command.SendToSession(first, text, fresh = true)).status)
+        val (restored, next) = boot()
+        advance(restored, next, 3)
+        val session = sessionsOf(restored, task).last()
+        assertEquals(2, sessionsOf(restored, task).size)
+        assertEquals(PromptMode.CHECKPOINT, session.usage.lastPrompt?.mode)
+        assertTrue(session.provider != sessionsOf(restored, task).first().provider)
+        val trials = cliTaskTrials(taskChat(boot().first, task, session.id, clock.now()))
+        assertEquals(listOf("цель", "второй"), trials.map { it.prompt })
+    }
+
+    @Test
+    fun oneTrialForTheWholeQueueWithDuplicatePartsAndNoWithdrawnText() {
+        scenario = MockScenario.SLOW_OUTPUT
+        val (o, runner) = boot()
+        val task = o.addTask("цель", "цель").valueOrNull()!!
+        o.tick()
+        val first = sessionsOf(o, task).single().id
+        val messages = listOf("первый", "повтор", "повтор")
+        for (text in messages + "удалить")
+            assertEquals(OperationStatus.SUCCEEDED, o.run(Command.SendToSession(first, text, afterCurrent = true)).status)
+        val revision = QueuedMessages.revision(o.queued(task))
+        assertEquals(OperationStatus.SUCCEEDED, o.run(Command.WithdrawQueuedMessage(first, revision, 3)).status)
+        scenario = MockScenario.SUCCESS
+        advance(o, runner, 5)
+        val restored = boot().first
+        val last = sessionsOf(restored, task).last().id
+        assertTrue(last != first)
+        val lines = taskChat(restored, task, last, clock.now())
+        assertEquals(listOf("цель") + messages, lines.filter { it.mine }.map { it.text })
+        val prompt = messages.joinToString("\n\n")
+        assertEquals(listOf("цель", prompt), cliTaskTrials(lines).map { it.prompt })
+        assertEquals(prompt, cliTrials(lines, "CLI").single().prompt)
+        val tail = lines.dropWhile { it.request?.part != 2 }
+        assertTrue(cliTaskTrials(tail).isEmpty(), "часть очереди выпала из ленты")
+        val missing = lines.filterNot { it.request?.part == 2 }
+        assertEquals(listOf("цель"), cliTaskTrials(missing).map { it.prompt })
+    }
+
+    @Test
+    fun redactedMessageCannotBeComparedAsTheOriginalPrompt() {
+        val (o, runner) = boot()
+        val task = o.addTask("цель", "цель").valueOrNull()!!
+        advance(o, runner, 3)
+        val first = sessionsOf(o, task).single().id
+        val secret = "sk-ant-" + "api03-" + "A".repeat(40)
+        assertEquals(OperationStatus.SUCCEEDED, o.run(Command.SendToSession(first, "текст $secret")).status)
+        advance(o, runner, 3)
+        val lines = taskChat(o, task, sessionsOf(o, task).last().id, clock.now())
+        assertTrue(lines.none { secret in it.text })
+        assertEquals(listOf("цель"), cliTaskTrials(lines).map { it.prompt })
     }
 
     @Test
@@ -204,6 +272,7 @@ class SessionCommandsTest {
         advance(o, runner, 3)
         val second = sessionsOf(o, t).last()
         assertTrue(first.provider != second.provider, "свежая сессия провайдера")
+        assertEquals(1, cliTaskTrials(taskChat(o, t, second.id, clock.now())).size, "без запроса нет новой попытки сравнения")
         assertEquals(PromptMode.CHECKPOINT, second.usage.lastPrompt?.mode)
     }
 

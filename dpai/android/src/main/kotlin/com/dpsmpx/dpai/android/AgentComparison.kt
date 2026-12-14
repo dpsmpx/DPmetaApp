@@ -30,7 +30,7 @@ import com.dpsmpx.dpai.ui.TrialExecutor
 import com.dpsmpx.dpai.ui.TrialMedian
 import com.dpsmpx.dpai.ui.TrialPoll
 import com.dpsmpx.dpai.ui.agentSeries
-import com.dpsmpx.dpai.ui.cliTrials
+import com.dpsmpx.dpai.ui.cliTaskTrials
 
 /** Только соседние запрос и ответ. В тексте запроса нет байтов изображения или PDF. */
 internal fun apiTrials(chat: Conversation): List<AgentTrial> = buildList {
@@ -83,7 +83,7 @@ private fun TaskActivity(model: DemoModel, project: ProjectId, session: SessionS
 internal fun AgentComparison(project: ProjectId, session: SessionScreen?, chatKey: String, model: DemoModel?) {
     // Фиксируем выборку до выхода из вкладки, чтобы новый ответ не смещал базовый ход.
     val groups = remember(project, chatKey) {
-        val cli = session?.takeIf { it.project == project }?.let { cliTrials(it.chat, "CLI · " + it.executor.title) }.orEmpty()
+        val cli = session?.takeIf { it.project == project }?.let { cliTaskTrials(it.chat) }.orEmpty()
         val api = ModelsStore.chats.value.filter { it.project == project }
             .sortedWith(compareByDescending<Conversation> { it.id.value == chatKey }.thenByDescending { it.updatedAt })
             .flatMap { apiTrials(it).asReversed() }

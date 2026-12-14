@@ -641,7 +641,7 @@ class LiveSystem(
             ?.let { Screens.duration(clock.now().epochMillis - it.epochMillis) }
         return base.copy(
             title = orchestrator.tasks.tasks[task]?.title,
-            chat = Screens.chat(Screens.chatEntries(orchestrator.chat(task), orchestrator.turnMessages(task), orchestrator.tasks.tasks[task]), id, clock.now()),
+            chat = taskChat(orchestrator, task, id, clock.now()),
             status = Screens.sessionStatus(record, orchestrator.tasks.tasks[task]?.state, running), workingFor = working,
             noSend = Screens.noSend(id, orchestrator.sessions, orchestrator.tasks),
             executor = record?.let { orchestrator.accounts.slots[it.slot]?.executor } ?: com.dpsmpx.dpai.core.ids.Executor.CLAUDE,

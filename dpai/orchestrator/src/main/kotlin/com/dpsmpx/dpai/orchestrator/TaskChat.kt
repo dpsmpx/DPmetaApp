@@ -38,7 +38,8 @@ enum class ChatRole {
 
 /** Запись ленты: [session] — в какой сессии (у цели задачи — нет). */
 data class ChatEntry(val at: Timestamp, val role: ChatRole, val text: String, val session: SessionId? = null, val work: ChatWork? = null,
-                     val poll: TaskPoll? = null, val turnStatus: TurnStatus? = null)
+                     val poll: TaskPoll? = null, val turnStatus: TurnStatus? = null,
+                     val request: ChatRequestLink? = null)
 
 /** Опрос принадлежит сессии записи и её исполнителю. */
 data class TaskPoll(val id: OperationId, val question: PollQuestion, val executor: Executor, val answer: String? = null) {
@@ -65,7 +66,7 @@ data class TaskPoll(val id: OperationId, val question: PollQuestion, val executo
 }
 
 /**
- * Лента чата задачи — документ `dpai.task-chat` v5 (D-59): все её сессии в
+ * Лента чата задачи — документ `dpai.task-chat` v6 (D-59): все её сессии в
  * одном пространстве по порядку — запросы человека, рассуждения и тексты
  * модели, события контура и сводки вызовов в итогах хода.
  * Текст — через редактор секретов (D-14), с пределом длины по роли;
@@ -73,7 +74,7 @@ data class TaskPoll(val id: OperationId, val question: PollQuestion, val executo
  */
 object TaskChat {
     const val FORMAT = "dpai.task-chat"
-    const val VERSION = 5
+    const val VERSION = 6
     private const val ORIGIN_FORMAT = "dpai.chat-tokens"
 
     fun origin(tokens: ChatTokens): JsonObject =
@@ -133,6 +134,7 @@ object TaskChat {
                         ).apply {
                             e.session?.let { put("session", JsonString(it.value)) }
                             e.work?.let { put("work", it.toJson()) }
+                            e.request?.let { put("request", it.toJson()) }
                             e.turnStatus?.let { put("turnStatus", JsonString(it.name)) }
                             e.poll?.let { put("poll", it.toJson()) }
                         },
@@ -161,10 +163,13 @@ object TaskChat {
                             d.error(DiagCode.VALUE_INVALID, "неверный итог хода или нет измерений сессии", "${r.path}.turnStatus")
                     }
                 }
+                val request = if (version < 6) null else r.optObj("request")?.let { ChatRequestLink.read(it, role) }
+                if (request != null && (session == null || work != null || text.isNullOrBlank()))
+                    d.error(DiagCode.VALUE_INVALID, "связь запроса требует сообщения или запуска сессии", "${r.path}.request")
                 if (poll != null && (role != ChatRole.ASSISTANT || session == null))
                     d.error(DiagCode.VALUE_INVALID, "опросу нужен ответ рабочей сессии", "${r.path}.poll")
                 r.finish()
-                if (at != null && role != null && text != null) ChatEntry(at, role, text, session, work, poll, status) else null
+                if (at != null && role != null && text != null) ChatEntry(at, role, text, session, work, poll, status, request) else null
             }
         }
         f.finish()

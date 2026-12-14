@@ -82,6 +82,12 @@ class AgentEvaluationTest {
         assertNull(result.finished)
     }
 
+    @Test fun inferredGoalCannotSupplyAMissingQuestion() {
+        val goal = ChatLine("исходная задача", "", mine = true, inferredGoal = true)
+        val lines = listOf(goal, ChatLine("OK", ""), ChatLine("", "", event = true, work = work))
+        assertTrue(cliTrials(lines, "CLI").isEmpty())
+    }
+
     @Test fun cliSeriesCountsOnlyConfirmedCompletionsAndKeepsLegacyTurnsUnknown() {
         val lines = listOf(TurnStatus.COMPLETED, TurnStatus.INCOMPLETE, TurnStatus.FAILED, null).flatMap {
             listOf(ChatLine("Build", "", mine = true), ChatLine("OK", ""),

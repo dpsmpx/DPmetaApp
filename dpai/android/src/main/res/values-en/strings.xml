@@ -637,7 +637,7 @@
     <string name="agent_continue_body">Resume the last task. Check progress first. Ask for clarification if context is missing. Do not repeat completed actions.</string>
     <string name="agent_revoke">Stop and revoke project access</string>
     <string name="agent_compare">Compare</string>
-    <string name="agent_compare_hint">Project API chats and the current CLI session. Only identical prompt text is compared. History and environment may differ. Select a baseline turn. Scores count passed checks and do not establish code correctness.</string>
+    <string name="agent_compare_hint">Project API chats and CLI work sessions for this task. Only identical prompt text is compared. History and environment may differ. Select a baseline turn. Scores count passed checks and do not establish code correctness.</string>
     <string name="agent_no_trials">No eligible text turns yet.</string>
     <string name="agent_choose_prompt">Select prompt · %1$d / %2$d</string>
     <string name="agent_search">Search prompts</string>

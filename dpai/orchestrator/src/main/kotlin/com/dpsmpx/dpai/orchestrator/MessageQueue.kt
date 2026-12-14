@@ -206,7 +206,9 @@ private fun Orchestrator.recordQueueDelivery(task: TaskId, session: SessionId, l
     val questions = list.mapIndexedNotNull { index, message ->
         if (index in echoes) null else TaskChat.entry(clock.now(), ChatRole.USER, message.text, session)
     }
-    say(task, questions + TaskChat.entry(clock.now(), ChatRole.EVENT, QueuedMessages.DELIVERED, session))
+    // Старые эхо-записи не дублируем и не выдаём неполный набор за переданный запрос.
+    val linked = if (echoes.isEmpty()) questions.linkRequest(handoffs.latest(task)) else questions
+    say(task, linked + TaskChat.entry(clock.now(), ChatRole.EVENT, QueuedMessages.DELIVERED, session))
 }
 
 /**
@@ -224,7 +226,7 @@ internal fun Orchestrator.deliverQueued(task: TaskId, session: SessionId, state:
         return
     }
     val text = list.joinToString("\n\n") { it.text }
-    val next = "запрос пользователя: $text"
+    val next = userAction(text)
     val merged = com.dpsmpx.dpai.contexts.CliFileBinding.merge(list.mapNotNull { it.fileBinding })
     val binding = merged.valueOrNull()
     val checked = if (merged is Outcome.Failure) merged else if (binding == null) Outcome.success(Unit) else {

@@ -83,7 +83,7 @@ internal fun Orchestrator.submitSessionTurn(session: SessionId, text: String?, m
         return Outcome.success(tasks.tasks.getValue(task).state)
     }
     val reason = if (fresh) HandoffReason.TURN_FINISHED else HandoffReason.MANUAL
-    val next = clean?.let { "запрос пользователя: $it" } ?: "продолжить работу в свежей сессии с этого места"
+    val next = clean?.let(::userAction) ?: "продолжить работу в свежей сессии с этого места"
     val queueDelivery = !echo && pendingMessages.isNotEmpty()
     // Снятие ручной паузы не должно опережать запись выбранного продолжения.
     val resumeHeld = documents != null && tasks.tasks.getValue(task).held
@@ -96,11 +96,13 @@ internal fun Orchestrator.submitSessionTurn(session: SessionId, text: String?, m
         }
     } else null
     reopenForTurn(task, beforeCommit = prepare)?.let { return it }
-    if (echo) clean?.let { say(task, ChatRole.USER, it, session) }
+    val handoff = if (prepare == null) writeHandoff(task, last.id, reason, next) else handoffs.latest(task)
+    if (echo && clean != null) {
+        val message = TaskChat.entry(clock.now(), ChatRole.USER, clean, session)
+        say(task, listOf(message).linkRequest(handoff))
+    }
     if (fresh) say(task, ChatRole.EVENT, "свежая сессия по запросу человека", session)
-    if (prepare != null) {
-        if (!last.terminal) completeHandoff(task, last.id)
-    } else if (!last.terminal) handOff(task, last.id, reason, next) else writeHandoff(task, last.id, reason, next)
+    if (!last.terminal) completeHandoff(task, last.id)
     if (requestedPolicy != null) {
         commitTasks(ok(tasksLogic.setPolicy(tasks, task, requestedPolicy, clock.now()), "модель запроса").orEmpty())
     }

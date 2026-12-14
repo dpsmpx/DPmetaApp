@@ -130,6 +130,10 @@ data class ChatLine(
     val work: com.dpsmpx.dpai.core.measure.ChatWork? = null,
     val poll: com.dpsmpx.dpai.orchestrator.TaskPoll? = null,
     val turnStatus: TurnStatus? = null,
+    val request: com.dpsmpx.dpai.orchestrator.ChatRequestLink? = null,
+    val session: SessionId? = null,
+    val cliExecutor: TrialExecutor? = null,
+    val inferredGoal: Boolean = false,
 )
 
 /** Действие человека с сессией (D-42, п. 3). */
@@ -265,6 +269,8 @@ object Screens {
         session: SessionId?,
         now: com.dpsmpx.dpai.core.clock.Timestamp,
         zone: java.time.ZoneId = com.dpsmpx.dpai.core.clock.DisplayZone.current,
+        recordedGoal: Boolean = true,
+        executorOf: ((SessionId) -> TrialExecutor?)? = null,
     ): List<ChatLine> {
         val today = java.time.Instant.ofEpochMilli(now.epochMillis).atZone(zone).toLocalDate()
         return entries.map { e ->
@@ -280,6 +286,10 @@ object Screens {
                 work = e.work,
                 poll = e.poll,
                 turnStatus = e.turnStatus,
+                request = e.request,
+                session = e.session,
+                inferredGoal = !recordedGoal && e.session == null && e.role == com.dpsmpx.dpai.orchestrator.ChatRole.USER,
+                cliExecutor = if (e.work != null) e.session?.let { executorOf?.invoke(it) } else null,
             )
         }
     }

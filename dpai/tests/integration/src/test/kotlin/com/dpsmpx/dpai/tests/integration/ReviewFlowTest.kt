@@ -55,6 +55,8 @@ import com.dpsmpx.dpai.tasks.ReviewRole
 import com.dpsmpx.dpai.tasks.ReviewVerdict
 import com.dpsmpx.dpai.tasks.TaskClass
 import com.dpsmpx.dpai.tasks.TaskPolicy
+import com.dpsmpx.dpai.ui.cliTaskTrials
+import com.dpsmpx.dpai.ui.taskChat
 import com.dpsmpx.dpai.verification.VerificationProfile
 import com.dpsmpx.dpai.verification.Verifier
 import com.dpsmpx.dpai.verification.VerifyLevel
@@ -272,6 +274,9 @@ class ReviewFlowTest {
         assertTrue("queued-after-pause" !in started[2].second.prompt)
         assertTrue("queued-after-pause" in started[3].second.prompt)
         assertTrue(started.none { "rejected-request" in it.second.prompt })
+        val comparisons = cliTaskTrials(taskChat(orchestrator, left, session, clock.now()))
+        assertEquals(listOf("resume-checkpoint", "queued-after-pause"), comparisons.takeLast(2).map { it.prompt })
+        assertTrue(comparisons.none { "rejected-request" in it.prompt })
         assertTrue(orchestrator.queued(left).isEmpty())
     }
 

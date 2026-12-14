@@ -17,6 +17,8 @@ import com.dpsmpx.dpai.orchestrator.commands.Command
 import com.dpsmpx.dpai.orchestrator.efficiency.EfficiencyPolicy
 import com.dpsmpx.dpai.tasks.Priority
 import com.dpsmpx.dpai.tasks.TaskPolicy
+import com.dpsmpx.dpai.ui.cliTaskTrials
+import com.dpsmpx.dpai.ui.taskChat
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -51,6 +53,26 @@ class ExecutorFallbackTest {
 
     private fun limitClaude(h: AccountsHook, s: AccountsState): AccountsState =
         Accounts.applyAll(s, h.logic.observeLimit(s, h.claudeSlot, LimitWindow.SESSION, LimitLevel.REACHED, h.now + 3.hours, h.now).valueOrNull()!!)
+
+    @Test
+    fun comparisonUsesTheReceivingSlotAfterAHandoff() {
+        val h = EfficiencyHarness(dir.resolve("handover"), EfficiencyPolicy(),
+            accountsHook = { k -> slot(k, k.state, Executor.CODEX, ".codex") })
+        val o = h.orchestrator
+        val prompt = "проверить README"
+        val t = o.addTask(prompt, prompt, Priority.NORMAL).valueOrNull()!!
+        h.run()
+        val first = h.starts.single().session
+        assertEquals(OperationStatus.SUCCEEDED, o.run(Command.SendToSession(first, prompt)).status)
+        assertEquals(OperationStatus.SUCCEEDED, o.run(Command.SetExecutor(t, Executor.CODEX)).status)
+        h.run()
+        assertEquals(listOf(Executor.CLAUDE, Executor.CODEX), h.starts.map { it.request.executor })
+        val trials = cliTaskTrials(taskChat(o, t, first, h.clock.now()))
+        assertEquals(listOf(prompt, prompt), trials.map { it.prompt })
+        assertTrue(Executor.CLAUDE.title in trials.first().executor)
+        assertTrue(Executor.CODEX.title in trials.last().executor)
+        assertTrue(trials.first().identity != trials.last().identity)
+    }
 
     @Test
     fun claudeAtLimitGoesToCodexWithItsFlags() {

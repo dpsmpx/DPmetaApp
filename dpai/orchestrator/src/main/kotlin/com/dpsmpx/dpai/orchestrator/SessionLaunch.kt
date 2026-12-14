@@ -256,9 +256,17 @@ internal fun Orchestrator.launch(task: TaskId, planned: ExecutionTargetId) {
         // Сессия могла умереть уже при старте (target недоступен): задача не должна остаться
         // RUNNING без живой сессии — реакция как при опросе (прогон выносливости 7 октября 2026).
         val after = sessions.sessions.getValue(session)
-        if (after.state != SessionState.RUNNING && after.state != SessionState.STARTING) react(task, session, after.state)
+        val started = after.state == SessionState.RUNNING || after.state == SessionState.STARTING
+        if (!started) react(task, session, after.state)
         else progress(task, NotificationCategory.PROGRESS, "Задача начата", "попытка $attempt · $slotName")
-        say(task, ChatRole.EVENT, "попытка $attempt · $slotName" + (switched?.let { " · передана с подписки у предела" } ?: ""), session)
+        val launch = TaskChat.entry(clock.now(), ChatRole.EVENT,
+            "попытка $attempt · $slotName" + (switched?.let { " · передана с подписки у предела" } ?: ""), session)
+        val received = if (started && poll == null && handoff != null && handoff.session == previous?.id &&
+            bundle.nextAction == handoff.nextAction) {
+            chat(task).lastOrNull { it.session == handoff.session && it.request?.handoff == handoff.id }
+                ?.request?.copy(part = 0)
+        } else null
+        say(task, listOf(launch.copy(request = received)))
         switched?.let { sw ->
             val from = accounts.subscriptions[sw.from]?.label ?: "прежняя подписка"
             val other = if (slotExec != t.policy.executor) " (исполнитель ${slotExec.title} вместо ${t.policy.executor.title}, D-100)" else ""
