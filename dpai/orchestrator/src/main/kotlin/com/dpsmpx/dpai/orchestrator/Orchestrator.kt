@@ -1321,7 +1321,7 @@ class Orchestrator(
                     com.dpsmpx.dpai.sessions.ChatPiece.Kind.TEXT -> ChatRole.ASSISTANT
                     com.dpsmpx.dpai.sessions.ChatPiece.Kind.FINISHED -> ChatRole.EVENT
                 }
-                TaskChat.entry(c.at, role, c.text, session).copy(work = c.work)
+                TaskChat.entry(c.at, role, c.text, session).copy(work = c.work, turnStatus = c.turnStatus)
             }
             val final = step.turns.lastOrNull()?.text
             val executor = accounts.slots[after.slot]?.executor

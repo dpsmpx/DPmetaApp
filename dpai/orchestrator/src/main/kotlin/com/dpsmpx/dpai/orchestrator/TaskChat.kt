@@ -19,6 +19,7 @@ import com.dpsmpx.dpai.core.serialization.JsonNumber
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.core.serialization.JsonValue
+import com.dpsmpx.dpai.execution.claude.TurnStatus
 
 /** Чья запись ленты чата (D-59). */
 enum class ChatRole {
@@ -37,7 +38,7 @@ enum class ChatRole {
 
 /** Запись ленты: [session] — в какой сессии (у цели задачи — нет). */
 data class ChatEntry(val at: Timestamp, val role: ChatRole, val text: String, val session: SessionId? = null, val work: ChatWork? = null,
-                     val poll: TaskPoll? = null)
+                     val poll: TaskPoll? = null, val turnStatus: TurnStatus? = null)
 
 /** Опрос принадлежит сессии записи и её исполнителю. */
 data class TaskPoll(val id: OperationId, val question: PollQuestion, val executor: Executor, val answer: String? = null) {
@@ -64,7 +65,7 @@ data class TaskPoll(val id: OperationId, val question: PollQuestion, val executo
 }
 
 /**
- * Лента чата задачи — документ `dpai.task-chat` v4 (D-59): все её сессии в
+ * Лента чата задачи — документ `dpai.task-chat` v5 (D-59): все её сессии в
  * одном пространстве по порядку — запросы человека, рассуждения и тексты
  * модели, события контура и сводки вызовов в итогах хода.
  * Текст — через редактор секретов (D-14), с пределом длины по роли;
@@ -72,7 +73,7 @@ data class TaskPoll(val id: OperationId, val question: PollQuestion, val executo
  */
 object TaskChat {
     const val FORMAT = "dpai.task-chat"
-    const val VERSION = 4
+    const val VERSION = 5
     private const val ORIGIN_FORMAT = "dpai.chat-tokens"
 
     fun origin(tokens: ChatTokens): JsonObject =
@@ -132,6 +133,7 @@ object TaskChat {
                         ).apply {
                             e.session?.let { put("session", JsonString(it.value)) }
                             e.work?.let { put("work", it.toJson()) }
+                            e.turnStatus?.let { put("turnStatus", JsonString(it.name)) }
                             e.poll?.let { put("poll", it.toJson()) }
                         },
                     )
@@ -153,10 +155,16 @@ object TaskChat {
                 val session = r.optString("session")?.let { IdKinds.SESSION.parse(it).valueOrNull() }
                 val work = if (version >= 2) r.optObj("work")?.let(ChatWork::read) else null
                 val poll = if (version >= 3) r.optObj("poll")?.let(TaskPoll::read) else null
+                val status = if (version < 5) null else r.optString("turnStatus")?.let { name ->
+                    TurnStatus.entries.firstOrNull { it.name == name }.also {
+                        if (it == null || role != ChatRole.EVENT || session == null || work == null)
+                            d.error(DiagCode.VALUE_INVALID, "неверный итог хода или нет измерений сессии", "${r.path}.turnStatus")
+                    }
+                }
                 if (poll != null && (role != ChatRole.ASSISTANT || session == null))
                     d.error(DiagCode.VALUE_INVALID, "опросу нужен ответ рабочей сессии", "${r.path}.poll")
                 r.finish()
-                if (at != null && role != null && text != null) ChatEntry(at, role, text, session, work, poll) else null
+                if (at != null && role != null && text != null) ChatEntry(at, role, text, session, work, poll, status) else null
             }
         }
         f.finish()

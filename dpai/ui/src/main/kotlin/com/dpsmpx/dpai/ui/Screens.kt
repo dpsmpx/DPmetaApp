@@ -7,6 +7,7 @@ import com.dpsmpx.dpai.core.ids.TaskId
 import com.dpsmpx.dpai.core.measure.Measure
 import com.dpsmpx.dpai.core.state.TaskState
 import com.dpsmpx.dpai.core.text.Words
+import com.dpsmpx.dpai.execution.claude.TurnStatus
 import com.dpsmpx.dpai.monitoring.DashboardView
 import com.dpsmpx.dpai.monitoring.DisplayState
 import com.dpsmpx.dpai.monitoring.SelfDiagnosis
@@ -128,6 +129,7 @@ data class ChatLine(
     val assistantSession: SessionId? = null,
     val work: com.dpsmpx.dpai.core.measure.ChatWork? = null,
     val poll: com.dpsmpx.dpai.orchestrator.TaskPoll? = null,
+    val turnStatus: TurnStatus? = null,
 )
 
 /** Действие человека с сессией (D-42, п. 3). */
@@ -277,6 +279,7 @@ object Screens {
                 assistantSession = e.session.takeIf { e.role == com.dpsmpx.dpai.orchestrator.ChatRole.ASSISTANT },
                 work = e.work,
                 poll = e.poll,
+                turnStatus = e.turnStatus,
             )
         }
     }

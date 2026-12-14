@@ -194,7 +194,7 @@ class SessionDriver(private val sessions: Sessions, private val runner: ClaudeRu
                     val usage = t.usage
                     chat += ChatPiece(ChatPiece.Kind.FINISHED, "", now, com.dpsmpx.dpai.core.measure.ChatWork(
                         usage.chatTokens(), usage.durationMs.orNull()?.takeIf { it >= 0 }, t.chatTools,
-                    ))
+                    ), turnStatus = t.status)
                     emit(
                         listOf(
                             SessionEvent.TurnUsage(id, u.turn, t.usage.recorded(), now),

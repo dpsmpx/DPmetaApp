@@ -2,12 +2,20 @@ package com.dpsmpx.dpai.ui
 
 import com.dpsmpx.dpai.contexts.ContextMode
 import com.dpsmpx.dpai.contexts.ContextProfile
+import com.dpsmpx.dpai.core.chat.PollQuestion
+import com.dpsmpx.dpai.core.clock.ManualClock
+import com.dpsmpx.dpai.core.clock.RandomSource
+import com.dpsmpx.dpai.core.ids.Executor
+import com.dpsmpx.dpai.core.ids.IdGenerator
+import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.measure.ChatTokens
 import com.dpsmpx.dpai.core.measure.ChatToolCall
 import com.dpsmpx.dpai.core.measure.ChatToolState
 import com.dpsmpx.dpai.core.measure.ChatTools
 import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.execution.claude.TurnStatus
+import com.dpsmpx.dpai.orchestrator.TaskPoll
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -72,6 +80,37 @@ class AgentEvaluationTest {
         assertEquals("OK!", result.answer)
         assertTrue(result.work == work)
         assertNull(result.finished)
+    }
+
+    @Test fun cliSeriesCountsOnlyConfirmedCompletionsAndKeepsLegacyTurnsUnknown() {
+        val lines = listOf(TurnStatus.COMPLETED, TurnStatus.INCOMPLETE, TurnStatus.FAILED, null).flatMap {
+            listOf(ChatLine("Build", "", mine = true), ChatLine("OK", ""),
+                ChatLine("COMPLETED", "", event = true, work = work, turnStatus = it))
+        }
+        val trials = cliTrials(lines, "CLI")
+        val result = agentSeries(trials, listOf("OK"), true).single()
+        assertEquals(4, result.attempts)
+        assertEquals(1, result.completed)
+        assertEquals(1, result.completionUnknown)
+        assertEquals(1, result.accepted)
+        assertEquals(1, result.inconclusive)
+        assertEquals(3, result.pollSamples)
+    }
+
+    @Test fun separatePollCardDoesNotCloseTheTaskOrLeakIntoTheNextTrial() {
+        val ids = IdGenerator(ManualClock(), RandomSource.seeded(49))
+        val poll = TaskPoll(ids.next(IdKinds.OPERATION), PollQuestion("Which?", listOf("A", "B"), false), Executor.CODEX)
+        val question = ChatLine("Build", "", mine = true)
+        val finish = ChatLine("", "", event = true, work = work, turnStatus = TurnStatus.COMPLETED)
+        val card = ChatLine("", "", poll = poll)
+        val answer = ChatLine("OK", "")
+        val lines = listOf(question, answer, finish, card, question, answer, finish, card.copy(here = false))
+        val trials = cliTrials(lines, "CLI")
+        assertEquals(listOf(TrialPoll.OPEN, TrialPoll.NONE), trials.map { it.poll })
+        assertEquals(listOf(false, true), trials.map { it.finished })
+        val old = cliTrials(listOf(question, card.copy(poll = poll.copy(answer = "B")), finish.copy(turnStatus = null)), "CLI").single()
+        assertEquals(TrialPoll.ANSWERED, old.poll)
+        assertEquals(false, old.finished)
     }
 
     @Test fun seriesKeepsFailuresAndSeparatesUnknownEvidenceFromFailures() {

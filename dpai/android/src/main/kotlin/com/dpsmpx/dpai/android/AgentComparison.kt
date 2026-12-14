@@ -133,7 +133,7 @@ internal fun AgentComparison(project: ProjectId, session: SessionScreen?, chatKe
             Text(stringResource(R.string.agent_medians, metric(row.durationMs), metric(row.tokens)))
             if (row.decisionSamples > 0) Text(stringResource(R.string.agent_decisions,
                 row.approved, row.declined, row.unanswered, row.decisionSamples))
-            if (row.pollSamples > 0) Text(stringResource(R.string.agent_polls, row.polls, row.answered))
+            if (row.pollSamples > 0) Text(stringResource(R.string.agent_polls, row.polls, row.answered, row.pollSamples))
         }
         if (shown < series.size) TextButton(onClick = { shown += 6 }) { Text(stringResource(R.string.agent_more)) }
     }
@@ -156,6 +156,9 @@ internal fun AgentComparison(project: ProjectId, session: SessionScreen?, chatKe
             metric(tokens?.known, delta?.tokens, tokens?.incomplete == true)))
         Text(stringResource(R.string.agent_details, mark(score.completed), mark(score.nonempty), mark(score.toolsClean)),
             style = MaterialTheme.typography.bodySmall)
+        if (trial.poll == TrialPoll.OPEN || trial.poll == TrialPoll.ANSWERED)
+            Text(stringResource(if (trial.poll == TrialPoll.OPEN) R.string.agent_poll_open else R.string.agent_poll_answered),
+                style = MaterialTheme.typography.bodySmall)
         trial.decisions?.let {
             Text(stringResource(R.string.agent_decisions, it.approved, it.declined, it.unanswered, 1),
                 style = MaterialTheme.typography.bodySmall)

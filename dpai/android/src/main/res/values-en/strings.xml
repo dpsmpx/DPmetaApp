@@ -652,7 +652,9 @@
     <string name="agent_activity_unknown">No activity recorded for this task yet</string>
     <string name="agent_activity_unavailable">Task activity could not be read</string>
     <string name="agent_decisions">Permissions · approved %1$d · declined %2$d · unanswered %3$d (turns measured %4$d)</string>
-    <string name="agent_polls">Polls %1$d · answered by user %2$d</string>
+    <string name="agent_polls">Polls %1$d · answered by user %2$d (turns measured %3$d)</string>
+    <string name="agent_poll_open">Model asked a question · no answer</string>
+    <string name="agent_poll_answered">Model asked a question · user answered</string>
     <string name="agent_quality">Passed %1$d of %2$d · unknown %3$d</string>
     <string name="agent_metrics">Time (ms) %1$s · tokens %2$s</string>
     <string name="agent_details">Completed %1$s · text %2$s · tools without errors %3$s</string>

@@ -12,6 +12,7 @@ import com.dpsmpx.dpai.core.ids.TaskId
 import com.dpsmpx.dpai.core.state.HeartbeatThresholds
 import com.dpsmpx.dpai.core.state.SessionLifecycle
 import com.dpsmpx.dpai.core.state.SessionState
+import com.dpsmpx.dpai.execution.claude.TurnStatus
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
@@ -217,6 +218,7 @@ data class LiveTurn(val text: String?, val tool: String?, val target: String?, v
  * как пришёл; редактирование секретов и обрезка — при записи в ленту.
  */
 data class ChatPiece(val kind: Kind, val text: String, val at: com.dpsmpx.dpai.core.clock.Timestamp,
-                     val work: com.dpsmpx.dpai.core.measure.ChatWork? = null) {
+                     val work: com.dpsmpx.dpai.core.measure.ChatWork? = null,
+                     val turnStatus: TurnStatus? = null) {
     enum class Kind { THINKING, TEXT, FINISHED }
 }

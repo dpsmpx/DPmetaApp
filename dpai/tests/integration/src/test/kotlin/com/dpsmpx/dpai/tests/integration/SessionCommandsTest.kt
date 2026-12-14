@@ -38,6 +38,9 @@ import com.dpsmpx.dpai.storage.vfs.NioVfs
 import com.dpsmpx.dpai.tasks.Priority
 import com.dpsmpx.dpai.sessions.PromptMode
 import com.dpsmpx.dpai.tasks.TaskPolicy
+import com.dpsmpx.dpai.ui.Screens
+import com.dpsmpx.dpai.ui.TrialPoll
+import com.dpsmpx.dpai.ui.cliTrials
 import com.dpsmpx.dpai.verification.VerificationProfile
 import com.dpsmpx.dpai.verification.Verifier
 import com.dpsmpx.dpai.verification.VerifyLevel
@@ -122,6 +125,9 @@ class SessionCommandsTest {
         assertEquals(1, sessionsOf(o, t).size, "очередь ждёт опрос")
 
         val (restored, _) = boot()
+        fun trial(system: Orchestrator) = cliTrials(Screens.chat(system.chat(t), origin.id, clock.now()), "CLI").single()
+        assertEquals(false, trial(restored).finished)
+        assertEquals(TrialPoll.OPEN, trial(restored).poll)
         assertEquals(id, restored.openPoll(origin.id))
         assertEquals(DiagCode.REQUEST_ANSWER_INVALID, restored.run(Command.AnswerChatPoll(origin.id, id, 9, null)).diagnostics.single().code)
         assertEquals(OperationStatus.SUCCEEDED, restored.run(Command.AnswerChatPoll(origin.id, id, 1, null)).status)
@@ -132,6 +138,8 @@ class SessionCommandsTest {
 
         scenario = MockScenario.SLOW_OUTPUT
         val (resumed, _) = boot()
+        assertEquals(TrialPoll.ANSWERED, trial(resumed).poll)
+        assertEquals(false, trial(resumed).finished)
         assertEquals(OperationStatus.SUCCEEDED, resumed.run(Command.SetSlotEnabled(requireNotNull(origin.slot), false)).status)
         resumed.tick()
         assertEquals(1, sessionsOf(resumed, t).size, "ответ ждёт исходный слот")
@@ -558,6 +566,10 @@ class SessionCommandsTest {
         val (second, _) = boot()
         assertEquals(first, second.turnMessages(t), "итоги ходов пережили перезапуск")
         assertEquals(work, second.chat(t).mapNotNull { it.work }.single())
+        val session = sessionsOf(second, t).single().id
+        val result = cliTrials(Screens.chat(second.chat(t), session, clock.now()), "CLI").single()
+        assertEquals(true, result.finished)
+        assertEquals(TrialPoll.NONE, result.poll)
         assertEquals(o.chatTokens(t), second.chatTokens(t))
     }
 }

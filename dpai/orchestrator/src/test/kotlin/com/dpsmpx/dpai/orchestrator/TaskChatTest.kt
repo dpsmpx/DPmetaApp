@@ -14,6 +14,7 @@ import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.CanonicalJson
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonParser
+import com.dpsmpx.dpai.execution.claude.TurnStatus
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -42,6 +43,23 @@ class TaskChatTest {
         val back = TaskChat.fromJson(JsonParser().parse(CanonicalJson.write(TaskChat.toJson(list))).valueOrNull() as JsonObject)
         assertEquals(list, back.valueOrNull())
         assertIs<Outcome.Failure>(TaskChat.fromJson(JsonParser().parse("""{"format":"dpai.task-chat","version":${TaskChat.VERSION + 1},"entries":[]}""").valueOrNull() as JsonObject))
+    }
+
+    @Test
+    fun terminalStatusRequiresSessionAndWorkAndIsNeverInferredForOldEntries() {
+        val session = ids.next(IdKinds.SESSION)
+        val event = TaskChat.entry(Timestamp(5), ChatRole.EVENT, "COMPLETED", session)
+            .copy(work = ChatWork(ChatTokens(20), 1000))
+        val old = TaskChat.toJson(listOf(event))
+        val v4 = JsonObject(old.fields + ("version" to com.dpsmpx.dpai.core.serialization.JsonNumber.of(4L)))
+        assertEquals(listOf(event), TaskChat.fromJson(v4).valueOrNull())
+        val results = TurnStatus.entries.map { event.copy(turnStatus = it) }
+        assertEquals(results, TaskChat.fromJson(TaskChat.toJson(results)).valueOrNull())
+        val done = event.copy(turnStatus = TurnStatus.COMPLETED)
+        for (invalid in listOf(done.copy(role = ChatRole.ASSISTANT), done.copy(session = null), done.copy(work = null)))
+            assertIs<Outcome.Failure>(TaskChat.fromJson(TaskChat.toJson(listOf(invalid))))
+        val invalid = CanonicalJson.write(TaskChat.toJson(listOf(done))).replace("COMPLETED", "MAYBE")
+        assertIs<Outcome.Failure>(TaskChat.fromJson(JsonParser().parse(invalid).valueOrNull() as JsonObject))
     }
 
     @Test
