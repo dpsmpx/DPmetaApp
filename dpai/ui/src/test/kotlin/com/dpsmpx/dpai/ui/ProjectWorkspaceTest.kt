@@ -35,6 +35,36 @@ class ProjectWorkspaceTest {
         ProjectWorkspaceView.of(p, listOf(target), ready, listOf(task), trees = tree?.let { mapOf(task.id to it) }.orEmpty())
 
     @Test
+    fun editorCountsOnlyChangedBytesSavedToTheCurrentFreeTaskTree() {
+        val lock = ReentrantLock()
+        var current = view()
+        val gate = WorkspaceWriteGate(lock) { current }
+        val location = current.location(task.id)!!
+        var changes = 0
+        fun save(bytes: ByteArray?, where: WorkspaceLocation = location) =
+            gate.saveEditorText(project, where, byteArrayOf(1), {
+                assertTrue(lock.isHeldByCurrentThread)
+                if (bytes == null) Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.STORAGE_IO_FAILED, "нет места")
+                else Outcome.success(bytes)
+            }) { id, worktree ->
+                assertTrue(lock.isHeldByCurrentThread)
+                assertEquals(task.id, id)
+                assertEquals(tree.id, worktree)
+                changes++
+            }
+        assertIs<Outcome.Success<*>>(save(byteArrayOf(2)))
+        assertEquals(1, changes)
+        assertIs<Outcome.Success<*>>(save(byteArrayOf(1)))
+        assertIs<Outcome.Success<*>>(save(byteArrayOf(2), current.main))
+        assertIs<Outcome.Failure>(save(null))
+        current = view(tree.copy(owner = ids.next(IdKinds.SESSION)))
+        assertIs<Outcome.Failure>(save(byteArrayOf(2)))
+        current = view(tree.copy(id = ids.next(IdKinds.WORKTREE)))
+        assertIs<Outcome.Failure>(save(byteArrayOf(2)))
+        assertEquals(1, changes)
+    }
+
+    @Test
     fun manualPauseAllowsReadButRefusesAnyWorkspaceWrite() {
         val v = view().copy(paused = true)
         assertIs<Outcome.Success<Unit>>(v.allow(project, v.main, false))

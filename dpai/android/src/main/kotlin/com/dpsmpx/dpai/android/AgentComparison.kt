@@ -8,6 +8,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -16,6 +17,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.dpsmpx.dpai.core.ids.ProjectId
+import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.orchestrator.Intervention
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.dpsmpx.dpai.providers.ChatRole
 import com.dpsmpx.dpai.providers.Conversation
 import com.dpsmpx.dpai.providers.EntryStatus
@@ -52,7 +57,30 @@ internal fun apiTrials(chat: Conversation): List<AgentTrial> = buildList {
 }
 
 @Composable
-internal fun AgentComparison(project: ProjectId, session: SessionScreen?, chatKey: String) {
+private fun TaskActivity(model: DemoModel, project: ProjectId, session: SessionScreen) {
+    val task = session.task ?: return
+    var snapshot by remember(model, project, task, session.session) {
+        mutableStateOf<Outcome<Map<Intervention, Long>?>?>(null)
+    }
+    LaunchedEffect(model, project, task, session.session) {
+        snapshot = withContext(Dispatchers.IO) { model.interventions(project, task, session.session) }
+    }
+    val summary = when (val read = snapshot) {
+        null -> return
+        is Outcome.Failure -> stringResource(R.string.agent_activity_unavailable)
+        is Outcome.Success -> read.value?.let { counts ->
+            stringResource(R.string.agent_task_activity, counts.getValue(Intervention.FILE_EDIT),
+                counts.getValue(Intervention.PAUSE), counts.getValue(Intervention.RESUME),
+                counts.getValue(Intervention.TRANSFER), counts.getValue(Intervention.QUEUE),
+                counts.getValue(Intervention.WITHDRAW), counts.getValue(Intervention.POLL_REPLY))
+        } ?: stringResource(R.string.agent_activity_unknown)
+    }
+    Text(summary, style = MaterialTheme.typography.bodySmall)
+    HorizontalDivider()
+}
+
+@Composable
+internal fun AgentComparison(project: ProjectId, session: SessionScreen?, chatKey: String, model: DemoModel?) {
     // Фиксируем выборку до выхода из вкладки, чтобы новый ответ не смещал базовый ход.
     val groups = remember(project, chatKey) {
         val cli = session?.takeIf { it.project == project }?.let { cliTrials(it.chat, "CLI · " + it.executor.title) }.orEmpty()
@@ -61,6 +89,7 @@ internal fun AgentComparison(project: ProjectId, session: SessionScreen?, chatKe
             .flatMap { apiTrials(it).asReversed() }
         (cli.asReversed() + api).groupBy { it.prompt }.values.sortedByDescending { it.size }
     }
+    if (model != null && session != null && session.project == project) TaskActivity(model, project, session)
     Text(stringResource(R.string.agent_compare_hint), style = MaterialTheme.typography.bodySmall)
     if (groups.isEmpty()) {
         Text(stringResource(R.string.agent_no_trials))

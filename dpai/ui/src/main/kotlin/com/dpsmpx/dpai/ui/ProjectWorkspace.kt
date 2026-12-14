@@ -104,6 +104,16 @@ object WorkspacePaths {
 
 /** Свежая проверка и действие под одним замком с запуском ИИ, без ожидания занятого такта (D-132). */
 class WorkspaceWriteGate(private val lock: ReentrantLock, private val current: () -> ProjectWorkspaceView?) {
+    /** Запись и учёт изменения относятся к одному и тому же свободному дереву. */
+    fun saveEditorText(project: ProjectEntry, location: WorkspaceLocation, original: ByteArray,
+        action: () -> Outcome<ByteArray>, onChange: (TaskId, WorktreeId) -> Unit): Outcome<ByteArray> =
+        perform(project, location) {
+            action().also { saved ->
+                if (saved is Outcome.Success && location.task != null && location.tree != null &&
+                    !original.contentEquals(saved.value)) onChange(location.task, location.tree)
+            }
+        }
+
     fun <T> perform(project: ProjectEntry, location: WorkspaceLocation, recoveringEdit: Boolean = false, action: () -> Outcome<T>): Outcome<T> {
         if (!lock.tryLock()) return Outcome.failure(DiagCode.WORKTREE_OWNED, "контроллер занят; повторите действие")
         return try {

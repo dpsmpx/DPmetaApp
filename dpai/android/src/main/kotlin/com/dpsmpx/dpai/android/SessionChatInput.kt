@@ -55,7 +55,7 @@ internal fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: andro
     val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val attachments = rememberChatAttachments(screen.session.value, com.dpsmpx.dpai.notifications.UserRequest.MAX_TEXT,
         screen.task?.let { task -> { ChatProjectFiles.session(app, model, screen.session, task) } }, allowProjectReferences = true,
-        session = screen, agentModel = model.takeUnless { com.dpsmpx.dpai.ui.SessionAction.STOP in screen.actions },
+        session = screen, agentModel = model,
         copyDevice = screen.task?.let { task -> { place, file, existing, cancelled ->
             place.importDevice(app, model, screen.session, task, file, existing, cancelled)
         } })

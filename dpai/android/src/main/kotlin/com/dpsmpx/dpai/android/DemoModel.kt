@@ -15,6 +15,9 @@ import com.dpsmpx.dpai.core.operation.OperationResult
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.result.map
 import com.dpsmpx.dpai.core.result.then
+import com.dpsmpx.dpai.orchestrator.Intervention
+import com.dpsmpx.dpai.orchestrator.recordEditorChange
+import com.dpsmpx.dpai.orchestrator.taskInterventions
 import com.dpsmpx.dpai.notifications.Notification
 import com.dpsmpx.dpai.notifications.NotificationDecision
 import com.dpsmpx.dpai.notifications.RequestAnswer
@@ -882,6 +885,19 @@ class DemoModel(
                 "truncated" to com.dpsmpx.dpai.core.serialization.JsonBool(result.value.truncated),
                 "freshVerification" to com.dpsmpx.dpai.core.serialization.JsonBool(false))) }
         }
+    }
+
+    internal fun saveEditorText(p: ProjectEntry, location: com.dpsmpx.dpai.ui.WorkspaceLocation, original: ByteArray,
+        action: () -> Outcome<ByteArray>) = workspaceWriteGate.saveEditorText(p, location, original, action) { task, tree ->
+        contours[p.project]?.orchestrator?.recordEditorChange(task, tree)
+    }
+
+    internal fun interventions(project: com.dpsmpx.dpai.core.ids.ProjectId, task: TaskId, session: SessionId):
+        Outcome<Map<Intervention, Long>?> = lock.withLock {
+        val o = contours[project]?.orchestrator
+        if (o == null || o.projectConfig.project != project || o.sessions.sessions[session]?.task != task)
+            return@withLock Outcome.failure(DiagCode.STATE_CONFLICT, "контур задачи изменён")
+        o.taskInterventions(task)
     }
 
     /** Сверка идентичности и локальное действие под замком, общим с запуском хода. Не для UI-потока. */

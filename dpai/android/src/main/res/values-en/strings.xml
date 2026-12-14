@@ -648,6 +648,9 @@
     <string name="agent_baseline"> · baseline</string>
     <string name="agent_series">Attempts %1$d · completed %2$d (unknown %3$d)\nAll checks passed %4$d · inconclusive %5$d</string>
     <string name="agent_medians">Median · ms %1$s · tokens %2$s</string>
+    <string name="agent_task_activity">Task activity since tracking began\nEditor changes saved %1$d · pauses %2$d · resumes %3$d · transfers %4$d\nMessages queued %5$d · withdrawn %6$d · poll replies %7$d</string>
+    <string name="agent_activity_unknown">No activity recorded for this task yet</string>
+    <string name="agent_activity_unavailable">Task activity could not be read</string>
     <string name="agent_decisions">Permissions · approved %1$d · declined %2$d · unanswered %3$d (turns measured %4$d)</string>
     <string name="agent_polls">Polls %1$d · answered by user %2$d</string>
     <string name="agent_quality">Passed %1$d of %2$d · unknown %3$d</string>

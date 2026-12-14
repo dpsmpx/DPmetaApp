@@ -35,6 +35,9 @@ import com.dpsmpx.dpai.execution.process.ProcessSpec
 import com.dpsmpx.dpai.execution.process.run
 import com.dpsmpx.dpai.git.GitCommands
 import com.dpsmpx.dpai.git.Repository
+import com.dpsmpx.dpai.orchestrator.Intervention
+import com.dpsmpx.dpai.orchestrator.taskInterventions
+import com.dpsmpx.dpai.orchestrator.recordEditorChange
 import com.dpsmpx.dpai.orchestrator.Orchestrator
 import com.dpsmpx.dpai.orchestrator.ProjectConfig
 import com.dpsmpx.dpai.orchestrator.TargetSlot
@@ -218,6 +221,8 @@ class ReviewFlowTest {
         assertTrue(a.path != b.path)
         val session = assertNotNull(a.owner)
         val peer = assertNotNull(b.owner)
+        orchestrator.recordEditorChange(left, a.id) // дерево занято
+        assertNull(orchestrator.taskInterventions(left).valueOrNull())
         File(a.path, "left").appendText("once")
         File(b.path, "right").appendText("once")
         runner.advance(session)
@@ -241,6 +246,9 @@ class ReviewFlowTest {
             assertEquals(2, started.size)
             assertEquals(emptyList(), orchestrator.invariants())
         }
+        orchestrator.recordEditorChange(left, b.id) // чужое дерево
+        File(a.path, "left").appendText(" manual")
+        orchestrator.recordEditorChange(left, a.id)
         refuse = true
         val rejected = orchestrator.run(Command.SendToSession(session, "rejected-request"))
         assertEquals(DiagCode.STORAGE_IO_FAILED, rejected.diagnostics.single().code)
@@ -249,11 +257,14 @@ class ReviewFlowTest {
         refuse = false
         assertEquals(OperationStatus.SUCCEEDED, orchestrator.run(Command.SendToSession(session, "resume-checkpoint")).status)
         restart()
+        assertEquals(mapOf(Intervention.FILE_EDIT to 1L, Intervention.QUEUE to 1L, Intervention.RESUME to 1L),
+            orchestrator.taskInterventions(left).valueOrNull()!!.filterValues { it != 0L })
+        assertNull(orchestrator.taskInterventions(right).valueOrNull())
         assertEquals("запрос пользователя: resume-checkpoint", orchestrator.handoffs.latest(left)?.nextAction)
         runUntilQuiet()
         assertEquals(TaskState.DONE, task(left).state)
         assertEquals(TaskState.DONE, task(right).state)
-        assertEquals("once", File(a.path, "left").readText())
+        assertEquals("once manual", File(a.path, "left").readText())
         assertEquals("once", File(b.path, "right").readText())
         assertEquals(1, started.count { it.first == peer })
         assertEquals(4, started.size, "два исходных хода, продолжение и одно сообщение из очереди")

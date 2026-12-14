@@ -534,13 +534,15 @@ private fun FileView(p: Place, path: String, onBrowse: () -> Unit, onNext: (Bool
 }
 
 @Composable
-internal fun TreeFileView(tree: FileTree, treeKey: String, path: String, readOnly: Boolean = false, guestPath: String? = null, onBrowse: (() -> Unit)? = null, onNext: (Boolean) -> Unit = {}, onActions: (EditorCallbacks) -> Unit = {}, guestRoot: String? = null, editorRootKey: String = treeKey, runGuard: () -> Outcome<Unit> = { Outcome.success(Unit) }, onOpen: ((String, Int) -> Unit)? = null, onAi: ((EditorAiRequest) -> Unit)? = null, onClose: () -> Unit) {
-    androidx.compose.runtime.key(treeKey, path) { TreeFileContent(tree, treeKey, path, readOnly, guestPath, guestRoot, editorRootKey, runGuard, onBrowse, onNext, onActions, onOpen, onAi, onClose) }
+internal fun TreeFileView(tree: FileTree, treeKey: String, path: String, readOnly: Boolean = false, guestPath: String? = null, onBrowse: (() -> Unit)? = null, onNext: (Boolean) -> Unit = {}, onActions: (EditorCallbacks) -> Unit = {}, guestRoot: String? = null, editorRootKey: String = treeKey, runGuard: () -> Outcome<Unit> = { Outcome.success(Unit) }, onOpen: ((String, Int) -> Unit)? = null, onAi: ((EditorAiRequest) -> Unit)? = null,
+    saveText: ((ByteArray, String) -> Outcome<ByteArray>)? = null, onClose: () -> Unit) {
+    androidx.compose.runtime.key(treeKey, path) { TreeFileContent(tree, treeKey, path, readOnly, guestPath, guestRoot, editorRootKey, runGuard, onBrowse, onNext, onActions, onOpen, onAi, saveText, onClose) }
 }
 
 @Composable
 private fun TreeFileContent(tree: FileTree, treeKey: String, path: String, readOnly: Boolean, guestPath: String?, guestRoot: String?, editorRootKey: String,
-    runGuard: () -> Outcome<Unit>, onBrowse: (() -> Unit)?, onNext: (Boolean) -> Unit, onActions: (EditorCallbacks) -> Unit, onOpen: ((String, Int) -> Unit)?, onAi: ((EditorAiRequest) -> Unit)?, onClose: () -> Unit) {
+    runGuard: () -> Outcome<Unit>, onBrowse: (() -> Unit)?, onNext: (Boolean) -> Unit, onActions: (EditorCallbacks) -> Unit, onOpen: ((String, Int) -> Unit)?, onAi: ((EditorAiRequest) -> Unit)?,
+    saveText: ((ByteArray, String) -> Outcome<ByteArray>)?, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
@@ -579,7 +581,9 @@ private fun TreeFileContent(tree: FileTree, treeKey: String, path: String, readO
         saving = true
         val content = current.editor.text
         return try {
-            when (val result = withContext(Dispatchers.IO) { com.dpsmpx.dpai.files.TextFileEdit.save(tree, path, current.original, content) }) {
+            when (val result = withContext(Dispatchers.IO) {
+                saveText?.invoke(current.original, content) ?: com.dpsmpx.dpai.files.TextFileEdit.save(tree, path, current.original, content)
+            }) {
                 is Outcome.Failure -> { issue("Не сохранено: ${result.errors.first().message}"); false }
                 is Outcome.Success -> {
                     text = content; original = result.value

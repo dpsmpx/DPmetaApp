@@ -433,6 +433,11 @@ private fun WorkspaceFiles(model: DemoModel, view: ProjectWorkspaceView, locatio
             androidx.compose.runtime.CompositionLocalProvider(LocalProjectEdits provides if (pc) null else editPlace, LocalPcPreview provides if (pc) PcPreviewPlace(model, target, location.path, view.project, location) { model.workspaceAccess(view.project, location, true) { Outcome.success(Unit) } } else null) {
                 androidx.compose.runtime.key(refresh) { TreeFileView(tree, "workspace:${location.key}", path, readOnly, guestPath = if (pc) null else "${location.path.trimEnd('/')}/$path",
                     onBrowse = { openFiles.finishedBrowse(path) }, onNext = openFiles::next, onActions = { openFiles.ready(path, it) }, guestRoot = if (pc) null else location.path.trimEnd('/').ifEmpty { "/" }, editorRootKey = location.key,
+                    saveText = if (location.task == null) null else { original, content ->
+                        model.saveEditorText(view.project, location, original) {
+                            com.dpsmpx.dpai.files.TextFileEdit.save(tree, path, original, content)
+                        }
+                    },
                     runGuard = { model.workspaceAccess(view.project, location, true) { Outcome.success(Unit) } }, onOpen = openFiles::openAt, onAi = onAi) { openFiles.close(path) } }
             }
         } else if (searching) {

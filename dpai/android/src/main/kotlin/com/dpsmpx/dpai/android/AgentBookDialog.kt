@@ -195,7 +195,7 @@ internal fun AgentBookDialog(state: ChatFileAttachments, model: DemoModel?, chat
                         Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             when (tab) {
-                                4 -> AgentComparison(target.project.project, session, chatKey)
+                                4 -> AgentComparison(target.project.project, session, chatKey, model)
                                 0 -> AgentPlanEditor(book, selected, ::complete, proofDrafts, { id, proof ->
                                     proofDrafts = proofDrafts + (id to proof)
                                 }, {
@@ -253,7 +253,8 @@ internal fun AgentBookDialog(state: ChatFileAttachments, model: DemoModel?, chat
                                     }
                                     packet?.errors?.firstOrNull()?.let { DiagnosticText(it.message) }
                                     if (selected.step != null && packet is Outcome.Success) {
-                                        if (model == null) Text(stringResource(R.string.agent_stop_first))
+                                        if (model == null || session?.actions?.contains(com.dpsmpx.dpai.ui.SessionAction.STOP) == true)
+                                            Text(stringResource(R.string.agent_stop_first))
                                         else AgentTransfer(model, target) { transfer -> save(false, transfer) }
                                     }
                                 }

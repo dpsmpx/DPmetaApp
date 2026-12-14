@@ -1761,6 +1761,7 @@ class Orchestrator(
             }
             return OperationResult.record(prior.operation, provenance, ids, clock, outcome)
         }
+        val action = intervention(command)
         val result: OperationResult<*> = when (command) {
             is Command.AnswerRequest -> answer(command.uri, command.text, command.by, command.channel)
             is Command.Delivered -> OperationResult.record(command.operation, provenance, ids, clock, delivered(command.request, command.channel))
@@ -1859,6 +1860,8 @@ class Orchestrator(
             write(recorder.operationEnvelopes(listOf(rec)))
             operations = OperationsProjection.applyRecord(operations, rec)
         }
+        if (action != null && result.status != com.dpsmpx.dpai.core.operation.OperationStatus.FAILED)
+            recordIntervention(action.first, action.second)
         return result
     }
 

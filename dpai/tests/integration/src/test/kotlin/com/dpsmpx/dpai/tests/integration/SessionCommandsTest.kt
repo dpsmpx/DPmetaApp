@@ -21,6 +21,8 @@ import com.dpsmpx.dpai.execution.agent.MockAgentHost
 import com.dpsmpx.dpai.execution.claude.MockRunner
 import com.dpsmpx.dpai.execution.claude.MockScenario
 import com.dpsmpx.dpai.execution.process.Completed
+import com.dpsmpx.dpai.orchestrator.Intervention
+import com.dpsmpx.dpai.orchestrator.taskInterventions
 import com.dpsmpx.dpai.orchestrator.Orchestrator
 import com.dpsmpx.dpai.orchestrator.ChatRole
 import com.dpsmpx.dpai.orchestrator.ProjectConfig
@@ -124,6 +126,7 @@ class SessionCommandsTest {
         assertEquals(DiagCode.REQUEST_ANSWER_INVALID, restored.run(Command.AnswerChatPoll(origin.id, id, 9, null)).diagnostics.single().code)
         assertEquals(OperationStatus.SUCCEEDED, restored.run(Command.AnswerChatPoll(origin.id, id, 1, null)).status)
         assertEquals(DiagCode.REQUEST_NOT_PENDING, restored.run(Command.AnswerChatPoll(origin.id, id, 0, null)).diagnostics.single().code)
+        assertEquals(1L, restored.taskInterventions(t).valueOrNull()!!.getValue(Intervention.POLL_REPLY))
         assertEquals("Тесты", restored.chat(t).single { it.poll?.id == id }.poll?.answer)
         assertEquals(listOf("отложенный запрос"), restored.queued(t).map { it.text })
 
@@ -477,6 +480,30 @@ class SessionCommandsTest {
     }
 
     @Test
+    fun activityIgnoresReplayAndNoOpsAndNeverReplacesACorruptSummary() {
+        val (o, _) = boot()
+        val task = o.addTask("секрет", "описание").valueOrNull()!!
+        assertEquals(Outcome.success(null), o.taskInterventions(task))
+        val pause = Command.Hold(task, key = "test.pause")
+        assertEquals(OperationStatus.SUCCEEDED, o.run(pause).status)
+        assertEquals(OperationStatus.SUCCEEDED, o.run(Command.Resume(task)).status)
+        o.run(Command.Resume(task))
+        assertEquals(OperationStatus.SUCCEEDED, o.run(pause).status)
+        assertFalse(o.tasks.tasks.getValue(task).held)
+        repeat(2) { assertEquals(OperationStatus.SUCCEEDED, o.run(Command.MoveTask(task, targets.first().id)).status) }
+        val counts = o.taskInterventions(task).valueOrNull()!!
+        assertEquals(mapOf(Intervention.PAUSE to 1L, Intervention.RESUME to 1L, Intervention.TRANSFER to 1L),
+            counts.filterValues { it != 0L })
+        val file = dir.resolve("docs").resolve("interventions-${task.value.lowercase()}").toFile()
+        assertFalse(file.readText().contains("секрет"))
+        file.writeText("broken")
+        assertEquals(DiagCode.STORAGE_CORRUPTED, o.taskInterventions(task).diagnostics.single().code)
+        assertEquals(OperationStatus.SUCCEEDED, o.run(Command.Hold(task)).status)
+        assertTrue(o.tasks.tasks.getValue(task).held)
+        assertEquals("broken", file.readText())
+    }
+
+    @Test
     fun runningTurnCanBeStoppedAndContinued() {
         scenario = MockScenario.SLOW_OUTPUT
         val (o, runner) = boot()
@@ -510,6 +537,9 @@ class SessionCommandsTest {
         advance(o, runner, 3)
         assertEquals(s.provider, sessionsOf(o, t).last().provider)
         assertEquals(TaskState.DONE, o.tasks.tasks.getValue(t).state)
+        val counts = boot().first.taskInterventions(t).valueOrNull()!!
+        assertEquals(mapOf(Intervention.PAUSE to 1L, Intervention.QUEUE to 1L,
+            Intervention.RESUME to 1L, Intervention.WITHDRAW to 1L), counts.filterValues { it != 0L })
     }
 
     /** Итоги ходов задачи (D-42) — в документе задачи: целиком и после перезапуска. */
