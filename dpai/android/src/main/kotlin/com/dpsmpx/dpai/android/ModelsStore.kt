@@ -5,7 +5,6 @@ import android.content.Context
 import androidx.core.content.edit
 import com.dpsmpx.dpai.accounts.ApiProfile
 import com.dpsmpx.dpai.accounts.ApiProfileBook
-import com.dpsmpx.dpai.accounts.ProviderKind
 import com.dpsmpx.dpai.accounts.Routine
 import com.dpsmpx.dpai.accounts.RoutineBook
 import com.dpsmpx.dpai.core.clock.Clock
@@ -24,34 +23,26 @@ import com.dpsmpx.dpai.ui.ProjectEntry
 import com.dpsmpx.dpai.ui.TargetBook
 import com.dpsmpx.dpai.ui.TargetEntry
 import com.dpsmpx.dpai.core.measure.ChatTools
-import com.dpsmpx.dpai.core.measure.ChatToolState
 import com.dpsmpx.dpai.core.measure.ChatTokens
-import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
-import com.dpsmpx.dpai.core.result.map
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.text.Words
 import com.dpsmpx.dpai.providers.AIProvider
 import com.dpsmpx.dpai.accounts.AiAdmission
 import com.dpsmpx.dpai.accounts.AiModelRef
-import com.dpsmpx.dpai.providers.ApiChatFallback
 import com.dpsmpx.dpai.providers.ApiChatOptions
 import com.dpsmpx.dpai.providers.Cancel
 import com.dpsmpx.dpai.providers.ChatEntry
 import com.dpsmpx.dpai.providers.ChatHandoff
 import com.dpsmpx.dpai.providers.ChatMessage
 import com.dpsmpx.dpai.core.chat.ChatPoll
-import com.dpsmpx.dpai.providers.ChatReply
-import com.dpsmpx.dpai.providers.ChatRequest
 import com.dpsmpx.dpai.providers.ChatRole
 import com.dpsmpx.dpai.providers.Conversation
 import com.dpsmpx.dpai.providers.EntryStatus
 import com.dpsmpx.dpai.providers.ModelInfo
-import com.dpsmpx.dpai.core.chat.PollQuestion
 import com.dpsmpx.dpai.providers.Providers
 import com.dpsmpx.dpai.providers.RoutineClient
 import com.dpsmpx.dpai.providers.RoutineFired
-import com.dpsmpx.dpai.providers.StopKind
 import com.dpsmpx.dpai.storage.document.DocumentStore
 import com.dpsmpx.dpai.storage.vfs.NioVfs
 import kotlinx.coroutines.CoroutineScope
@@ -79,8 +70,6 @@ object ModelsStore {
 
     /** Ответ, который идёт сейчас: текст до сих пор и отмена. */
     data class Running(val text: String, val cancel: Cancel, val model: String, val tools: ChatTools? = null, val handover: String? = null)
-
-    private data class ChatAttempt(val profile: ApiProfile, val options: ApiChatOptions, val provider: AIProvider)
 
     private lateinit var app: Context
     private var docs: DocumentStore? = null
@@ -524,7 +513,7 @@ object ModelsStore {
     }
 
     @Synchronized
-    private fun nextChatAttempt(conv: Conversation, from: AiModelRef, revision: String, cancel: Cancel, message: ApiChatSubmission): ChatAttempt? {
+    private fun nextChatAttempt(conv: Conversation, from: AiModelRef, revision: String, cancel: Cancel, message: ApiChatSubmission): ApiChatAttempt? {
         val gate = AiAdmission.global
         val policy = gate.snapshot().policy ?: return null
         if (policy.revision != revision || cancel.cancelled || chatFullAccess(conv.id)) return null
@@ -539,7 +528,7 @@ object ModelsStore {
             if (LocalModel.isOwn(app, profile) && !LocalModel.usable(profile)) continue
             val options = ApiChatOptions.select(profile, model, null).valueOrNull() ?: continue
             if (gate.check(candidate) is Outcome.Failure) return null
-            return ChatAttempt(profile, options, provider(profile))
+            return ApiChatAttempt(profile, options, provider(profile))
         }
         return null
     }
@@ -681,12 +670,9 @@ object ModelsStore {
         val conversationId = conv.id
         val profile = message.profile
         val text = message.text
-        val image = message.image
-        val pdf = message.pdf
         ApiChatOptions.attachmentFailure(profile, options.model, message.images, message.pdfs)?.let { return it.errors.first().message }
         val checked = message.checkProjectAttachments { ChatProjectFiles.api(app, it) }
         if (checked is Outcome.Failure) return checked.errors.first().message
-        val handoverRevision = message.handoverRevision
         val modelRef = AiModelRef.api(profile, options.model)
         val admission = AiAdmission.global.check(modelRef)
         if (admission is Outcome.Failure) return admission.errors.first().message
@@ -700,7 +686,7 @@ object ModelsStore {
         }
         val access = chatAccess(conversationId)
         val textScope = if (!access.files) conv.project?.let { access.scope(it.value) } else null
-        val initial = ChatAttempt(profile, options, provider(profile))
+        val initial = ApiChatAttempt(profile, options, provider(profile))
         val attachmentNote = (message.images.map { app.getString(R.string.chat_image_sent, it.name) } +
             message.pdfs.map { app.getString(R.string.chat_pdf_sent, it.name) }).joinToString("\n").ifEmpty { null }
         val receipts = mutableListOf<com.dpsmpx.dpai.providers.ChatImageReceipt>()
@@ -727,144 +713,36 @@ object ModelsStore {
         val cancel = Cancel()
         runningFlow.update { it + (conversationId to Running("", cancel, model = options.model)) }
         scope.launch {
-            val started = Clock.SYSTEM.monotonicNanos()
-            var measured = ChatTokens()
-            val activity = ChatTools.Recorder(Clock.SYSTEM)
-            val decisions = EnvironmentApprovalBroker.Turn()
-            val owner = EnvironmentApprovalBroker.chat(conversationId.value)
-            val recordUsage: (Long?, Long?) -> Unit = { input, output -> measured += ChatTokens.of(input, output) }
-            val sb = StringBuilder()
-            val onText: (String) -> Unit = { piece ->
-                sb.append(piece)
-                runningFlow.update { m -> m[conversationId]?.let { m + (conversationId to it.copy(text = sb.toString())) } ?: m }
-            }
-            var contextScope: String? = textScope
-            var contextSources = emptyMap<String, String?>()
-            var contextCommit: String? = null
-            var toolsStarted = false
-            fun runAttempt(attempt: ChatAttempt, expectedRevision: String? = null): Outcome<ChatReply> = runCatching {
-                val selectedProvider = attempt.provider
-                val choice = attempt.options
-                fun authorize(): Outcome<Unit> = when {
-                    cancel.cancelled -> Outcome.failure(DiagCode.CANCELLED_BY_USER, "ответ прерван")
-                    expectedRevision != null && AiAdmission.global.snapshot().revision != expectedRevision ->
-                        Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "список разрешённых моделей изменён")
-                    (expectedRevision != null || pollReply) && attempt.profile !in profileFlow.value ->
-                        Outcome.failure(DiagCode.STATE_CONFLICT, "профиль запроса изменился")
-                    pollReply -> AiAdmission.global.check(modelRef)
-                    else -> message.checkProjectAttachments { ChatProjectFiles.api(app, it) }
-                }
-                val ready = authorize()
-                if (ready is Outcome.Failure) return@runCatching ready
-                val project = withUser.project.takeIf { access.files }
-                if (project == null) {
-                    val history = withUser.context(textScope)
-                    val request = ChatRequest(choice.model, history, PollQuestion.prompt, attempt.profile.maxOutputTokens,
-                        effort = choice.effort, beforeSend = ::authorize, image = image, pdf = pdf,
-                        additionalImages = message.additionalImages, additionalPdfs = message.additionalPdfs)
-                    // Некоторые шаблоны llama.cpp и OpenAI-совместимые модели принимают только user/assistant.
-                    val compatible = if (attempt.profile.kind == ProviderKind.OPENAI_COMPATIBLE && history.lastOrNull()?.role == ChatRole.USER) {
-                        val prompt = ChatMessage(ChatRole.USER, "${PollQuestion.prompt}\n\nUser message:\n$text")
-                        request.copy(messages = history.dropLast(1) + prompt, system = null)
-                    } else request
-                    selectedProvider.chat(compatible, cancel, onText)
-                } else when (val opened = ApiProjectRuntime.open(app, project, owner)) {
-                    is Outcome.Failure -> opened
-                    is Outcome.Success -> {
-                        val tools = selectedProvider as? com.dpsmpx.dpai.providers.ToolChat
-                        if (tools == null) Outcome.failure(DiagCode.UNSUPPORTED, "провайдер не поддерживает проектные инструменты")
-                        else opened.value.use { session ->
-                            if (session.chatAccess != access || pending?.workspace?.let(session::matches) == false) {
-                                return@use Outcome.failure(DiagCode.STATE_CONFLICT, "проект или профиль контекста изменились")
-                            }
-                            val visualTokens = ApiChatOptions.estimatedAttachmentTokens(attempt.profile, ChatRequest(choice.model, emptyList(), image = image, pdf = pdf,
-                                additionalImages = message.additionalImages, additionalPdfs = message.additionalPdfs))
-                            val prepared = when (val r = session.prepare(withUser, text, cancel, visualTokens)) {
-                                is Outcome.Failure -> return@use r
-                                is Outcome.Success -> r.value
-                            }
-                            synchronized<Unit>(this@ModelsStore) {
-                                val latest = chatFlow.value.firstOrNull { it.id == conversationId }
-                                if (latest?.entries?.lastOrNull()?.role == ChatRole.USER) upsert(latest.copy(entries = latest.entries.dropLast(1) + latest.entries.last().copy(contextScope = session.contextScope, contextCommit = session.evidenceCommit)))
-                            }
-                            val answer = tools.chatWithTools(ChatRequest(choice.model, prepared.first, prepared.second, attempt.profile.maxOutputTokens,
-                                effort = choice.effort,
-                                inputBudget = com.dpsmpx.dpai.providers.ContextInputBudget(session.contextProfile.maxChars, session.contextProfile.maxTokens),
-                                onToolRoundUsage = recordUsage,
-                                failedToolRoundLimit = 3,
-                                image = image,
-                                pdf = pdf,
-                                additionalImages = message.additionalImages,
-                                additionalPdfs = message.additionalPdfs,
-                                continuationScope = "${conversationId.value}:${session.contextScope}",
-                                beforeSend = { when (val allowed = authorize()) { is Outcome.Failure -> allowed; is Outcome.Success -> session.authorizeContext() } }),
-                                session.tools, cancel, onText) { call ->
-                                toolsStarted = true
-                                val command = ApiProjectRuntime.isCommand(call)
-                                val purpose = if (command) "Выполнение команды в окружении проекта"
-                                    else session.tools.firstOrNull { it.name == call.name }?.description
-                                val observed = activity.begin(call.name, purpose, command)
-                                val result = try {
-                                    EnvironmentApprovalBroker.shared.observe(owner, decisions) { session.run(call, cancel) }
-                                } catch (failure: RuntimeException) {
-                                    activity.finish(observed, ChatToolState.FAILED)
-                                    throw failure
-                                }
-                                val state = when {
-                                    result.isError && cancel.cancelled -> ChatToolState.STOPPED
-                                    result.isError -> ChatToolState.FAILED
-                                    else -> ChatToolState.FINISHED
-                                }
-                                activity.finish(observed, state, result.text.toByteArray(Charsets.UTF_8).size.toLong(), result.exitCode)
-                                val summary = activity.snapshot(maxRows = 20)
-                                runningFlow.update { m -> m[conversationId]?.let { m + (conversationId to it.copy(tools = summary)) } ?: m }
-                                result
-                            }
-                            contextScope = session.evidenceScope
-                            contextSources = session.evidenceSources
-                            contextCommit = session.evidenceCommit
-                            when (val valid = session.validateEvidence()) {
-                                is Outcome.Failure -> valid
-                                is Outcome.Success -> answer.map { reply ->
-                                    if (session.evidenceScope == session.contextScope && !cancel.cancelled) reply else reply.copy(deepSeekTurn = null)
-                                }
-                            }
+            val result = ApiChatTurn.execute(withUser, message, initial, access, textScope, cancel, pending, pollReply,
+                ApiChatTurn.Environment(
+                    clock = Clock.SYSTEM,
+                    admission = AiAdmission.global,
+                    profiles = { profileFlow.value },
+                    projectFiles = { ChatProjectFiles.api(app, it) },
+                    openProject = { project, owner -> ApiProjectRuntime.open(app, project, owner) },
+                    nextAttempt = ::nextChatAttempt,
+                    handoverText = { first, next -> app.getString(R.string.chat_handover_used, first.options.model, next.profile.name, next.options.model) },
+                    createPoll = { conversation, attempt, question ->
+                        ChatPoll(ids.next(IdKinds.OPERATION), question, attempt.profile.id, pollBinding(conversation, attempt.profile), attempt.options.effort)
+                    },
+                ),
+                ApiChatTurn.Observers(
+                    text = { text -> runningFlow.update { m -> m[conversationId]?.let { m + (conversationId to it.copy(text = text)) } ?: m } },
+                    tools = { summary -> runningFlow.update { m -> m[conversationId]?.let { m + (conversationId to it.copy(tools = summary)) } ?: m } },
+                    context = { contextScope, contextCommit ->
+                        synchronized<Unit>(this@ModelsStore) {
+                            val latest = chatFlow.value.firstOrNull { it.id == conversationId }
+                            if (latest?.entries?.lastOrNull()?.role == ChatRole.USER)
+                                upsert(latest.copy(entries = latest.entries.dropLast(1) + latest.entries.last().copy(contextScope = contextScope, contextCommit = contextCommit)))
                         }
-                    }
-                }
-            }.getOrElse { e -> Outcome.failure(DiagCode.INTERNAL_ERROR, "сбой: ${e.javaClass.simpleName}", attempt.profile.kind.key) }
-            val first = runAttempt(initial, pending?.policyRevision)
-            val next = if (handoverRevision != null && first is Outcome.Failure &&
-                ApiChatFallback.canRetry(first, sb.isNotEmpty(), toolsStarted)) {
-                nextChatAttempt(withUser, modelRef, handoverRevision, cancel, message)
-            } else null
-            var handover: String? = null
-            val r = if (next == null) first else {
-                handover = app.getString(R.string.chat_handover_used, options.model, next.profile.name, next.options.model)
-                runningFlow.update { m -> m[conversationId]?.let { m + (conversationId to it.copy(model = next.options.model, handover = handover)) } ?: m }
-                runAttempt(next, handoverRevision)
-            }
-            val origin = next ?: initial
-            val answerModel = origin.options.model
-            val elapsed = ((Clock.SYSTEM.monotonicNanos() - started) / 1_000_000).coerceAtLeast(0)
-            val entry = when (r) {
-                is Outcome.Success -> {
-                    val response = ApiChatTurnResult.reply(answerModel, r.value).copy(contextScope = contextScope, contextSources = contextSources,
-                        contextCommit = contextCommit, deepSeekTurn = r.value.deepSeekTurn)
-                    val poll = if (!cancel.cancelled && r.value.stop == StopKind.END) PollQuestion.extract(response.text) else null
-                    if (poll == null) response else response.copy(text = poll.first,
-                        poll = ChatPoll(ids.next(IdKinds.OPERATION), poll.second, origin.profile.id, pollBinding(withUser, origin.profile), origin.options.effort))
-                }
-                is Outcome.Failure -> ApiChatTurnResult.failure(answerModel, sb.toString(), r, cancel.cancelled)
-            }.let { e ->
-                val tokens = when {
-                    measured.empty -> ChatTokens.of(e.inputTokens, e.outputTokens)
-                    r is Outcome.Failure -> measured.copy(incomplete = true)
-                    else -> measured
-                }
-                val tools = if (withUser.project != null) activity.projectSummary() else activity.snapshot()
-                e.copy(work = ChatWork(tokens, elapsed, tools), decisions = decisions.snapshot())
-            }
+                    },
+                    handover = { model, note ->
+                        runningFlow.update { m -> m[conversationId]?.let { m + (conversationId to it.copy(model = model, handover = note)) } ?: m }
+                    },
+                ),
+            )
+            val entry = result.entry
+            val handover = result.handover
             synchronized(this@ModelsStore) {
                 val latest = chatFlow.value.firstOrNull { it.id == conversationId }
                 val noted = if (handover == null) entry else entry.copy(note = listOfNotNull(handover, entry.note).joinToString(" · "))
