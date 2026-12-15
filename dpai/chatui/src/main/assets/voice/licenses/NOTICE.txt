@@ -7,6 +7,11 @@ Java Native Access (JNA) 5.18.1 — проект Java Native Access.
 Используется под Apache-2.0 из двух лицензий, предлагаемых JNA.
 https://github.com/java-native-access/jna
 
+В libvosk.so обнаружены также Kaldi, OpenFST, BLAS/LAPACK, f2c и
+C++ runtime. См. сведения и тексты в assets/about/THIRD_PARTY.md и
+assets/about/notices/. Точные ревизии нативных исходников AAR не
+подтверждены; исходный скрипт сборки сам по себе их не доказывает.
+
 По запросу устанавливаются модели vosk-model-small-ru-0.22 и
 vosk-model-small-en-us-0.15 из каталога Vosk, Apache-2.0.
 https://alphacephei.com/vosk/models

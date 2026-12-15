@@ -17,4 +17,7 @@
     <string name="dpmeta_about_search">Search component, version or license</string>
     <string name="dpmeta_about_empty">No matching components.</string>
     <string name="dpmeta_about_unknown_license">License needs review</string>
+    <string name="dpmeta_about_audit_gap">Audit in progress: exact Vosk sources and GPL/LGPL distribution obligations remain unverified.</string>
+    <string name="dpmeta_about_full_notices">Full texts and notices (offline)</string>
+    <string name="dpmeta_about_close">Close</string>
 </resources>

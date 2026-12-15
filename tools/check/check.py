@@ -1138,7 +1138,8 @@ def check_about_apk(path, r):
     with zipfile.ZipFile(path) as apk:
         required = ("assets/about/PROVENANCE.md", "assets/about/PROVENANCE-ai.md",
                     "assets/about/THIRD_PARTY.md", "assets/about/runtime-components.txt",
-                    "assets/linux/rootfs.tgz")
+                    "assets/linux/rootfs.tgz", "assets/about/THIRD_PARTY_RUNTIME.tsv",
+                    "assets/about/notices/INDEX.txt")
         missing = [name for name in required if name not in apk.namelist()]
         for name in missing:
             r.add(f"{path}:{name}", "нет файла перечня лицензий или rootfs")
@@ -1151,6 +1152,25 @@ def check_about_apk(path, r):
         graph = apk.read(required[3]).decode("utf-8").splitlines()
         if not graph or graph != sorted(set(graph)) or any(not re.fullmatch(r"[^:\s]+:[^:\s]+:[^:\s]+", row) for row in graph):
             r.add(f"{path}:{required[3]}", "пустой или некорректный runtime-граф")
+        catalog = {}
+        for line in apk.read(required[5]).decode("utf-8").splitlines():
+            fields = line.split("\t")
+            if len(fields) != 3 or not re.fullmatch(r"[^:\s]+:[^:\s]+:[^:\s]+", fields[0]) or not fields[1].strip() or not fields[2].startswith("https://") or fields[0] in catalog:
+                r.add(f"{path}:{required[5]}", "некорректная запись каталога runtime")
+                continue
+            catalog[fields[0]] = fields[1]
+        if set(graph) != set(catalog):
+            r.add(f"{path}:{required[5]}", f"runtime-лицензии: нет {sorted(set(graph) - set(catalog))}, лишнее {sorted(set(catalog) - set(graph))}")
+        index = apk.read(required[6]).decode("utf-8").splitlines()
+        if not any(line.strip() for line in index):
+            r.add(f"{path}:{required[6]}", "пустой индекс уведомлений")
+        for line in index:
+            if not line.strip():
+                continue
+            filename = line.split("\t", 1)[0]
+            asset = "assets/about/notices/" + filename
+            if not re.fullmatch(r"[A-Za-z0-9._-]+\.txt", filename) or asset not in apk.namelist() or not apk.read(asset).strip():
+                r.add(f"{path}:{required[6]}", f"нет текста уведомления: {filename}")
         notice = apk.read(required[2]).decode("utf-8")
         rootfs = apk.read(required[4])
         if hashlib.sha256(rootfs).hexdigest() not in notice:

@@ -19,4 +19,7 @@
     <string name="dpmeta_about_search">Поиск по компоненту, версии или лицензии</string>
     <string name="dpmeta_about_empty">Компоненты не найдены.</string>
     <string name="dpmeta_about_unknown_license">Лицензия требует проверки</string>
+    <string name="dpmeta_about_audit_gap">Аудит продолжается: точные исходники Vosk и обязательства при распространении GPL/LGPL ещё не подтверждены.</string>
+    <string name="dpmeta_about_full_notices">Полные тексты и уведомления (офлайн)</string>
+    <string name="dpmeta_about_close">Закрыть</string>
 </resources>

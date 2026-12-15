@@ -115,6 +115,9 @@ class AdmittedRunner(
         return operation().also { reconcile(session) }
     }
 
+    @Synchronized override fun position(session: SessionId): Long? =
+        if (checkPendingLocation(session) is Outcome.Failure) null else delegate.position(session)
+
     @Synchronized override fun stream(session: SessionId): Outcome<List<RunnerUpdate>> = onBoundTarget(session) { delegate.stream(session) }
     @Synchronized override fun inspect(session: SessionId): Outcome<RunnerState> = onBoundTarget(session) { delegate.inspect(session) }
     @Synchronized override fun pause(session: SessionId): Outcome<RunnerState> = onBoundTarget(session) { delegate.pause(session) }

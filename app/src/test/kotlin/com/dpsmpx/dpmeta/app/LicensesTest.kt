@@ -41,8 +41,11 @@ class LicensesTest {
     @Test fun runtimeGraphListsTransitivesAndFlagsUnknownWithoutInventingLicense() {
         val document = "Repository: https://github.com/example/project\n\n| Компонент | Версия | Лицензия |\n|---|---|---|\n| X | 1 | MIT |"
         val report = Licenses.load { path ->
-            if (path.endsWith("runtime-components.txt")) "androidx.lifecycle:lifecycle-runtime:2.9.4\norg.slf4j:slf4j-api:1.7.30\nunknown:lib:1\nunknown:lib:1\ninvalid\n"
-            else document
+            when {
+                path.endsWith("runtime-components.txt") -> "androidx.lifecycle:lifecycle-runtime:2.9.4\norg.slf4j:slf4j-api:1.7.30\nunknown:lib:1\nunknown:lib:1\ninvalid\n"
+                path.endsWith("THIRD_PARTY_RUNTIME.tsv") -> "androidx.lifecycle:lifecycle-runtime:2.9.4\tApache-2.0\thttps://example.org/a\norg.slf4j:slf4j-api:1.7.30\tMIT\thttps://example.org/b\n"
+                else -> document
+            }
         }
         val graph = report.rows.filter { it.section == "Gradle runtime graph" }
         assertEquals(3, graph.size)
@@ -69,8 +72,24 @@ class LicensesTest {
 
     @Test fun missingAssetIsVisibleRatherThanAnEmptySuccessfulInventory() {
         val report = Licenses.load { null }
-        assertEquals(4, report.warnings.size)
+        assertEquals(5, report.warnings.size)
         assertTrue(report.rows.isEmpty())
+    }
+
+    @Test fun exactCatalogRejectsVersionChangeAndDuplicateEntries() {
+        val catalog = "androidx.core:core:1\tApache-2.0\thttps://example.org/source\n"
+        assertEquals(mapOf("androidx.core:core:1" to "Apache-2.0"), Licenses.runtimeCatalog(catalog))
+        assertEquals(null, Licenses.runtimeCatalog(catalog + catalog))
+        assertEquals(null, Licenses.runtimeCatalog("androidx.core:core:1\t\thttps://example.org"))
+        val report = Licenses.load { path ->
+            when {
+                path.endsWith("runtime-components.txt") -> "androidx.core:core:2"
+                path.endsWith("THIRD_PARTY_RUNTIME.tsv") -> catalog
+                else -> "Repository: https://github.com/example/project\n| Компонент | Лицензия |\n|---|---|\n| X | MIT |"
+            }
+        }
+        assertTrue("androidx.core:core:2" in report.warnings)
+        assertEquals("", report.rows.single { it.section == "Gradle runtime graph" }.license)
     }
 
     @Test fun extraNoticesCoverActualAlpineRootfsAndEmbeddedLibraries() {
@@ -80,6 +99,8 @@ class LicensesTest {
         assertTrue(rows.all { it.license.isNotBlank() })
         assertTrue(rows.any { it.component == "JZlib" } && rows.any { it.component == "jBCrypt" })
         assertTrue(rows.any { it.component == "Eclipse JDT annotations" })
+        assertTrue(rows.any { it.component == "Kaldi" } && rows.any { it.component == "OpenFST" })
+        assertEquals(112, Licenses.runtimeCatalog(File(root, "docs/THIRD_PARTY_RUNTIME.tsv").readText())?.size)
     }
 
     /** A-12: документы репозитория (они же — в APK) дают лицензию каждой строке. */

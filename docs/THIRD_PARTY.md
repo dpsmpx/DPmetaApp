@@ -38,6 +38,39 @@ Sources for editor, voice and Linux: APK assets/editor/NOTICES.txt,
 assets/voice/licenses/NOTICE.txt and assets/linux/NOTICE.txt; RE2/J text
 assets/licenses/re2j-1.8.txt. Both source documents are bundled as assets/about/.
 
+## Vosk native dependencies
+
+CI 399 APK: ELF inspection of arm64 libvosk.so finds exported Kaldi and
+OpenFST symbols, BLAS/LAPACK and f2c routines (cblas_sgemm, dgesvd_, f_open,
+s_cat), and NDK C++ runtime symbols. The upstream Android build script
+links OpenBLAS v0.3.20, CLAPACK v3.2.1, OpenFST and Kaldi and uses a static
+C++ runtime: https://github.com/alphacep/vosk-api/blob/master/android/lib/build-vosk.sh .
+The exact source revisions and notice set of the published 0.3.75 AAR
+are not established by that script. Versions below from the script are
+marked as such, not claimed as binary-identical. Additional third-party
+code may still require notices.
+
+| Компонент | Версия | Лицензия | Source / Источник |
+|---|---|---|---|
+| Kaldi | exact revision unconfirmed | Apache-2.0; additional notices in COPYING | https://github.com/alphacep/kaldi/tree/vosk-android |
+| OpenFST | 1.8.0 (build script) | Apache-2.0 | https://github.com/alphacep/openfst |
+| OpenBLAS | 0.3.20 (build script) | BSD-3-Clause | https://github.com/OpenMathLib/OpenBLAS/tree/v0.3.20 |
+| CLAPACK / LAPACK / BLAS | 3.2.1 (build script) | BSD-style (see upstream COPYING) | https://github.com/alphacep/clapack/tree/v3.2.1 |
+| f2c runtime | CLAPACK 3.2.1 (build script) | custom permissive AT&T/Lucent/Bellcore notice | https://github.com/alphacep/clapack/tree/v3.2.1/F2CLIBS/libf2c |
+| LLVM libc++ / libc++abi | exact revision unconfirmed | Apache-2.0 WITH LLVM-exception; historical notices | https://github.com/llvm/llvm-project |
+
+The APK carries supplemental upstream texts under assets/about/notices.
+They are evidence and reference notices; uncertain revisions are not
+represented as verified exact sources. See the index for source blobs.
+Source texts retain their legal wording; LF and trailing whitespace are
+normalized to repository format. The index records original blob IDs.
+The existing Apache-2.0, GPL-2.0, LGPL-2.1 and EPL-2.0 texts remain in APK.
+The 112 exact runtime coordinates from both CI 399 APKs are in
+[THIRD_PARTY_RUNTIME.tsv](THIRD_PARTY_RUNTIME.tsv). Each row has a license
+and upstream project; CI rejects any graph change without catalog update.
+This checks coverage of the resolved graph, not exact bytecode ownership
+after R8 or copyright attribution of every upstream source file.
+
 ## Alpine rootfs 3.24.3
 
 Extracted from both APKs of CI 394 (c0f1062fb2b5ed5370a8df86d4da67875f4fd13c),

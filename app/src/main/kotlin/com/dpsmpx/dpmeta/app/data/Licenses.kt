@@ -30,6 +30,8 @@ object Licenses {
             }
             rows += parsed
         }
+        val catalog = runtimeCatalog(read("about/THIRD_PARTY_RUNTIME.tsv"))
+        if (catalog == null) warnings += "about/THIRD_PARTY_RUNTIME.tsv"
         val graph = read("about/runtime-components.txt")
         if (graph.isNullOrBlank()) warnings += "about/runtime-components.txt"
         else for (coordinate in graph.lineSequence().filter { it.isNotBlank() }.distinct()) {
@@ -39,33 +41,23 @@ object Licenses {
                 continue
             }
             val key = "${fields[0]}:${fields[1]}"
-            val license = runtimeLicense(fields[0], fields[1])
+            val license = catalog?.get(coordinate)
             if (license == null) warnings += coordinate
             rows += Row("Gradle runtime graph", key, fields[2], license.orEmpty())
         }
         return Report(rows.distinct(), warnings.distinct(), repository)
     }
 
-    /** Проверенные семейства/компоненты; неизвестная зависимость не получает вымышленную лицензию. */
-    internal fun runtimeLicense(group: String, module: String): String? = when {
-        group.startsWith("androidx.") || group == "org.jetbrains.kotlin" ||
-            group == "org.jetbrains.kotlinx" || group == "com.android.tools.build" && module == "apksig" -> "Apache-2.0"
-        group == "org.jetbrains" && module == "annotations" -> "Apache-2.0"
-        group == "io.github.rosemoe" && module in setOf("editor", "language-textmate") -> "LGPL-2.1-or-later"
-        group == "org.eclipse.jgit" -> "EDL-1.0"
-        group == "com.github.mwiede" && module == "jsch" -> "BSD-3-Clause, ISC"
-        group == "com.google.re2j" -> "BSD-3-Clause"
-        group == "com.googlecode.javaewah" -> "Apache-2.0"
-        group == "org.slf4j" && module == "slf4j-api" -> "MIT"
-        group == "com.alphacephei" && module == "vosk-android" -> "Apache-2.0"
-        group == "net.java.dev.jna" && module == "jna" -> "Apache-2.0 OR LGPL-2.1-or-later"
-        group == "org.jruby.joni" || group == "org.jruby.jcodings" -> "MIT"
-        group == "com.google.code.gson" || group == "org.snakeyaml" -> "Apache-2.0"
-        group == "org.eclipse.jdt" && module == "org.eclipse.jdt.annotation" -> "EPL-2.0"
-        group == "com.google.guava" || group == "com.google.errorprone" -> "Apache-2.0"
-        group == "org.jspecify" -> "Apache-2.0"
-        group == "org.checkerframework" -> "MIT"
-        else -> null
+    /** Только точные координаты из проверенного каталога, не предположение по имени группы. */
+    internal fun runtimeCatalog(text: String?): Map<String, String>? {
+        if (text.isNullOrBlank()) return null
+        val result = linkedMapOf<String, String>()
+        for (line in text.lineSequence().filter { it.isNotBlank() }) {
+            val fields = line.split('\t')
+            if (fields.size != 3 || !fields[0].matches(Regex("[^:\\s]+:[^:\\s]+:[^:\\s]+")) ||
+                fields[1].isBlank() || !fields[2].startsWith("https://") || result.put(fields[0], fields[1]) != null) return null
+        }
+        return result.takeIf { it.isNotEmpty() }
     }
 
     /** Разобрать markdown [text] документа; [source] — подпись документа перед разделом. */

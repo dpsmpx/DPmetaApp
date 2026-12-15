@@ -155,6 +155,7 @@ class AdmittedRunnerTest {
         val before = gate.snapshot()
         val original = ClaudeCodeCliRunner(agent, { ProviderSessionId.newUuid(random) })
         val spy = object : com.dpsmpx.dpai.execution.claude.ClaudeRunner by original {
+            override fun position(session: com.dpsmpx.dpai.core.ids.SessionId): Long? = error("wrong host position")
             override fun inspect(session: com.dpsmpx.dpai.core.ids.SessionId): Outcome<com.dpsmpx.dpai.execution.claude.RunnerState> = error("wrong host inspect")
             override fun stream(session: com.dpsmpx.dpai.core.ids.SessionId): Outcome<List<com.dpsmpx.dpai.execution.claude.RunnerUpdate>> = error("wrong host stream")
             override fun cancel(session: com.dpsmpx.dpai.core.ids.SessionId): Outcome<com.dpsmpx.dpai.execution.claude.RunnerState> = error("wrong host cancel")
@@ -171,6 +172,7 @@ class AdmittedRunnerTest {
                 moved.pause(session), moved.cancel(session), moved.terminate(session),
                 moved.adopt(session, started.provider, 0, true), moved.adopt(session, started.provider, 0, false))
             assertTrue(results.all { it.errors.single().code == com.dpsmpx.dpai.core.diagnostics.DiagCode.STATE_CONFLICT })
+            assertEquals(null, moved.position(session))
             assertEquals(before, gate.snapshot())
         }
         assertIs<Outcome.Success<*>>(r.cancel(session))
