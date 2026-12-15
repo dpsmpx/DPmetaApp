@@ -258,6 +258,24 @@ CASES += [("gradle_log.py", {"build.log": bad}, {"build.log": GRADLE_RETRY[i % l
           for i, bad in enumerate(GRADLE_NO_RETRY)]
 
 
+GRAPH_ARCH = ("<!-- check_modules: begin -->\n"
+              "| `one` | JVM | `two` | 1 |\n"
+              "| `two` | JVM | `three` | 1 |\n"
+              "| `three` | JVM | `one`, `chatui` | 1 |\n"
+              "| `chatui` | оболочка | — | 1 |\n<!-- check_modules: end -->\n")
+GRAPH_BASE = {"docs/ARCHITECTURE.md": GRAPH_ARCH,
+              "settings.gradle.kts": 'include(":one", ":two", ":three", ":chatui")\n',
+              "one/build.gradle.kts": 'dependencies {\n    api(project(":two"))\n}\n',
+              "two/build.gradle.kts": 'dependencies {\n    implementation(project(":three"))\n}\n',
+              "three/build.gradle.kts": "plugins {}\n", "chatui/build.gradle.kts": "plugins {}\n"}
+CASES += [
+    ("check_modules.py", {**GRAPH_BASE, "three/build.gradle.kts": 'dependencies {\n    api(project(":one"))\n}\n'},
+     GRAPH_BASE, []),
+    ("check_modules.py", {**GRAPH_BASE, "three/build.gradle.kts": 'dependencies {\n    implementation(project(":chatui"))\n}\n'},
+     {**GRAPH_BASE, "three/build.gradle.kts": 'dependencies {\n    testImplementation(project(":chatui"))\n}\n'}, []),
+]
+
+
 def write_tree(base, tree):
     for rel, text in tree.items():
         path = os.path.join(base, rel)
@@ -296,6 +314,11 @@ def main():
         if good is None:
             good = readme_clean_tree()
         code, out = run(script, bad, args)
+        if script == "check_modules.py" and bad.get("docs/ARCHITECTURE.md") == GRAPH_ARCH:
+            expected = "one → two → three → " + ("one" if 'project(":one")' in bad["three/build.gradle.kts"] else "chatui")
+            if expected not in out:
+                failures += 1
+                print(f"✗ {script}: не показана полная цепочка {expected}\n{out}")
         if code != 1:
             failures += 1
             print(f"✗ {script}: не поймала нарушение (код {code})\n{out}")

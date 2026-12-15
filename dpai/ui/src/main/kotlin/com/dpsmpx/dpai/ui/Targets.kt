@@ -307,6 +307,23 @@ object KnownHosts {
 data class CheckLine(val name: String, val detail: String, val tone: Tone)
 
 object TargetScreens {
+    /** Одна строка на подтверждённый инструмент; неполные записи не принимаются за успешные пробы. */
+    fun buildDoctor(result: Outcome<JsonObject>): List<CheckLine> = when (result) {
+        is Outcome.Failure -> listOf(CheckLine("APK-среда", result.diagnostics.first().message, Tone.ERROR))
+        is Outcome.Success -> {
+            val probes = (result.value["probes"] as? JsonArray)?.items.orEmpty()
+            probes.mapNotNull { p ->
+                val data = p as? JsonObject ?: return@mapNotNull null
+                val name = (data["tool"] as? JsonString)?.value ?: return@mapNotNull null
+                val works = data["working"] == com.dpsmpx.dpai.core.serialization.JsonBool(true)
+                val error = (data["stderr"] as? JsonString)?.value.orEmpty()
+                val output = (data["stdout"] as? JsonString)?.value.orEmpty()
+                val hint = (data["explanation"] as? JsonString)?.value.orEmpty()
+                CheckLine(name, (if (works) output.ifBlank { error }.ifBlank { "запускается" } else hint.ifBlank { error.ifBlank { "не запускается; проверьте установку и PATH SSH" } }).take(320), if (works) Tone.DONE else Tone.WARNING)
+            }
+        }
+    }
+
     fun doctor(result: Outcome<DoctorResult>): List<CheckLine> = when (result) {
         is Outcome.Failure -> result.diagnostics.map { CheckLine(Words.reason(it.code.name), it.message, Tone.ERROR) }
         is Outcome.Success -> result.value.checks.map {

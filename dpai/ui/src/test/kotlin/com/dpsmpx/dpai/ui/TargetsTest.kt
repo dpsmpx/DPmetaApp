@@ -47,6 +47,35 @@ class TargetsTest {
     }
 
     @Test
+    fun buildDoctorKeepsStatusOrderAndBoundsOutput() {
+        val result = JsonParser().parse("""{"probes":[
+            {"tool":"java","working":true,"stdout":"JDK 21"},
+            {"tool":"sdk","working":false,"stderr":"missing","explanation":"install SDK"},
+            {"working":true},42,
+            {"tool":"git","working":true},
+            {"tool":"aapt2","working":false}
+        ]}""").valueOrNull() as JsonObject
+        val rows = TargetScreens.buildDoctor(Outcome.success(result))
+        assertEquals(listOf("java", "sdk", "git", "aapt2"), rows.map { it.name })
+        assertEquals(listOf(Tone.DONE, Tone.WARNING, Tone.DONE, Tone.WARNING), rows.map { it.tone })
+        assertEquals("JDK 21", rows[0].detail)
+        assertEquals("install SDK", rows[1].detail)
+        assertEquals("запускается", rows[2].detail)
+        assertEquals("не запускается; проверьте установку и PATH SSH", rows[3].detail)
+        val longJson = JsonObject(mapOf("probes" to JsonArray(listOf(JsonObject(mapOf(
+            "tool" to JsonString("java"), "working" to com.dpsmpx.dpai.core.serialization.JsonBool(true),
+            "stdout" to JsonString("x".repeat(500)),
+        ))))))
+        assertEquals(320, TargetScreens.buildDoctor(Outcome.success(longJson)).single().detail.length)
+    }
+
+    @Test
+    fun buildDoctorFailureIsShownAsErrorNotAsSuccessfulProbe() {
+        val result = TargetScreens.buildDoctor(Outcome.failure(DiagCode.VALUE_INVALID, "нет SDK"))
+        assertEquals(listOf(CheckLine("APK-среда", "нет SDK", Tone.ERROR)), result)
+    }
+
+    @Test
     fun formRejectsOptionLikeHostAndBadPort() {
         assertEquals(DiagCode.VALUE_INVALID, (entry(host = "-oProxyCommand=x") as Outcome.Failure).diagnostics.first().code)
         assertTrue(entry(port = "0") is Outcome.Failure)

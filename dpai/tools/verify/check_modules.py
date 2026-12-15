@@ -8,6 +8,8 @@
     `android`: он подключается на этапе 11 и только при Android SDK);
   * каждая зависимость `project(":…")` в build.gradle.kts модуля — из столбца
     «Может зависеть от»; `testkit` — только в тестовых конфигурациях;
+  * рабочий граф без циклов; JVM-модули не достигают Android-оболочек
+    даже через промежуточный модуль (D-02, D-226);
   * `android.*` и `androidx.*` — только в модуле `android` (D-02);
   * пакет исходника — `com.dpsmpx.dpai.<модуль>` (`tests/integration` —
     `com.dpsmpx.dpai.tests.integration`);
@@ -21,11 +23,13 @@
 """
 import os
 import re
+from collections import deque
 
 from common import ARCHITECTURE, Findings, files, main, module_of, read, root
 
 ALLOWED_ABSENT = {"android", "chatui"}  # docs/ARCHITECTURE.md, §2: подключается при Android SDK
 TEST_ONLY = {"testkit"}
+ANDROID_MODULES = {"android", "chatui"}
 TABLE = re.compile(r"<!-- check_modules: begin -->(.*?)<!-- check_modules: end -->", re.S)
 INCLUDE_ARG = re.compile(r'"(:[\w:-]+)"')
 PROJECT_DEP = re.compile(r'^\s*(\w+)\(\s*project\(\s*"(:[\w:-]+)"\s*\)\s*\)', re.M)
@@ -74,6 +78,34 @@ def package_for(module):
     return "com.dpsmpx.dpai." + module.replace("/", ".").replace("-", "")
 
 
+def dependency_path(graph, source, destination):
+    """Кратчайшая непустая цепочка, включая цикл из source в source."""
+    queue = deque([(source,)])
+    visited = {source}
+    while queue:
+        path = queue.popleft()
+        for candidate in sorted(graph.get(path[-1], ())):
+            if candidate == destination:
+                return (*path, candidate)
+            if candidate not in visited:
+                visited.add(candidate)
+                queue.append((*path, candidate))
+    return None
+
+
+def check_graph(graph, f):
+    for source in sorted(graph):
+        cycle = dependency_path(graph, source, source)
+        if cycle:
+            f.add(f"{source}/build.gradle.kts", "цикл модулей: " + " → ".join(cycle))
+        if source in ANDROID_MODULES:
+            continue
+        for destination in sorted(ANDROID_MODULES):
+            path = dependency_path(graph, source, destination)
+            if path:
+                f.add(f"{source}/build.gradle.kts", "JVM зависит от Android (D-02, D-226): " + " → ".join(path))
+
+
 def check():
     f = Findings("модули")
     table = parse_table(f)
@@ -88,7 +120,8 @@ def check():
         for d in deps - set(table):
             f.add(ARCHITECTURE, f"модуль {m} зависит от неизвестного модуля {d}")
 
-    for m in sorted(settings & set(table)):
+    graph = {m: set() for m in settings & set(table)}
+    for m in sorted(graph):
         build = f"{m}/build.gradle.kts"
         if not os.path.isfile(os.path.join(root(), build)):
             f.add(build, "нет файла сборки модуля")
@@ -98,19 +131,23 @@ def check():
                 f.add(build, f"{cfg}(libs.{lib}) — сторонняя библиотека во время выполнения (D-17)")
         for cfg, dep in PROJECT_DEP.findall(read(build)):
             d = gradle_to_dir(dep)
-            is_test = cfg.startswith("test")
+            is_test = cfg.startswith(("test", "androidTest"))
+            if not is_test:
+                graph[m].add(d)
             if d in TEST_ONLY:
                 if not is_test:
                     f.add(build, f"{d} — только в тестовых конфигурациях, а здесь {cfg}")
             elif d not in table.get(m, set()):
                 f.add(build, f"{m} не может зависеть от {d} ({cfg}): нет в {ARCHITECTURE}, §2")
 
+    check_graph(graph, f)
+
     for rel in files():
         if not rel.endswith(".kt"):
             continue
         mod = module_of(rel)
         text = read(rel)
-        if mod not in {"android", "chatui"}:
+        if mod not in ANDROID_MODULES:
             for imp in ANDROID_IMPORT.findall(text):
                 f.add(rel, f"{imp} — Android только в оболочках android/chatui (D-02, D-226)")
         if "/src/" in rel and mod in table:
