@@ -14,6 +14,7 @@ data class AgentSeries(
     val completionUnknown: Int,
     val accepted: Int,
     val inconclusive: Int,
+    val commands: Map<CommandEvidence, Int>,
     val polls: Int,
     val answered: Int,
     val pollSamples: Int,
@@ -33,10 +34,13 @@ fun agentSeries(trials: List<AgentTrial>, required: List<String>, requireCommand
     require(prompt.isNotBlank() && trials.all { it.prompt == prompt })
     return trials.groupBy { it.identity }.map { (executor, group) ->
         var inconclusive = 0
-        val accepted = group.filter {
-            val score = it.evaluate(required, requireCommand)
-            if (score.unknown > 0 && score.passed + score.unknown == score.total) inconclusive++
-            score.passed == score.total
+        val commands = mutableMapOf<CommandEvidence, Int>()
+        val accepted = mutableListOf<AgentTrial>()
+        for (trial in group) {
+            val score = trial.evaluate(required, requireCommand)
+            score.commandEvidence?.let { commands[it] = commands.getOrDefault(it, 0) + 1 }
+            if (score.passed == score.total) accepted += trial
+            else if (score.passed + score.unknown == score.total) inconclusive++
         }
         // Короткое прерывание не должно снижать медиану времени принятых ответов.
         val duration = group.durationMedian()
@@ -48,6 +52,7 @@ fun agentSeries(trials: List<AgentTrial>, required: List<String>, requireCommand
             executor, group.size, group.count { it.finished == true }, group.count { it.finished == null },
             accepted = accepted.size,
             inconclusive = inconclusive,
+            commands = commands,
             polls = polls.count { it != TrialPoll.NONE }, answered = polls.count { it == TrialPoll.ANSWERED },
             pollSamples = polls.size,
             decisionSamples = decisions.size,

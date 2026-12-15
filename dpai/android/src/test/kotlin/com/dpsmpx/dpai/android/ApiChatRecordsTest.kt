@@ -8,6 +8,11 @@ import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.measure.ChatDecisions
+import com.dpsmpx.dpai.core.measure.ChatTokens
+import com.dpsmpx.dpai.core.measure.ChatToolState
+import com.dpsmpx.dpai.core.measure.ChatTools
+import com.dpsmpx.dpai.core.measure.ChatWork
+import com.dpsmpx.dpai.execution.claude.TurnStatus
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.files.ChatAttachments
 import com.dpsmpx.dpai.providers.ApiChatOptions
@@ -22,6 +27,10 @@ import com.dpsmpx.dpai.core.chat.PollQuestion
 import com.dpsmpx.dpai.storage.document.DocumentStore
 import com.dpsmpx.dpai.storage.vfs.NioVfs
 import com.dpsmpx.dpai.storage.vfs.Vfs
+import com.dpsmpx.dpai.ui.AgentDelta
+import com.dpsmpx.dpai.ui.ChatLine
+import com.dpsmpx.dpai.ui.CommandEvidence
+import com.dpsmpx.dpai.ui.TrialExecutor
 import com.dpsmpx.dpai.ui.DraftCipher
 import com.dpsmpx.dpai.ui.agentSeries
 import java.io.IOException
@@ -83,6 +92,56 @@ class ApiChatRecordsTest {
         assertEquals(3L, row.approved)
         assertEquals(2L, row.declined)
         assertEquals(1L, row.unanswered)
+    }
+
+    @Test fun noApiCallsAndMissingHistoryStayDistinctAfterReopening() {
+        val user = chat.entries.single()
+        val empty = ChatTools.Recorder().projectSummary()
+        val measured = ChatEntry(ChatRole.ASSISTANT, "OK", model = "alpha", work = ChatWork(ChatTokens(10), 80, empty))
+        val history = chat.copy(entries = listOf(user, measured, user, measured.copy(work = null)))
+        assertTrue(store().write(listOf(history), emptyMap()).isSuccess)
+        val attempts = apiTrials(store().read().valueOrNull()!!.chats.single())
+        val optional = agentSeries(attempts, emptyList(), false).single()
+        assertEquals(1, optional.accepted)
+        assertEquals(1, optional.inconclusive)
+        val strict = agentSeries(attempts, emptyList(), true).single()
+        assertEquals(0, strict.accepted)
+        assertEquals(1, strict.inconclusive)
+        assertEquals(mapOf(CommandEvidence.ABSENT to 1, CommandEvidence.UNKNOWN to 1), strict.commands)
+    }
+
+    @Test fun samePromptAcrossTwoStoredApiChatsAndCliKeepsEvidenceAndBaselineSeparate() {
+        val user = chat.entries.single()
+        fun work(code: Long?, ms: Long, tokens: ChatTokens): ChatWork {
+            val recorder = ChatTools.Recorder()
+            val call = recorder.begin("run", command = true)
+            recorder.finish(call, ChatToolState.FINISHED, exitCode = code)
+            return ChatWork(tokens, ms, recorder.projectSummary())
+        }
+        val ok = ChatEntry(ChatRole.ASSISTANT, "OK", model = "alpha", work = work(0, 90, ChatTokens(30)))
+        val first = chat.copy(entries = listOf(user, ok))
+        val second = chat.copy(id = ids.next(IdKinds.CORRELATION), entries = listOf(
+            user, ok.copy(work = work(null, 20, ChatTokens(10, true))), user.copy(text = user.text + "!"), ok))
+        val other = first.copy(id = ids.next(IdKinds.CORRELATION), project = ids.next(IdKinds.PROJECT))
+        assertTrue(store().write(listOf(first, second, other), emptyMap()).isSuccess)
+        val session = ids.next(IdKinds.SESSION)
+        val cli = listOf(ChatLine(user.text, "", mine = true, session = session), ChatLine("OK", "", session = session),
+            ChatLine("", "", event = true, session = session, work = work(2, 60, ChatTokens(25)),
+                turnStatus = TurnStatus.COMPLETED, cliExecutor = TrialExecutor("cli:test", "alpha", "CLI")))
+        val groups = comparisonGroups(requireNotNull(chat.project), first.id.value, store().read().valueOrNull()!!.chats, cli)
+        assertEquals(listOf(3, 1), groups.map { it.size })
+        val (failed, passed, unknown) = groups.first()
+        assertEquals(AgentDelta(-30, -5), failed.compareToBaseline(passed))
+        assertEquals(AgentDelta(30, 5), passed.compareToBaseline(failed))
+        assertEquals(AgentDelta(-70, null), unknown.compareToBaseline(passed))
+        val (terminal, api) = agentSeries(groups.first(), listOf("OK"), true)
+        assertEquals(mapOf(CommandEvidence.FAILED to 1), terminal.commands)
+        assertEquals(0, terminal.accepted)
+        assertEquals(mapOf(CommandEvidence.SUCCESS to 1, CommandEvidence.UNKNOWN to 1), api.commands)
+        assertEquals(1, api.inconclusive)
+        assertEquals(1, api.accepted)
+        assertEquals(90L, api.acceptedDurationMs.value)
+        assertEquals(30L, api.acceptedTokens.value)
     }
 
     @Test fun comparisonExcludesImportsUnsentRequestsAndBinaryTurns() {

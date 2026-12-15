@@ -931,7 +931,8 @@ object ModelsStore {
                     r is Outcome.Failure -> measured.copy(incomplete = true)
                     else -> measured
                 }
-                e.copy(work = ChatWork(tokens, elapsed, activity.snapshot()), decisions = decisions.snapshot())
+                val tools = if (withUser.project != null) activity.projectSummary() else activity.snapshot()
+                e.copy(work = ChatWork(tokens, elapsed, tools), decisions = decisions.snapshot())
             }
             synchronized(this@ModelsStore) {
                 val latest = chatFlow.value.firstOrNull { it.id == conversationId }

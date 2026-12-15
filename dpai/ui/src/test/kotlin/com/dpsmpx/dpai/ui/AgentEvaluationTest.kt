@@ -65,6 +65,49 @@ class AgentEvaluationTest {
         assertEquals(false, trial.copy(finished = false).evaluate(emptyList(), false).completed)
     }
 
+    @Test fun missingCommandEvidenceIsCountedOnlyWhenRequired() {
+        for (history in listOf(null, tools.copy(partial = true, calls = emptyList()),
+            tools.copy(calls = emptyList()), tools.copy(calls = listOf(command.copy(exitCode = null))),
+            tools.copy(calls = listOf(command.copy(state = ChatToolState.UNKNOWN))))) {
+            val attempt = trial.copy(work = work.copy(tools = history))
+            val optional = attempt.evaluate(emptyList(), false)
+            assertNull(optional.commandEvidence)
+            assertEquals(3, optional.total)
+            val required = attempt.evaluate(emptyList(), true)
+            assertEquals(CommandEvidence.UNKNOWN, required.commandEvidence)
+            assertNull(required.command)
+            assertEquals(4, required.total)
+            assertEquals(optional.unknown + 1, required.unknown)
+            val row = agentSeries(listOf(attempt), emptyList(), true).single()
+            assertEquals(1, row.inconclusive)
+            assertEquals(0, row.accepted)
+            assertEquals(TrialMedian(null, 0), row.acceptedDurationMs)
+        }
+    }
+
+    @Test fun commandEvidenceCountsTurnsAndSeparatesFailuresFromMissingCommands() {
+        val read = command.copy(command = false)
+        val stopped = command.copy(state = ChatToolState.STOPPED, exitCode = null)
+        val failed = command.copy(exitCode = 3)
+        val histories = listOf(
+            ChatTools(1, 0, listOf(read)), ChatTools(2, 0, listOf(read)),
+            ChatTools(0, 1, listOf(stopped)), ChatTools(0, 1, listOf(failed)),
+            ChatTools(0, 2, listOf(failed, command)), ChatTools(0, 2, listOf(command, command)),
+            ChatTools(0, 1, listOf(command), partial = true), ChatTools(0, 2, listOf(failed)),
+        )
+        val attempts = histories.map { trial.copy(work = work.copy(tools = it)) }
+        val row = agentSeries(attempts, emptyList(), true).single()
+        assertEquals(mapOf(CommandEvidence.SUCCESS to 3, CommandEvidence.FAILED to 2,
+            CommandEvidence.ABSENT to 2, CommandEvidence.UNKNOWN to 1), row.commands)
+        assertEquals(1, row.accepted)
+        assertEquals(1, row.inconclusive)
+        assertEquals(TrialMedian(220, 1), row.acceptedTokens)
+        val mixed = attempts[4].evaluate(emptyList(), true)
+        assertEquals(true, mixed.command)
+        assertEquals(false, mixed.toolsClean)
+        assertTrue(agentSeries(attempts, emptyList(), false).single().commands.isEmpty())
+    }
+
     @Test fun comparesOnlyEqualPromptsWithCompleteMeasurements() {
         assertNull(trial.copy(prompt = "other").compareToBaseline(trial))
         assertEquals(AgentDelta(-150, 5), trial.copy(work = ChatWork(ChatTokens(225), 250)).compareToBaseline(trial))
@@ -132,7 +175,7 @@ class AgentEvaluationTest {
         assertEquals(TrialMedian(110, 2), row.tokens)
         assertEquals(0, row.pollSamples)
         assertEquals(0, agentSeries(attempts, listOf("missing"), false).single().inconclusive)
-        assertEquals(0, agentSeries(attempts, emptyList(), true).single().inconclusive)
+        assertEquals(1, agentSeries(attempts, emptyList(), true).single().inconclusive)
     }
 
     @Test fun acceptedMediansFollowCriteriaAndKeepMeasurementSamplesIndependent() {

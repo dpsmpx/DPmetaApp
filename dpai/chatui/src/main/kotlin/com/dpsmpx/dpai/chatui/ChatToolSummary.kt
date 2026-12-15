@@ -25,6 +25,7 @@ import com.dpsmpx.dpai.core.measure.ChatTools
 /** Общая карточка наблюдений за ходом, без вывода инструментов и параметров. */
 @Composable
 fun ChatToolSummary(summary: ChatTools) {
+    if (!summary.partial && summary.commands == 0L && summary.tools == 0L) return
     var expanded by rememberSaveable { mutableStateOf(false) }
     var visible by rememberSaveable { mutableIntStateOf(20) }
     fun count(value: Long): String = when {

@@ -638,6 +638,10 @@
     <string name="agent_search">Поиск по запросам</string>
     <string name="agent_more">Показать ещё</string>
     <string name="agent_fragments">Что должно быть в ответе, по строке</string>
+    <string name="agent_command_summary">Ходы с успешной командой %1$d · только ошибки или остановки %2$d · без команд %3$d · неизвестно %4$d</string>
+    <string name="agent_command_failed">Все команды завершились с ошибкой или были остановлены</string>
+    <string name="agent_command_absent">Команды не запускались</string>
+    <string name="agent_command_unknown">Недостаточно данных об исходе команд</string>
     <string name="agent_command">Команда с кодом выхода 0</string>
     <string name="agent_repeat">Для сравнения повторите тот же запрос. Отправка выполняется вручную.</string>
     <string name="agent_baseline"> · база</string>

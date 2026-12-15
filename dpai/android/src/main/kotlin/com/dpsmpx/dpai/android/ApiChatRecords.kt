@@ -5,6 +5,7 @@ import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.DiagnosticCollector
 import com.dpsmpx.dpai.core.ids.CorrelationId
 import com.dpsmpx.dpai.core.ids.IdKinds
+import com.dpsmpx.dpai.core.measure.ChatTools
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.result.map
 import com.dpsmpx.dpai.core.result.then
@@ -25,6 +26,9 @@ import com.dpsmpx.dpai.providers.Conversation
 import com.dpsmpx.dpai.storage.document.DocumentStore
 import com.dpsmpx.dpai.ui.DraftCipher
 import java.util.Base64
+
+/** В API-чате проекта приложение наблюдает все свои вызовы, в том числе ход без инструментов. */
+internal fun ChatTools.Recorder.projectSummary(): ChatTools = snapshot() ?: ChatTools(0, 0, emptyList())
 
 /** Импорт ещё не запускал модель. Прерывание отмечаем только для реально начатого хода. */
 internal fun Conversation.needsRecovery(queued: Boolean): Boolean {

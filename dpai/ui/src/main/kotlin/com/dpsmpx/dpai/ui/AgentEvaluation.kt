@@ -4,6 +4,7 @@ import com.dpsmpx.dpai.contexts.ContextProfile
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.measure.ChatDecisions
 import com.dpsmpx.dpai.core.measure.ChatToolState
+import com.dpsmpx.dpai.core.measure.ChatTools
 import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.files.TextFile
@@ -61,9 +62,7 @@ data class AgentTrial(
             tools == null || tools.partial || tools.omitted != 0L || calls.any { it.state == ChatToolState.UNKNOWN } -> null
             else -> true
         }
-        val command = if (requireCommand) calls.any {
-            it.command && it.state == ChatToolState.FINISHED && it.exitCode == 0L
-        } else null
+        val command = if (requireCommand) commandEvidence(tools) else null
         return AgentScore(finished, answer.isNotBlank(), clean, command, required.associateWith { it in answer })
     }
 
@@ -75,11 +74,48 @@ data class AgentTrial(
     }
 }
 
+enum class CommandEvidence(val passed: Boolean?) {
+    SUCCESS(true), FAILED(false), ABSENT(false), UNKNOWN(null),
+}
+
+/** Достаточно одной успешной команды. Ошибки других вызовов учитывает отдельное условие. */
+private fun commandEvidence(tools: ChatTools?): CommandEvidence {
+    if (tools == null) return CommandEvidence.UNKNOWN
+    var recorded = 0L
+    var uncertain = tools.partial
+    for (call in tools.calls) {
+        if (!call.command) continue
+        recorded++
+        when (call.state) {
+            ChatToolState.FINISHED -> when (call.exitCode) {
+                0L -> return CommandEvidence.SUCCESS
+                null -> uncertain = true
+                else -> Unit
+            }
+            ChatToolState.UNKNOWN -> if (call.exitCode == null || call.exitCode == 0L) uncertain = true
+            ChatToolState.FAILED, ChatToolState.STOPPED -> Unit
+        }
+    }
+    return when {
+        uncertain || recorded != tools.commands -> CommandEvidence.UNKNOWN
+        recorded == 0L -> CommandEvidence.ABSENT
+        else -> CommandEvidence.FAILED
+    }
+}
+
 data class AgentDelta(val durationMs: Long?, val tokens: Long?)
 
 data class AgentScore(val completed: Boolean?, val nonempty: Boolean, val toolsClean: Boolean?,
-                      val command: Boolean?, val fragments: Map<String, Boolean>) {
-    private val checks = listOf(completed, nonempty, toolsClean) + listOfNotNull(command) + fragments.values
+                      val commandEvidence: CommandEvidence?, val fragments: Map<String, Boolean>) {
+    val command = commandEvidence?.passed
+    // Неизвестный результат входит в число выбранных условий. Отключённое условие не входит.
+    private val checks = buildList {
+        add(completed)
+        add(nonempty)
+        add(toolsClean)
+        if (commandEvidence != null) add(command)
+        addAll(fragments.values)
+    }
     val passed = checks.count { it == true }
     val total = checks.size
     val unknown = checks.count { it == null }

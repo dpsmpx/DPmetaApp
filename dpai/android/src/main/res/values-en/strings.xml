@@ -643,6 +643,10 @@
     <string name="agent_search">Search prompts</string>
     <string name="agent_more">Show more</string>
     <string name="agent_fragments">Required answer fragments, one per line</string>
+    <string name="agent_command_summary">Turns with a successful command %1$d · only failed or stopped commands %2$d · no commands %3$d · unknown %4$d</string>
+    <string name="agent_command_failed">All commands failed or were stopped</string>
+    <string name="agent_command_absent">No commands ran</string>
+    <string name="agent_command_unknown">Insufficient data on command outcomes</string>
     <string name="agent_command">Command with exit code 0</string>
     <string name="agent_repeat">Repeat the same prompt to compare. Send it manually.</string>
     <string name="agent_baseline"> · baseline</string>

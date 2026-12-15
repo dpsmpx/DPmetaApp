@@ -25,6 +25,8 @@ import com.dpsmpx.dpai.providers.ChatRole
 import com.dpsmpx.dpai.providers.Conversation
 import com.dpsmpx.dpai.providers.EntryStatus
 import com.dpsmpx.dpai.ui.AgentTrial
+import com.dpsmpx.dpai.ui.ChatLine
+import com.dpsmpx.dpai.ui.CommandEvidence
 import com.dpsmpx.dpai.ui.SessionScreen
 import com.dpsmpx.dpai.ui.TrialExecutor
 import com.dpsmpx.dpai.ui.TrialMedian
@@ -56,6 +58,14 @@ internal fun apiTrials(chat: Conversation): List<AgentTrial> = buildList {
     }
 }
 
+internal fun comparisonGroups(project: ProjectId, chatKey: String, chats: List<Conversation>,
+                              lines: List<ChatLine>): List<List<AgentTrial>> {
+    val api = chats.filter { it.project == project }
+        .sortedWith(compareByDescending<Conversation> { it.id.value == chatKey }.thenByDescending { it.updatedAt })
+        .flatMap { apiTrials(it).asReversed() }
+    return (cliTaskTrials(lines).asReversed() + api).groupBy { it.prompt }.values.sortedByDescending { it.size }
+}
+
 @Composable
 private fun TaskActivity(model: DemoModel, project: ProjectId, session: SessionScreen) {
     val task = session.task ?: return
@@ -83,11 +93,7 @@ private fun TaskActivity(model: DemoModel, project: ProjectId, session: SessionS
 internal fun AgentComparison(project: ProjectId, session: SessionScreen?, chatKey: String, model: DemoModel?) {
     // Фиксируем выборку до выхода из вкладки, чтобы новый ответ не смещал базовый ход.
     val groups = remember(project, chatKey) {
-        val cli = session?.takeIf { it.project == project }?.let { cliTaskTrials(it.chat) }.orEmpty()
-        val api = ModelsStore.chats.value.filter { it.project == project }
-            .sortedWith(compareByDescending<Conversation> { it.id.value == chatKey }.thenByDescending { it.updatedAt })
-            .flatMap { apiTrials(it).asReversed() }
-        (cli.asReversed() + api).groupBy { it.prompt }.values.sortedByDescending { it.size }
+        comparisonGroups(project, chatKey, ModelsStore.chats.value, session?.takeIf { it.project == project }?.chat.orEmpty())
     }
     if (model != null && session != null && session.project == project) TaskActivity(model, project, session)
     Text(stringResource(R.string.agent_compare_hint), style = MaterialTheme.typography.bodySmall)
@@ -135,6 +141,11 @@ internal fun AgentComparison(project: ProjectId, session: SessionScreen?, chatKe
                 Text(stringResource(R.string.agent_accepted_medians,
                     metric(row.acceptedDurationMs), metric(row.acceptedTokens)))
             }
+            if (requireCommand) {
+                fun count(state: CommandEvidence) = row.commands.getOrDefault(state, 0)
+                Text(stringResource(R.string.agent_command_summary, count(CommandEvidence.SUCCESS),
+                    count(CommandEvidence.FAILED), count(CommandEvidence.ABSENT), count(CommandEvidence.UNKNOWN)))
+            }
             if (row.decisionSamples > 0) Text(stringResource(R.string.agent_decisions,
                 row.approved, row.declined, row.unanswered, row.decisionSamples))
             if (row.pollSamples > 0) Text(stringResource(R.string.agent_polls, row.polls, row.answered, row.pollSamples))
@@ -167,7 +178,15 @@ internal fun AgentComparison(project: ProjectId, session: SessionScreen?, chatKe
             Text(stringResource(R.string.agent_decisions, it.approved, it.declined, it.unanswered, 1),
                 style = MaterialTheme.typography.bodySmall)
         }
-        if (requireCommand) Text(mark(score.command) + " " + stringResource(R.string.agent_command))
+        score.commandEvidence?.let { evidence ->
+            val message = when (evidence) {
+                CommandEvidence.SUCCESS -> R.string.agent_command
+                CommandEvidence.FAILED -> R.string.agent_command_failed
+                CommandEvidence.ABSENT -> R.string.agent_command_absent
+                CommandEvidence.UNKNOWN -> R.string.agent_command_unknown
+            }
+            Text(mark(score.command) + " " + stringResource(message))
+        }
         for ((fragment, ok) in score.fragments) Text(mark(ok) + " " + fragment)
         var expanded by remember(trial) { mutableStateOf(false) }
         if (trial.answer.isNotBlank()) TextButton(onClick = { expanded = !expanded }) { Text(stringResource(R.string.agent_show_answer)) }
