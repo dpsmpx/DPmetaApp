@@ -121,9 +121,16 @@ class AdmittedRunner(
     @Synchronized override fun cancel(session: SessionId): Outcome<RunnerState> = onBoundTarget(session) { delegate.cancel(session) }
     @Synchronized override fun terminate(session: SessionId): Outcome<RunnerState> = onBoundTarget(session) { delegate.terminate(session) }
 
+    @Synchronized override fun position(session: SessionId): Long? =
+        if (checkPendingLocation(session) is Outcome.Failure) null else delegate.position(session)
+
     @Synchronized override fun adopt(session: SessionId, provider: ProviderSessionId, afterSequence: Long, turnRunning: Boolean, executor: Executor): Outcome<RunnerState> {
         val binding = checkPendingLocation(session)
         if (binding is Outcome.Failure) return binding
+        // Даже при подхвате завершённого хода нельзя подменять backend незавершённого намерения.
+        val pending = admission.snapshot().pending.firstOrNull { it.owner == session.value }
+        if (pending != null && pending.model.backend != AiModelRef.native(executor, null).backend)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "исполнитель прежнего ИИ-запуска изменён")
         if (turnRunning) {
             when (val r = admission.recover(session.value, AiModelRef.native(executor, null), target, location)) {
                 is Outcome.Failure -> return r

@@ -177,6 +177,33 @@ class AdmittedRunnerTest {
         assertEquals(0, gate.active())
     }
 
+    @Test fun recoveryCannotAdoptAnotherBackendEvenForStoppedTurn() {
+        val session = ids.next(IdKinds.SESSION)
+        val r = runner()
+        val started = assertIs<Outcome.Success<com.dpsmpx.dpai.execution.claude.RunnerState>>(r.start(session, request)).value
+        val before = gate.snapshot()
+        for (running in listOf(false, true)) {
+            val result = r.adopt(session, started.provider, 0, running, Executor.CODEX)
+            assertEquals(com.dpsmpx.dpai.core.diagnostics.DiagCode.STATE_CONFLICT, result.errors.single().code)
+            assertEquals(before, gate.snapshot())
+        }
+        assertIs<Outcome.Success<*>>(r.cancel(session))
+    }
+
+    @Test fun positionDoesNotConsultDelegateOnChangedAddress() {
+        val session = ids.next(IdKinds.SESSION)
+        val r = runner()
+        assertIs<Outcome.Success<*>>(r.start(session, request))
+        val original = ClaudeCodeCliRunner(agent, { ProviderSessionId.newUuid(random) })
+        val spy = object : com.dpsmpx.dpai.execution.claude.ClaudeRunner by original {
+            override fun position(session: com.dpsmpx.dpai.core.ids.SessionId): Long? = error("wrong host position")
+        }
+        val moved = AdmittedRunner(spy, agent, target, gate, "b".repeat(64))
+        assertEquals(null, moved.position(session))
+        assertEquals(1, gate.active())
+        assertIs<Outcome.Success<*>>(r.cancel(session))
+    }
+
     @Test fun invalidModelDoesNotInspectOrReserve() {
         val session = ids.next(IdKinds.SESSION)
         val r = runner()
