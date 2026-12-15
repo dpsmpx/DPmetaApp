@@ -11,9 +11,8 @@ import com.dpsmpx.dpai.orchestrator.efficiency.RouteDecision
 
 /** Проверка и локальный атомарный резерв точного CLI-маршрута. */
 internal object TaskLaunchAdmission {
-    internal class Prepared(private val environment: CliEnvironmentAdmission, private val target: ExecutionTargetId,
-                            private val proof: EnvironmentProof?) {
-        fun recheck(): Outcome<Unit> = environment.recheck(target, proof)
+    internal class Prepared(private val candidate: CliRouteCandidate) {
+        fun recheck(): Outcome<Unit> = candidate.recheck()
     }
 
     fun prepare(gate: AiAdmission, session: SessionId, target: ExecutionTargetId, executor: Executor, route: RouteDecision,
@@ -22,16 +21,31 @@ internal object TaskLaunchAdmission {
             is Outcome.Failure -> return checked
             is Outcome.Success -> checked.value
         }
+        return reserve(gate, session, executor, route, CliRouteCandidate(target, environment, proof))
+    }
+
+    /** Не заменяет ранее выбранную привязку более свежей: изменение требует нового выбора. */
+    fun prepareSelected(gate: AiAdmission, session: SessionId, executor: Executor, route: RouteDecision,
+                        candidate: CliRouteCandidate): Outcome<Prepared> {
+        when (val verified = candidate.recheck()) {
+            is Outcome.Failure -> return verified
+            is Outcome.Success -> Unit
+        }
+        return reserve(gate, session, executor, route, candidate)
+    }
+
+    private fun reserve(gate: AiAdmission, session: SessionId, executor: Executor, route: RouteDecision,
+                        candidate: CliRouteCandidate): Outcome<Prepared> {
         when (val checked = check(gate, executor, route)) {
             is Outcome.Failure -> return checked
             is Outcome.Success -> Unit
         }
         // prepareNative заново проверяет политику и занятость под общим замком.
-        when (val reserved = gate.prepareNative(session.value, AiModelRef.native(executor, route.model), target)) {
+        when (val reserved = gate.prepareNative(session.value, AiModelRef.native(executor, route.model), candidate.target)) {
             is Outcome.Failure -> return reserved
             is Outcome.Success -> Unit
         }
-        val prepared = Prepared(environment, target, proof)
+        val prepared = Prepared(candidate)
         return when (val verified = prepared.recheck()) {
             is Outcome.Failure -> {
                 gate.abandonPreparation(session.value)

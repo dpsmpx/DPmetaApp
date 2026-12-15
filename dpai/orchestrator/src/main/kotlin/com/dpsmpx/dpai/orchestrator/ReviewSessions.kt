@@ -40,17 +40,25 @@ import java.math.BigDecimal
  * (D-30), только чтение, ответ по схеме. Нет target, слота или места —
  * задача ждёт с причиной; изменения не получены — ревью без итога.
  */
-internal fun Orchestrator.launchReview(task: TaskId, role: ReviewRole, attempt: Int) {
+internal fun Orchestrator.launchReview(task: TaskId, role: ReviewRole, attempt: Int) =
+    launchReview(task, role, attempt, CliEnvironmentAdmission())
+
+internal fun Orchestrator.launchReview(task: TaskId, role: ReviewRole, attempt: Int, environment: CliEnvironmentAdmission) {
     if (modelAdmissionWaiting(task)) return
     val t = tasks.tasks.getValue(task)
     val work = lastWork(task) ?: return recordReviewFailure(task, role, attempt, null, "у задачи нет рабочей сессии — неизвестно, где её дерево")
-    val target = if (work.apiModel != null && config.remote != null) {
-        targets.firstOrNull { it.id !in control.disabledTargets && activeOn(it.id) < it.maxSessions }?.id
-            ?: return waiting(task, "${Review.label(role)} ждёт настроенный CLI-target")
-    } else work.target
-    if (target in control.disabledTargets) return waiting(task, "${Review.label(role)} ждёт: ${targetName(target)} не принимает новые задачи")
-    if (activeOn(target) >= (targets.firstOrNull { it.id == target }?.maxSessions ?: 0)) return waiting(task, "${Review.label(role)} ждёт места на ${targetName(target)}")
+    val order = if (work.apiModel != null && config.remote != null) {
+        targets.filter { it.id !in control.disabledTargets && activeOn(it.id) < it.maxSessions }.map { it.id }
+    } else listOf(work.target)
+    val first = order.firstOrNull() ?: return waiting(task, "${Review.label(role)} ждёт настроенный CLI-target")
+    if (first in control.disabledTargets) return waiting(task, "${Review.label(role)} ждёт: ${targetName(first)} не принимает новые задачи")
+    if (activeOn(first) >= (targets.firstOrNull { it.id == first }?.maxSessions ?: 0)) return waiting(task, "${Review.label(role)} ждёт места на ${targetName(first)}")
     control.maxSessions?.let { max -> if (activeTotal() >= max) return waiting(task, "${Review.label(role)} ждёт: предел сессий контура $max") }
+    val candidates = CliRouteCandidates.select(order, environment)
+    val selected = candidates.accepted.firstOrNull() ?: return waiting(task,
+        "${Review.label(role)} ждёт: ${candidates.firstFailure?.errors?.firstOrNull()?.message ?: "нет допустимого target"}",
+        DiagCode.OPERATION_NOT_ALLOWED)
+    val target = selected.target
     val reviewer = t.policy.reviewer
     val tree = taskWorktree(task) ?: return waiting(task, "для аудита нужно дерево задачи", DiagCode.STATE_CONFLICT)
     if (verifiedHead(task, tree) == null)
@@ -89,7 +97,7 @@ internal fun Orchestrator.launchReview(task: TaskId, role: ReviewRole, attempt: 
         proposed.copy(model = allowed.model, fallbackModel = null, subagents = false)
     } else proposed
     val route = TaskLaunchAdmission.resolve(gate, reviewer, independent)
-    val prepared = when (val admitted = TaskLaunchAdmission.prepare(gate, session, target, reviewer, route)) {
+    val prepared = when (val admitted = TaskLaunchAdmission.prepareSelected(gate, session, reviewer, route, selected)) {
         is Outcome.Failure -> return waiting(task, "${Review.label(role)} ждёт: ${admitted.errors.first().message}", DiagCode.OPERATION_NOT_ALLOWED)
         is Outcome.Success -> admitted.value
     }

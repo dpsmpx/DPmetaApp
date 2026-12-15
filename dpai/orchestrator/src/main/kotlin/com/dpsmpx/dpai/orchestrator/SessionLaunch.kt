@@ -43,7 +43,11 @@ import com.dpsmpx.dpai.tasks.Priority
 import com.dpsmpx.dpai.tasks.TaskRecord
 import java.math.BigDecimal
 
-internal fun Orchestrator.launch(task: TaskId, planned: ExecutionTargetId) {
+internal fun Orchestrator.launch(task: TaskId, planned: ExecutionTargetId) =
+    launch(task, planned, CliEnvironmentAdmission())
+
+/** Источник локального снимка передаётся явно; строгий профиль ещё не подключён к настройкам. */
+internal fun Orchestrator.launch(task: TaskId, planned: ExecutionTargetId, environment: CliEnvironmentAdmission) {
     if (modelAdmissionWaiting(task)) return
     val t = tasks.tasks.getValue(task)
     val worktreeBase = when (val base = taskPlanBase(t)) {
@@ -98,17 +102,22 @@ internal fun Orchestrator.launch(task: TaskId, planned: ExecutionTargetId) {
         control.autoExecutorSwitch -> listOf(t.policy.executor) + com.dpsmpx.dpai.accounts.ExecutorHandover.after(Executor.entries, t.policy.executor)
         else -> listOf(t.policy.executor)
     }
+    val candidates = CliRouteCandidates.select(order, environment)
+    if (candidates.accepted.isEmpty() && candidates.firstFailure != null) {
+        val reason = candidates.firstFailure.errors.first()
+        return waiting(task, reason.message, if (poll != null) DiagCode.CHAT_POLL_WAITING else reason.code)
+    }
     executors@ for (x in executors) {
-        for (candidate in order) {
+        for (candidate in candidates.accepted) {
             lease = accountsLogic.lease(
-                accounts, session, task, clock.now(), candidate, urgent = t.priority.ordinal <= Priority.HIGH.ordinal, exclude = t.excludedSlot.takeIf { poll == null },
+                accounts, session, task, clock.now(), candidate.target, urgent = t.priority.ordinal <= Priority.HIGH.ordinal, exclude = t.excludedSlot.takeIf { poll == null },
                 executor = x, requiredSlot = pollOrigin?.slot,
             )
             if (lease is Outcome.Success) {
-                target = candidate
+                target = candidate.target
                 break@executors
             }
-            if (first == null || candidate == planned) first = lease as Outcome.Failure
+            if (first == null || candidate.target == planned) first = lease as Outcome.Failure
         }
         // К следующему исполнителю — только когда у этого предел, а не занятость или вход.
         if (!accountsLogic.exhausted(accounts, x, clock.now())) break
@@ -158,7 +167,8 @@ internal fun Orchestrator.launch(task: TaskId, planned: ExecutionTargetId) {
     // атомарно становится долговечным намерением до внешнего запуска.
     val gate = aiAdmission
     val route = TaskLaunchAdmission.resolve(gate, slotExec, proposed)
-    val prepared = when (val admitted = TaskLaunchAdmission.prepare(gate, session, target, slotExec, route)) {
+    val selected = candidates.accepted.first { it.target == target }
+    val prepared = when (val admitted = TaskLaunchAdmission.prepareSelected(gate, session, slotExec, route, selected)) {
         is Outcome.Failure -> {
             waiting(task, admitted.errors.first().message, if (poll != null) DiagCode.CHAT_POLL_WAITING else DiagCode.OPERATION_NOT_ALLOWED)
             return
