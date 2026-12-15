@@ -56,7 +56,7 @@ class ApiChatRecordsTest {
         listOf(ChatEntry(ChatRole.USER, "Первый вопрос")), ids.next(IdKinds.PROJECT))
     private val question = "Отложенный вопрос 🧩"
     private val file = ChatFileAttachments.Entry("src/a.kt", "private queued file marker", "ab".repeat(32))
-    private val message = ModelsStore.Submission(question, ChatAttachments.message(question, listOf(file.part)), listOf(file), profile,
+    private val message = ApiChatSubmission(question, ChatAttachments.message(question, listOf(file.part)), listOf(file), profile,
         chat.project, "chosen", "high", "cd".repeat(32))
 
     private fun store(vfs: Vfs = NioVfs(dir), cipher: DraftCipher = this.cipher) = ApiChatRecords(DocumentStore(vfs, "docs"), cipher)
@@ -220,6 +220,32 @@ class ApiChatRecordsTest {
 
         assertIs<Outcome.Success<Unit>>(store().write(listOf(changed), emptyMap(), chat.id))
         assertEquals(ApiChatRecords.Stored(listOf(changed)), store().read().valueOrNull())
+    }
+
+    @Test fun recoveredQueueCanReturnToDraftOnlyAfterDocumentCommit() {
+        val records = store()
+        val encrypted = records.seal(chat.id, message).valueOrNull()!!
+        assertIs<Outcome.Success<Unit>>(records.write(listOf(chat), mapOf(chat.id to encrypted)))
+        val restarted = store()
+        val saved = restarted.read().valueOrNull()!!
+        val recovered = restarted.open(chat.id, saved.queued.getValue(chat.id)).valueOrNull()!!
+        val pending = ScheduledApiMessage(recovered, null, null, null, ApiChatAccess.TEXT, "recovered")
+        val failure = object : Vfs by NioVfs(dir) {
+            override fun write(path: String, bytes: ByteArray) { throw IOException("disk full") }
+        }
+        val failed = ApiChatQueue.returnToDraft(pending, pending) {
+            store(failure).write(saved.chats, emptyMap()).isSuccess
+        }
+        assertEquals(DiagCode.STORAGE_IO_FAILED, failed.errors.single().code)
+        assertEquals(saved, store().read().valueOrNull())
+        val result = ApiChatQueue.returnToDraft(pending, pending) {
+            restarted.write(saved.chats, emptyMap()).isSuccess
+        }
+        assertEquals(recovered, result.valueOrNull())
+        val after = store().read().valueOrNull()!!
+        assertEquals(saved.chats, after.chats)
+        assertTrue(after.queued.isEmpty())
+        assertIs<Outcome.Failure>(ApiChatQueue.returnToDraft(null, pending) { error("already returned") })
     }
 
     @Test fun imageOnlyMessageSurvivesRestartInEncryptedQueue() {

@@ -92,7 +92,7 @@ internal class ApiChatRecords(private val documents: DocumentStore, private val 
         }
     }
 
-    fun seal(id: CorrelationId, submission: ModelsStore.Submission): Outcome<String> {
+    fun seal(id: CorrelationId, submission: ApiChatSubmission): Outcome<String> {
         com.dpsmpx.dpai.providers.ApiChatOptions.binaryAttachmentFailure(submission.images, submission.pdfs)?.let { return it }
         if (submission.mediaRevisions.any { submission.project == null || !HASH.matches(it) }) return invalid()
         val data = linkedMapOf<String, JsonValue>(
@@ -122,12 +122,12 @@ internal class ApiChatRecords(private val documents: DocumentStore, private val 
             .map { Base64.getEncoder().encodeToString(it) }
     }
 
-    fun open(id: CorrelationId, stored: String): Outcome<ModelsStore.Submission> {
+    fun open(id: CorrelationId, stored: String): Outcome<ApiChatSubmission> {
         val bytes = try { Base64.getDecoder().decode(stored) } catch (_: IllegalArgumentException) { return invalid() }
         return cipher.open(record(id), bytes).then { JsonParser().parse(it.toString(Charsets.UTF_8)) }.then(::submission)
     }
 
-    private fun submission(json: JsonValue): Outcome<ModelsStore.Submission> {
+    private fun submission(json: JsonValue): Outcome<ApiChatSubmission> {
         val diagnostics = DiagnosticCollector()
         val fields = JsonFields.root(json, diagnostics) ?: return Outcome.Failure(diagnostics.all)
         val question = fields.string("question") ?: return Outcome.Failure(diagnostics.all)
@@ -191,7 +191,7 @@ internal class ApiChatRecords(private val documents: DocumentStore, private val 
         fields.finish()
         if (diagnostics.hasErrors) return Outcome.Failure(diagnostics.all)
         return ChatAttachments.checkedMessage(chatQuestion(question, images, pdfs), attachments.map(ChatFileAttachments.Entry::part), ChatBook.MAX_TEXT)
-            .map { ModelsStore.Submission(question, it, attachments, profile, project, model, effort, handover, image, pdf, additionalImages, additionalPdfs) }
+            .map { ApiChatSubmission(question, it, attachments, profile, project, model, effort, handover, image, pdf, additionalImages, additionalPdfs) }
     }
 
     private fun record(id: CorrelationId) = "$FORMAT:1:${id.value}"

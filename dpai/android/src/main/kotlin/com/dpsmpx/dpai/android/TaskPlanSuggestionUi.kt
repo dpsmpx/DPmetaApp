@@ -64,7 +64,7 @@ internal fun TaskPlanSuggestion(title: String, objective: String, paths: String,
                         val result = withContext(Dispatchers.IO) {
                             val text = TaskPlan.suggestionPrompt(title, objective, paths)
                             val chat = ModelsStore.newChat(profile, "$label · ${title.trim().take(80)}")
-                            val refused = ModelsStore.send(chat.id, ModelsStore.Submission(text, text, emptyList(), profile, null, null, null, null))
+                            val refused = ModelsStore.send(chat.id, ApiChatSubmission(text, text, emptyList(), profile, null, null, null, null))
                             if (refused != null) {
                                 ModelsStore.deleteChat(chat.id)
                                 Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.OPERATION_NOT_ALLOWED, refused)

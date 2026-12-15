@@ -384,7 +384,7 @@ internal fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile
                             is Outcome.Failure -> prepared.diagnostics.first().message
                             is Outcome.Success -> {
                                 val (text, place) = prepared.value
-                                val message = ModelsStore.Submission(draft, text, files, profile, project, chosen.first, chosen.second, chosen.third,
+                                val message = ApiChatSubmission(draft, text, files, profile, project, chosen.first, chosen.second, chosen.third,
                                     images.firstOrNull(), pdfs.firstOrNull(), images.drop(1), pdfs.drop(1))
                                 withContext(Dispatchers.IO) { ModelsStore.send(c.id, message, after, place, expectedAccess = selectedAccess) }
                             }
