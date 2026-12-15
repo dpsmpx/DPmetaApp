@@ -117,6 +117,33 @@ class TaskLaunchAdmissionTest {
         assertEquals(0, gate.active())
     }
 
+    @Test fun strictEvidenceDoesNotOverrideDeniedModelOrExistingReservation() {
+        val gate = configured()
+        val source = CliEnvironmentAdmission({ required }, { observation }, clock::now)
+        val denied = TaskLaunchAdmission.prepare(gate, session, target, Executor.CLAUDE, route("other"), source)
+        assertEquals(DiagCode.OPERATION_NOT_ALLOWED, denied.errors.single().code)
+        assertEquals(0, gate.active())
+        assertIs<Outcome.Success<*>>(gate.acquire("existing", AiModelRef.native(Executor.CLAUDE, "opus")))
+        val busy = TaskLaunchAdmission.prepare(gate, session, target, Executor.CLAUDE, route("opus"), source)
+        assertEquals(DiagCode.RUNNER_TURN_ACTIVE, busy.errors.single().code)
+        assertEquals(1, gate.active())
+        assertEquals(emptyList(), gate.snapshot().pending)
+    }
+
+    @Test fun recheckRejectsLostCapabilityAndUntrustedObservation() {
+        val gate = configured()
+        var facts = observation
+        val source = CliEnvironmentAdmission({ required }, { facts }, clock::now)
+        val prepared = assertIs<Outcome.Success<TaskLaunchAdmission.Prepared>>(
+            TaskLaunchAdmission.prepare(gate, session, target, Executor.CLAUDE, route("opus"), source)).value
+        facts = observation.copy(confirmedCapabilities = emptySet())
+        assertIs<Outcome.Failure>(prepared.recheck())
+        facts = observation.copy(trustedHost = false)
+        assertIs<Outcome.Failure>(prepared.recheck())
+        gate.abandonPreparation(session.value)
+        assertEquals(0, gate.active())
+    }
+
     @Test fun changedObservationDuringReservationAbandonsOnlyPreparation() {
         val gate = configured()
         var reads = 0

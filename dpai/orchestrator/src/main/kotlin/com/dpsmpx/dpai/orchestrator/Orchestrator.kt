@@ -100,6 +100,7 @@ import com.dpsmpx.dpai.orchestrator.git.WorktreesProjection
 import com.dpsmpx.dpai.orchestrator.git.worktreeEnvelopes
 import com.dpsmpx.dpai.orchestrator.recovery.OrphanScan
 import com.dpsmpx.dpai.orchestrator.recovery.Reconciler
+import com.dpsmpx.dpai.orchestrator.recovery.RecoverySelection
 import com.dpsmpx.dpai.orchestrator.recovery.Resolution
 import com.dpsmpx.dpai.orchestrator.requests.UserRequestsProjection
 import com.dpsmpx.dpai.orchestrator.requests.requestEnvelopes
@@ -1592,15 +1593,13 @@ class Orchestrator(
         commitSessions(Reconciler(sessionsLogic, clock).markPending(sessions))
         val out = reconcilePending(agentFor)
         // PAUSED без handoff: процесс умер между итогом хода и передачей (A-42) — передать сейчас.
-        for (r in sessions.sessions.values.filter { it.apiModel == null && it.state == SessionState.PAUSED }.sortedBy { it.id.value }) react(r.task, r.id, SessionState.PAUSED)
+        for (r in RecoverySelection.pausedCli(sessions)) react(r.task, r.id, SessionState.PAUSED)
         resumeFinish()
         // Сироты (ТЗ, §119; `docs/RECOVERY.md`, §5): аренды и деревья завершённых сессий, задачи
         // RUNNING без живой сессии — безопасные починки сразу, остальное — вопросом.
         // API-намерение не считается потерянным CLI-процессом. Не освобождаем
         // его дерево и не возвращаем задачу RUNNING в READY до отдельной сверки.
-        val protectedTasks = tasks.tasks.values.filter {
-            it.state == TaskState.RUNNING || it.state == TaskState.VERIFIED || taskWorktree(it.id)?.owner != null
-        }.map { it.id }.filter { apiRecoveryWaiting(it) }.toSet()
+        val protectedTasks = RecoverySelection.protectedTasks(tasks.tasks.values, { taskWorktree(it)?.owner != null }, ::apiRecoveryWaiting)
         val protectedTrees = protectedTasks.mapNotNull { taskWorktree(it)?.id }.toSet()
         val orphans = OrphanScan(accountsLogic, tasksLogic).scan(sessions, accounts, tasks, worktrees, emptySet(), clock.now(),
             protectedTasks = protectedTasks, protectedTrees = protectedTrees)
@@ -1622,13 +1621,9 @@ class Orchestrator(
      * заново (так сделал бы OrphanScan); VERIFIED — коммит, `DONE`, слияние.
      */
     private fun resumeFinish() {
-        val live = sessions.sessions.values.filter { !it.terminal }.map { it.task }.toSet()
-        val stuck = tasks.tasks.values.filter { (it.state == TaskState.RUNNING || it.state == TaskState.VERIFIED) && it.id !in live }
-        for (t in stuck.sortedBy { it.id.value }) {
+        for (t in RecoverySelection.unfinished(tasks.tasks.values, sessions)) {
             if (apiRecoveryWaiting(t.id)) continue
-            val last = sessions.forTask(t.id)
-                .maxWithOrNull(compareBy<com.dpsmpx.dpai.sessions.SessionRecord>({ it.createdAt.epochMillis }, { it.turn }, { it.id.value }))
-            if (last?.state != SessionState.COMPLETED || last.apiModel != null) continue
+            val last = RecoverySelection.lastCompletedCli(sessions, t.id) ?: continue
             if (t.state == TaskState.RUNNING) {
                 if (!parkForPoll(t.id, last.id)) finish(t.id, last.id)
             } else {
@@ -1648,7 +1643,7 @@ class Orchestrator(
         lastReconcileAt = clock.now().epochMillis
         val reconciler = Reconciler(sessionsLogic, clock)
         val out = mutableListOf<Reconciler.Result>()
-        for (r in sessions.sessions.values.filter { it.state == SessionState.RECOVERY_PENDING }.sortedBy { it.id.value }) {
+        for (r in RecoverySelection.pending(sessions)) {
             if (r.apiModel != null) { apiRecoveryWaiting(r.task); continue }
             val agent = agentFor(r.target) ?: continue
             val res = reconciler.reconcile(sessions, r.id, agent, accounts.slots[r.slot]?.executor ?: Executor.CLAUDE)
