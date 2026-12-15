@@ -20,6 +20,14 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
+import com.dpsmpx.dpai.execution.target.EnvironmentKind
+import com.dpsmpx.dpai.execution.target.EnvironmentObservation
+import com.dpsmpx.dpai.git.Repository
+import com.dpsmpx.dpai.git.Worktree
+import com.dpsmpx.dpai.orchestrator.efficiency.RouteDecision
+import com.dpsmpx.dpai.core.ids.SessionId
+import com.dpsmpx.dpai.core.hashing.Hashing
 
 class AdmittedRunnerTest {
     private val clock = ManualClock()
@@ -174,6 +182,110 @@ class AdmittedRunnerTest {
             assertEquals(before, gate.snapshot())
         }
         assertIs<Outcome.Success<*>>(r.cancel(session))
+        assertEquals(0, gate.active())
+    }
+
+    /** Источник наблюдений в тесте — локальный fixture, не реальная изоляция. */
+    private inner class StrictFixture(val session: SessionId = ids.next(IdKinds.SESSION)) {
+        val repository = Repository(ids.next(IdKinds.REPOSITORY), target, "/repo")
+        val tree = Worktree(ids.next(IdKinds.WORKTREE), repository.id, "/work/task", "task/1")
+        var current = tree.copy(owner = session)
+        val policy = EnvironmentRequirements.Required("project-1", setOf(EnvironmentKind.VM), setOf("proxy-only"))
+        var environment: EnvironmentObservation? = EnvironmentObservation(target, "guest", "generation-1", "ssh-1", "rules-1",
+            EnvironmentKind.VM, setOf("proxy-only"), true, clock.now(), clock.now() + 1.minutes)
+        var mount: WorkspaceObservation? = WorkspaceObservation(target, "guest", "generation-1", "ssh-1", "rules-1",
+            repository.id, tree.id, tree.path, tree.branch, "mount-1", true, clock.now(), clock.now() + 1.minutes)
+        val location = Hashing.sha256(target.value).hex
+        val route = RouteDecision("model-a", null, null, false, "test")
+        val exactRequest = request.copy(workDir = tree.path)
+        fun select() = CliRouteCandidates.select(listOf(target),
+            CliEnvironmentAdmission({ policy }, { environment }, clock::now, { mount })).accepted.single()
+        fun evidence(selected: CliRouteCandidate, owner: SessionId? = null): CliLaunchEvidence {
+            val bound = selected.bindWorkspace(repository, false, tree.copy(owner = owner), owner).valueOrNull()!!
+            return CliLaunchEvidence(selected, bound, session, session) { current }
+        }
+        fun prepare(g: AiAdmission = gate): CliLaunchEvidence {
+            val selected = select()
+            val evidence = evidence(selected)
+            assertIs<Outcome.Success<*>>(TaskLaunchAdmission.prepareSelected(g, session, Executor.CLAUDE, route, selected, evidence))
+            return evidence
+        }
+        fun runner(evidence: CliLaunchEvidence, g: AiAdmission = gate) = AdmittedRunner(
+            ClaudeCodeCliRunner(agent, { ProviderSessionId.newUuid(random) }), agent, target, g, location,
+            { id -> evidence.takeIf { id == session } },
+        )
+    }
+
+    @Test fun strictRunnerPromotesCombinedProofAndRestoresOnlySameBinding() {
+        val f = StrictFixture()
+        val proof = f.prepare()
+        val r = f.runner(proof)
+        val started = assertIs<Outcome.Success<com.dpsmpx.dpai.execution.claude.RunnerState>>(r.start(f.session, f.exactRequest)).value
+        val saved = gate.snapshot()
+        assertEquals(proof.verify(target, f.session).valueOrNull(), saved.pending.single().environmentFingerprint)
+        val restored = AiAdmission()
+        restored.install(com.dpsmpx.dpai.accounts.AiRoutingState.read(saved.json())) { Outcome.success(Unit) }
+        val originalMount = f.mount!!
+        f.mount = originalMount.copy(mountRevision = "mount-2")
+        val changed = f.runner(f.evidence(f.select(), f.session), restored)
+        assertIs<Outcome.Failure>(changed.adopt(f.session, started.provider, 0, true))
+        assertIs<Outcome.Failure>(changed.cancel(f.session))
+        assertEquals(saved, restored.snapshot())
+        f.mount = originalMount
+        val resumed = f.runner(f.evidence(f.select(), f.session), restored)
+        assertIs<Outcome.Success<*>>(resumed.adopt(f.session, started.provider, 0, true))
+        host.exit(f.session, 0)
+        assertIs<Outcome.Success<*>>(resumed.reconcile(f.session))
+        assertEquals(0, restored.active())
+    }
+
+    @Test fun strictRunnerRejectsUnboundRequestPathsAndExternalMcpBeforeLaunch() {
+        val f = StrictFixture()
+        val r = f.runner(f.prepare())
+        for (invalid in listOf(f.exactRequest.copy(workDir = null), f.exactRequest.copy(workDir = "/other"),
+            f.exactRequest.copy(addDirs = listOf("/other")),
+            f.exactRequest.copy(mcpConfig = com.dpsmpx.dpai.core.serialization.JsonObject.of()))) {
+            assertIs<Outcome.Failure>(r.start(f.session, invalid))
+            assertEquals(null, host.spec(f.session))
+            assertEquals(1, gate.active())
+            assertEquals(emptyList(), gate.snapshot().pending)
+        }
+        assertIs<Outcome.Success<*>>(r.start(f.session, f.exactRequest))
+        assertIs<Outcome.Success<*>>(r.cancel(f.session))
+        assertEquals(0, gate.active())
+    }
+
+    @Test fun strictEvidenceRevokedDuringDurableWritePreventsExternalEffect() {
+        val f = StrictFixture()
+        val g = AiAdmission()
+        g.install(Outcome.success(gate.snapshot())) { next ->
+            if (next.pending.isNotEmpty()) f.environment = null
+            Outcome.success(Unit)
+        }
+        val proof = f.prepare(g)
+        val r = f.runner(proof, g)
+        assertIs<Outcome.Failure>(r.start(f.session, f.exactRequest))
+        assertEquals(null, host.spec(f.session))
+        assertEquals(1, g.active())
+        assertEquals(1, g.snapshot().pending.size)
+        assertIs<Outcome.Failure>(r.reconcile(f.session))
+        assertEquals(1, g.active())
+    }
+
+    @Test fun strictRunnerDoesNotTreatExpiredEvidenceAsLegacyOrReleasePending() {
+        val f = StrictFixture()
+        val proof = f.prepare()
+        val r = f.runner(proof)
+        assertIs<Outcome.Success<*>>(r.start(f.session, f.exactRequest))
+        val before = gate.snapshot()
+        clock.advance(1.minutes)
+        assertIs<Outcome.Failure>(r.inspect(f.session))
+        assertIs<Outcome.Failure>(r.cancel(f.session))
+        assertIs<Outcome.Failure>(r.reconcile(f.session))
+        assertEquals(before, gate.snapshot())
+        f.environment = f.environment!!.copy(observedAt = clock.now(), expiresAt = clock.now() + 1.minutes)
+        f.mount = f.mount!!.copy(observedAt = clock.now(), expiresAt = clock.now() + 1.minutes)
+        assertIs<Outcome.Success<*>>(r.cancel(f.session))
         assertEquals(0, gate.active())
     }
 
