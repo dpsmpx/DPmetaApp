@@ -405,7 +405,11 @@ class AboutLicensesTest(CheckCase):
             member.size = len(data)
             archive.addfile(member, io.BytesIO(data))
         rootfs = stream.getvalue()
-        notice = "# Notices\n" + hashlib.sha256(rootfs).hexdigest() + "\n## Alpine rootfs sample\n| Компонент | Версия | Лицензия |\n|---|---|---|\n| musl | 1.2 | MIT |\n"
+        notice = ("# Notices\n" + hashlib.sha256(rootfs).hexdigest() +
+                  "\n- Example.txt: https://example.org/license\n"
+                  "\n### Native library inventory\n| File | Component | License | Source |\n"
+                  "|---|---|---|---|\n| libexample.so | example | MIT | example.org |\n"
+                  "\n## Alpine rootfs sample\n| Компонент | Версия | Лицензия |\n|---|---|---|\n| musl | 1.2 | MIT |\n")
         entries = {"assets/about/PROVENANCE.md": "first", "assets/about/PROVENANCE-ai.md": "second",
                    "assets/about/THIRD_PARTY.md": notice, "assets/about/runtime-components.txt": "androidx.core:core:1\n",
                    "assets/linux/rootfs.tgz": rootfs}
@@ -413,6 +417,8 @@ class AboutLicensesTest(CheckCase):
         license_file = hashlib.sha256(license_text).hexdigest() + ".txt"
         entries["assets/about/notices/index.tsv"] = license_file + "\texample.jar!/LICENSE\n"
         entries["assets/about/notices/" + license_file] = license_text
+        entries["lib/arm64-v8a/libexample.so"] = b"example ELF"
+        entries["assets/licenses/upstream/Example.txt"] = license_text
         path = os.path.join(self.sample().root, "about.apk")
         def verify(values):
             with zipfile.ZipFile(path, "w") as apk:
@@ -422,6 +428,9 @@ class AboutLicensesTest(CheckCase):
             check.check_about_apk(path, result)
             return result
         self.assertClean(verify(entries))
+        self.assertCatches(verify({**entries, "lib/x86/libunknown.so": b"unknown"}), "без уведомления")
+        self.assertCatches(verify({k: v for k, v in entries.items() if not k.endswith("Example.txt")}), "перечень полных текстов не совпал")
+        self.assertCatches(verify({**entries, "assets/licenses/upstream/Example.txt": b""}), "пустой текст лицензии")
         self.assertCatches(verify({**entries, "assets/about/notices/" + license_file: b"damaged"}), "уведомление отсутствует или повреждено")
         self.assertCatches(verify({**entries, "assets/about/notices/index.tsv": ""}), "пустой индекс")
         self.assertCatches(verify({**entries, "assets/about/THIRD_PARTY.md": notice.replace("MIT", "BSD")}), "перечень Alpine не совпал")

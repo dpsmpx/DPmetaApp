@@ -1133,7 +1133,46 @@ def check_pult_apk(path, r):
                     r.add(f"{path}:{name}", "предметные настройки проектов автора не поставляются")
 
 
-def check_about_apk(path, r):
+def check_native_notices(apk, path, notice, r):
+    """Каждой фактически упакованной нативной библиотеке нужна строка аудита."""
+    section = re.search(r"^### Native library inventory[^\n]*\n([\s\S]*?)(?=^#{1,3} |\Z)", notice, flags=re.MULTILINE)
+    listed = set()
+    if section:
+        for line in section.group(1).splitlines():
+            if not line.startswith("|"):
+                continue
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            if len(cells) == 4 and cells[0].endswith(".so"):
+                if not re.fullmatch(r"[A-Za-z0-9._+-]+\.so", cells[0]) or cells[0] in listed or not all(cells):
+                    r.add(f"{path}:assets/about/THIRD_PARTY.md", "некорректная или повторная строка нативной библиотеки")
+                listed.add(cells[0])
+    actual = {name.rsplit("/", 1)[-1] for name in apk.namelist() if name.startswith("lib/") and name.endswith(".so")}
+    if not actual or not listed or actual != listed:
+        r.add(f"{path}:assets/about/THIRD_PARTY.md",
+              f"перечень нативных библиотек не совпал: без уведомления {sorted(actual - listed)}, лишние {sorted(listed - actual)}")
+    r.scanned += len(actual)
+
+
+def check_upstream_notices(apk, path, notice, r, source_root=None):
+    """Указанный в документе полный текст должен присутствовать в APK без изменения."""
+    prefix = "assets/licenses/upstream/"
+    listed = set(re.findall(r"^- ([A-Za-z0-9][A-Za-z0-9._-]*\.txt): https://", notice, flags=re.MULTILINE))
+    actual = {name[len(prefix):] for name in apk.namelist() if name.startswith(prefix) and not name.endswith("/")}
+    if not listed or listed != actual:
+        r.add(f"{path}:assets/about/THIRD_PARTY.md",
+              f"перечень полных текстов не совпал: нет {sorted(listed - actual)}, лишние {sorted(actual - listed)}")
+    for name in sorted(listed & actual):
+        data = apk.read(prefix + name)
+        if not data.strip():
+            r.add(f"{path}:{prefix + name}", "пустой текст лицензии")
+        elif source_root is not None:
+            original = os.path.join(source_root, "app", "src", "main", prefix, name)
+            if not os.path.isfile(original) or data != open(original, "rb").read():
+                r.add(f"{path}:{prefix + name}", "текст лицензии отличается от исходного файла")
+        r.scanned += 1
+
+
+def check_about_apk(path, r, source_root=None):
     """Проверка фактического APK, а не только деклараций сборки."""
     with zipfile.ZipFile(path) as apk:
         required = ("assets/about/PROVENANCE.md", "assets/about/PROVENANCE-ai.md",
@@ -1172,6 +1211,8 @@ def check_about_apk(path, r):
         if not graph or graph != sorted(set(graph)) or any(not re.fullmatch(r"[^:\s]+:[^:\s]+:[^:\s]+", row) for row in graph):
             r.add(f"{path}:{required[3]}", "пустой или некорректный runtime-граф")
         notice = apk.read(required[2]).decode("utf-8")
+        check_native_notices(apk, path, notice, r)
+        check_upstream_notices(apk, path, notice, r, source_root)
         rootfs = apk.read(required[4])
         if hashlib.sha256(rootfs).hexdigest() not in notice:
             r.add(f"{path}:{required[2]}", "перечень Alpine не привязан к фактическому rootfs")
@@ -1213,7 +1254,7 @@ def check_pult_packages(root, sdk=None):
         path = paths[0]
         try:
             check_pult_apk(path, r)
-            check_about_apk(path, r)
+            check_about_apk(path, r, root)
         except (OSError, ValueError, zipfile.BadZipFile, struct.error, tarfile.TarError) as e:
             r.add(path, f"не удалось проверить APK: {e}")
     return r

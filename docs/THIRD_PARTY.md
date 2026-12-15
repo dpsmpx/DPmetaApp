@@ -113,8 +113,10 @@ published 0.3.75 native build.
 | libproot.so | PRoot, talloc, musl, LLVM builtins | GPL-2.0-or-later; LGPL-3.0-or-later; MIT; Apache-2.0 WITH LLVM-exception | Pinned build |
 | libvosk.so | Vosk with Kaldi/OpenFst/BLAS/LAPACK | Apache-2.0; upstream OpenBLAS/CLAPACK BSD-3-Clause; other notices require review | Embedded families confirmed; exact revisions unresolved |
 
-The native table is checked against every packaged .so name. It does not
-claim all per-file copyrights or link-time obligations have been satisfied.
+The native table is checked against every packaged .so name. Each upstream
+text named above is also checked for presence and byte equality with its
+repository copy. These checks do not claim all per-file copyrights or
+link-time obligations have been satisfied.
 
 ### Outstanding distribution checks
 
