@@ -124,10 +124,12 @@ class TaskLaunchAdmissionTest {
         assertEquals(DiagCode.OPERATION_NOT_ALLOWED, denied.errors.single().code)
         assertEquals(0, gate.active())
         assertIs<Outcome.Success<*>>(gate.acquire("existing", AiModelRef.native(Executor.CLAUDE, "opus")))
+        val before = gate.snapshot()
+        assertEquals(listOf("existing"), before.pending.map { it.owner })
         val busy = TaskLaunchAdmission.prepare(gate, session, target, Executor.CLAUDE, route("opus"), source)
         assertEquals(DiagCode.RUNNER_TURN_ACTIVE, busy.errors.single().code)
         assertEquals(1, gate.active())
-        assertEquals(emptyList(), gate.snapshot().pending)
+        assertEquals(before.pending, gate.snapshot().pending)
     }
 
     @Test fun recheckRejectsLostCapabilityAndUntrustedObservation() {

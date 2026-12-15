@@ -1232,25 +1232,7 @@ class Orchestrator(
     internal fun apiRecoveryReason(task: TaskId): String? {
         val store = documents ?: return null
         val runs = ApiTaskRunStore(store)
-        return when (val run = runs.readTask(task)) {
-            is Outcome.Failure -> "API-задача требует сверки: " + run.errors.first().message
-            is Outcome.Success -> run.value?.let { record ->
-                val tree = taskWorktree(task)
-                val same = tree != null && tree.id == record.identity.tree && tree.owner == record.identity.session &&
-                    config.repository?.target == record.identity.target
-                if (!same) "API-задача требует сверки привязки рабочего дерева"
-                else when (record.phase) {
-                    ApiTaskRunPhase.PREPARED -> "дерево подготовлено, запрос не отправлен"
-                    ApiTaskRunPhase.STARTED -> "исход API-хода не подтверждён; требуется сверка"
-                    ApiTaskRunPhase.REPORTED -> when (val intent = runs.readAcceptance(record.identity)) {
-                        is Outcome.Failure -> "API-задача требует сверки намерения принятия: " + intent.errors.first().message
-                        is Outcome.Success -> if (intent.value != null) "API-коммит подготовлен; требуется сверка принятия"
-                            else "API-модель ответила; требуется штатная проверка"
-                    }
-                    ApiTaskRunPhase.RECONCILE -> "API-ход прерван; требуется сверка рабочего дерева"
-                }
-            }
-        }
+        return ApiRecoveryFence.reason(runs.readTask(task), { taskWorktree(task) }, config.repository?.target, runs::readAcceptance)
     }
 
     internal fun apiRecoveryWaiting(task: TaskId): Boolean {
