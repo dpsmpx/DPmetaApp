@@ -4,6 +4,10 @@ import com.dpsmpx.dpai.core.clock.Timestamp
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.ExecutionTargetId
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.hashing.Hashing
+import com.dpsmpx.dpai.core.serialization.JsonObject
+import com.dpsmpx.dpai.core.serialization.JsonArray
+import com.dpsmpx.dpai.core.serialization.JsonString
 import com.dpsmpx.dpai.execution.target.EnvironmentKind
 import com.dpsmpx.dpai.execution.target.EnvironmentObservation
 
@@ -27,7 +31,20 @@ internal data class EnvironmentProof(
     val bindingRevision: String,
     val rulesRevision: String,
     val kind: EnvironmentKind,
-)
+) {
+    /** Каноническая идентичность политики и среды: порядок Set не влияет.
+     * Отпечаток не является свежим доказательством и не заменяет проверку дерева.
+     */
+    fun fingerprint(): String = Hashing.sha256(JsonObject.of(
+        "schema" to JsonString("dpai.environment-proof.v1"), "target" to JsonString(target.value),
+        "revision" to JsonString(requirements.revision),
+        "kinds" to JsonArray(requirements.kinds.map { it.name }.sorted().map(::JsonString)),
+        "capabilities" to JsonArray(requirements.capabilities.sorted().map(::JsonString)),
+        "instance" to JsonString(instance), "generation" to JsonString(generation),
+        "binding" to JsonString(bindingRevision), "rules" to JsonString(rulesRevision),
+        "kind" to JsonString(kind.name),
+    )).hex
+}
 
 /** Чистая проверка: не выбирает слот, не запускает процессы и не обращается к SSH. */
 internal object EnvironmentAdmission {

@@ -71,6 +71,8 @@ class AdmittedRunner(
     /** Только подтверждённый выход; LOST и потерянный ответ сохраняют резерв. */
     @Synchronized
     fun reconcile(session: SessionId): Outcome<Unit> {
+        val environment = admission.checkNativeEnvironment(session.value)
+        if (environment is Outcome.Failure) return environment
         val pending = admission.snapshot().pending.firstOrNull { it.owner == session.value } ?: return Outcome.success(Unit)
         if (pending.target != target || pending.location != location) return Outcome.failure(DiagCode.STATE_CONFLICT, "адрес ИИ-запуска изменён: исходный target ещё не сверен")
         return when (val r = agent.status(session)) {
@@ -102,6 +104,9 @@ class AdmittedRunner(
 
     /** Не обращаемся к другому хосту даже для чтения или остановки прежней сессии. */
     private fun checkPendingLocation(session: SessionId): Outcome<Unit> {
+        // Штатный раннер ещё не умеет получать доверенное свидетельство: строгий резерв закрыт.
+        val environment = admission.checkNativeEnvironment(session.value)
+        if (environment is Outcome.Failure) return environment
         val pending = admission.snapshot().pending.firstOrNull { it.owner == session.value }
             ?: return Outcome.success(Unit)
         if (pending.target != target || pending.location != location)

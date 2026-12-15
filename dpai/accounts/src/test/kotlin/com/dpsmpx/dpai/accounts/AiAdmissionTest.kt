@@ -111,6 +111,47 @@ class AiAdmissionTest {
         assertIs<Outcome.Success<*>>(g.acquire("chat", api))
     }
 
+    @Test fun strictEnvironmentFingerprintSurvivesPromotionAndRestart() {
+        val target = IdKinds.TARGET.trusted("tgt_01J9ZQ3K8M7N6P5R4S3T2V1W0X")
+        val location = "a".repeat(64)
+        val fingerprint = "b".repeat(64)
+        val g = gate(AiMode.SINGLE, listOf(cli))
+        assertIs<Outcome.Success<*>>(g.prepareNative("session", cli, target, environmentFingerprint = fingerprint))
+        assertIs<Outcome.Failure>(g.checkNativeEnvironment("session"))
+        assertIs<Outcome.Failure>(g.acquireNativeTurn("session", cli, target, 1, location))
+        assertIs<Outcome.Failure>(g.acquireNativeTurn("session", cli, target, 1, location, "c".repeat(64)))
+        assertEquals(1, g.active())
+        assertEquals(emptyList(), g.snapshot().pending)
+        assertIs<Outcome.Success<*>>(g.acquireNativeTurn("session", cli, target, 1, location, fingerprint))
+        val saved = g.snapshot()
+        assertEquals(fingerprint, saved.pending.single().environmentFingerprint)
+        val restored = AiAdmission()
+        restored.install(AiRoutingState.read(saved.json())) { Outcome.success(Unit) }
+        assertEquals(saved, restored.snapshot())
+        assertIs<Outcome.Failure>(restored.recover("session", cli, target, location))
+        assertIs<Outcome.Failure>(restored.recover("session", cli, target, location, "c".repeat(64)))
+        assertIs<Outcome.Success<*>>(restored.recover("session", cli, target, location, fingerprint))
+        assertEquals(saved, restored.snapshot())
+        assertIs<Outcome.Failure>(restored.recover("missing", cli, target, location, fingerprint))
+    }
+
+    @Test fun malformedEnvironmentFingerprintAndMissingStrictPreparationFailClosed() {
+        val target = IdKinds.TARGET.trusted("tgt_01J9ZQ3K8M7N6P5R4S3T2V1W0X")
+        val g = gate(AiMode.SINGLE, listOf(cli))
+        assertIs<Outcome.Failure>(g.prepareNative("session", cli, target, environmentFingerprint = "invalid"))
+        assertIs<Outcome.Failure>(g.acquireNativeTurn("session", cli, target, 1, "a".repeat(64), "b".repeat(64)))
+        assertIs<Outcome.Failure>(AiAdmission(installed = false).prepareNative("session", cli, target, environmentFingerprint = "b".repeat(64)))
+        assertEquals(0, g.active())
+        val valid = AiRoutingState(pending = listOf(AiReservation("session", cli, target, turn = 1,
+            location = "a".repeat(64), environmentFingerprint = "b".repeat(64))))
+        val row = (valid.json()["pending"] as com.dpsmpx.dpai.core.serialization.JsonArray).items.single() as JsonObject
+        for (invalid in listOf(com.dpsmpx.dpai.core.serialization.JsonNull, com.dpsmpx.dpai.core.serialization.JsonString("bad"))) {
+            val changed = JsonObject(row.fields + ("environment" to invalid))
+            val bad = JsonObject(valid.json().fields + ("pending" to com.dpsmpx.dpai.core.serialization.JsonArray(listOf(changed))))
+            assertIs<Outcome.Failure>(AiRoutingState.read(bad))
+        }
+    }
+
     @Test fun failedPromotionDoesNotLaunchAndCleanupReleasesOnlyPreparation() {
         val initial = AiRoutingState(AiModePolicy(AiMode.MULTI_SEQUENTIAL, listOf(api, cli)))
         val g = AiAdmission()

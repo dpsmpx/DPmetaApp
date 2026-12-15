@@ -10,6 +10,7 @@ internal class CliRouteCandidate(
     private val proof: EnvironmentProof?,
 ) {
     fun recheck(): Outcome<Unit> = environment.recheck(target, proof)
+    fun environmentFingerprint(): String? = proof?.fingerprint()
 
     fun bindWorkspace(repository: com.dpsmpx.dpai.git.Repository?, remote: Boolean,
                       tree: com.dpsmpx.dpai.git.Worktree?, owner: com.dpsmpx.dpai.core.ids.SessionId?): Outcome<CliWorkspaceBinding?> =

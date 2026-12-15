@@ -177,6 +177,31 @@ class AdmittedRunnerTest {
         assertEquals(0, gate.active())
     }
 
+    @Test fun legacyRunnerCannotTouchStrictPreparationOrRestoredIntent() {
+        val session = ids.next(IdKinds.SESSION)
+        val fingerprint = "c".repeat(64)
+        val location = com.dpsmpx.dpai.core.hashing.Hashing.sha256(target.value).hex
+        assertIs<Outcome.Success<*>>(gate.prepareNative(session.value, model, target, environmentFingerprint = fingerprint))
+        val r = runner()
+        assertIs<Outcome.Failure>(r.start(session, request))
+        assertEquals(null, host.spec(session))
+        assertEquals(1, gate.active())
+        assertIs<Outcome.Success<*>>(gate.acquireNativeTurn(session.value, model, target, 1, location, fingerprint))
+        val saved = gate.snapshot()
+        val restored = AiAdmission()
+        restored.install(com.dpsmpx.dpai.accounts.AiRoutingState.read(saved.json())) { Outcome.success(Unit) }
+        val original = ClaudeCodeCliRunner(agent, { ProviderSessionId.newUuid(random) })
+        val spy = object : com.dpsmpx.dpai.execution.claude.ClaudeRunner by original {
+            override fun inspect(session: com.dpsmpx.dpai.core.ids.SessionId): Outcome<com.dpsmpx.dpai.execution.claude.RunnerState> = error("strict inspect")
+            override fun cancel(session: com.dpsmpx.dpai.core.ids.SessionId): Outcome<com.dpsmpx.dpai.execution.claude.RunnerState> = error("strict cancel")
+        }
+        val oldRunner = AdmittedRunner(spy, agent, target, restored)
+        assertIs<Outcome.Failure>(oldRunner.inspect(session))
+        assertIs<Outcome.Failure>(oldRunner.cancel(session))
+        assertIs<Outcome.Failure>(oldRunner.reconcile(session))
+        assertEquals(saved, restored.snapshot())
+    }
+
     @Test fun recoveryCannotAdoptAnotherBackendEvenForStoppedTurn() {
         val session = ids.next(IdKinds.SESSION)
         val r = runner()

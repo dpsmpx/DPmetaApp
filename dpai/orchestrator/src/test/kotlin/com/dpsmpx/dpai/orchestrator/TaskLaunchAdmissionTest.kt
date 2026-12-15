@@ -146,6 +146,23 @@ class TaskLaunchAdmissionTest {
         assertEquals(0, gate.active())
     }
 
+    @Test fun fingerprintIsCanonicalAndBindsEveryEnvironmentIdentityField() {
+        val policy = required.copy(kinds = linkedSetOf(EnvironmentKind.VM, EnvironmentKind.CONTAINER),
+            capabilities = linkedSetOf("proxy-only", "network"))
+        val facts = observation.copy(confirmedCapabilities = policy.capabilities)
+        val proof = EnvironmentAdmission.evaluate(policy, target, facts, clock.now()).valueOrNull()!!
+        val reordered = policy.copy(kinds = linkedSetOf(EnvironmentKind.CONTAINER, EnvironmentKind.VM),
+            capabilities = linkedSetOf("network", "proxy-only"))
+        assertEquals(proof.fingerprint(), proof.copy(requirements = reordered).fingerprint())
+        val variants = listOf(proof.copy(target = ids.next(IdKinds.TARGET)),
+            proof.copy(instance = "other"), proof.copy(generation = "other"), proof.copy(bindingRevision = "other"),
+            proof.copy(rulesRevision = "other"), proof.copy(kind = EnvironmentKind.CONTAINER),
+            proof.copy(requirements = policy.copy(revision = "other")),
+            proof.copy(requirements = policy.copy(capabilities = setOf("proxy-only"))))
+        assertEquals(variants.size, variants.map { it.fingerprint() }.distinct().size)
+        for (variant in variants) kotlin.test.assertNotEquals(proof.fingerprint(), variant.fingerprint())
+    }
+
     @Test fun switchingBetweenTwoAllowedEnvironmentKindsRequiresNewAdmission() {
         val gate = configured()
         var facts = observation

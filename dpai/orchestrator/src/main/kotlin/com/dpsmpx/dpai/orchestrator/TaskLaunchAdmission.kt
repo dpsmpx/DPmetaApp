@@ -41,7 +41,8 @@ internal object TaskLaunchAdmission {
             is Outcome.Success -> Unit
         }
         // prepareNative заново проверяет политику и занятость под общим замком.
-        when (val reserved = gate.prepareNative(session.value, AiModelRef.native(executor, route.model), candidate.target)) {
+        when (val reserved = gate.prepareNative(session.value, AiModelRef.native(executor, route.model), candidate.target,
+            environmentFingerprint = candidate.environmentFingerprint())) {
             is Outcome.Failure -> return reserved
             is Outcome.Success -> Unit
         }

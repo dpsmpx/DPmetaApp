@@ -75,12 +75,14 @@ data class AiModePolicy(val mode: AiMode, val allowed: List<AiModelRef>) {
 }
 
 /** Резерв CLI/облачного вызова переживает процесс приложения; текст и ключи в него не входят. */
-data class AiReservation(val owner: String, val model: AiModelRef, val target: ExecutionTargetId? = null, val reference: String? = null, val turn: Int? = null, val location: String? = null) {
+data class AiReservation(val owner: String, val model: AiModelRef, val target: ExecutionTargetId? = null, val reference: String? = null, val turn: Int? = null, val location: String? = null, val environmentFingerprint: String? = null) {
     init {
         require(owner.length in 1..200 && owner.none(Char::isISOControl))
         require(reference == null || reference.length <= 500 && reference.none(Char::isISOControl))
         require(turn == null || turn > 0 && model.native)
         require(location == null || model.native && location.matches(Regex("[0-9a-f]{64}")))
+        require(environmentFingerprint == null || model.native && target != null && location != null && turn != null &&
+            environmentFingerprint.matches(Regex("[0-9a-f]{64}")))
     }
 }
 
@@ -89,9 +91,11 @@ data class AiRoutingState(val policy: AiModePolicy? = null, val pending: List<Ai
     val revision: String get() = policy?.revision ?: "unconfigured"
     fun json(): JsonObject = JsonObject.of("format" to JsonString("dpai.model-routing"), "version" to JsonNumber.of(1),
         "policy" to (policy?.json() ?: JsonNull), "pending" to JsonArray(pending.map {
-            JsonObject.of("owner" to JsonString(it.owner), "model" to it.model.json(),
+            val base = JsonObject.of("owner" to JsonString(it.owner), "model" to it.model.json(),
                 "target" to (it.target?.value?.let(::JsonString) ?: JsonNull), "reference" to (it.reference?.let(::JsonString) ?: JsonNull),
                 "turn" to (it.turn?.let { n -> JsonNumber.of(n) } ?: JsonNull), "location" to (it.location?.let(::JsonString) ?: JsonNull))
+            // Legacy-записи сохраняют прежнюю схему. Старый читатель строгой записи откажет, а не потеряет привязку.
+            it.environmentFingerprint?.let { fingerprint -> JsonObject(base.fields + ("environment" to JsonString(fingerprint))) } ?: base
         }))
     companion object {
         fun read(raw: JsonValue): Outcome<AiRoutingState> = try {
@@ -100,12 +104,14 @@ data class AiRoutingState(val policy: AiModePolicy? = null, val pending: List<Ai
             require(o["format"] == JsonString("dpai.model-routing") && o["version"] == JsonNumber.of(1))
             val pending = (o["pending"] as JsonArray).items.also { require(it.size <= 256) }.map {
                 val r = it as JsonObject
-                require(r.fields.keys == setOf("owner", "model", "target", "reference", "turn", "location"))
+                val legacy = setOf("owner", "model", "target", "reference", "turn", "location")
+                require(r.fields.keys == legacy || r.fields.keys == legacy + "environment")
                 val target = if (r["target"] == JsonNull) null else IdKinds.TARGET.parse((r["target"] as JsonString).value).valueOrNull() ?: error("id не target")
                 AiReservation((r["owner"] as JsonString).value, AiModelRef.read(r["model"]!!), target,
                     if (r["reference"] == JsonNull) null else (r["reference"] as JsonString).value,
                     if (r["turn"] == JsonNull) null else (r["turn"] as JsonNumber).toLongExact()!!.also { n -> require(n in 1..Int.MAX_VALUE) }.toInt(),
-                    if (r["location"] == JsonNull) null else (r["location"] as JsonString).value)
+                    if (r["location"] == JsonNull) null else (r["location"] as JsonString).value,
+                    if ("environment" in r.fields) (r["environment"] as JsonString).value else null)
             }
             Outcome.success(AiRoutingState(if (o["policy"] == JsonNull) null else AiModePolicy.read(o["policy"]!!), pending))
         } catch (_: RuntimeException) { Outcome.failure(DiagCode.VALUE_INVALID, "неверная или неподдержанная настройка режима ИИ") }
@@ -125,7 +131,7 @@ class AiAdmission(private var installed: Boolean = true) {
     // Тождество разрешения, а не только имя владельца: старый finally не снимает новый ход.
     private val permits = LinkedHashMap<String, Permit>()
     // До вызова раннера: только локальная подготовка, ни одного внешнего запуска.
-    private data class Preparation(val model: AiModelRef, val target: ExecutionTargetId)
+    private data class Preparation(val model: AiModelRef, val target: ExecutionTargetId, val environmentFingerprint: String?)
     private val preparations = LinkedHashMap<String, Preparation>()
     private val apiPreparations = LinkedHashMap<String, ApiPreparation>()
 
@@ -177,33 +183,52 @@ class AiAdmission(private var installed: Boolean = true) {
      * Атомарный допуск до создания сессии. Резерв в памяти не означает запуск:
      * после смерти процесса внешнего вызова ещё не было либо есть durable intent.
      */
-    @Synchronized fun prepareNative(owner: String, model: AiModelRef, target: ExecutionTargetId, requireLegacyMode: Boolean = false): Outcome<Unit> {
+    @Synchronized fun prepareNative(owner: String, model: AiModelRef, target: ExecutionTargetId, requireLegacyMode: Boolean = false,
+                                    environmentFingerprint: String? = null): Outcome<Unit> {
         require(model.native && owner.length in 1..200 && owner.none(Char::isISOControl))
+        if (environmentFingerprint != null && (!installed || requireLegacyMode || !environmentFingerprint.matches(Regex("[0-9a-f]{64}"))))
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "недоступен долговечный допуск строгой среды")
         if (!installed) return Outcome.success(Unit)
         if (requireLegacyMode && state.policy != null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "CLI не поддерживает ограничения настроенного режима ИИ")
         when (val checked = check(model)) { is Outcome.Failure -> return checked; is Outcome.Success -> Unit }
         if (owner in api || owner in preparations || owner in apiPreparations || state.pending.any { it.owner == owner }) return busy()
         if (preparations.size >= 256) return busy()
-        preparations[owner] = Preparation(model, target)
+        preparations[owner] = Preparation(model, target, environmentFingerprint)
         return Outcome.success(Unit)
     }
 
     /** Только первый ход с тем же точным владельцем, моделью и target.
      * Переход к durable intent под тем же замком: окно для второго API-вызова отсутствует.
      */
-    @Synchronized fun acquireNativeTurn(owner: String, model: AiModelRef, target: ExecutionTargetId, turn: Int, location: String): Outcome<Permit> {
-        val preparation = preparations[owner] ?: return acquire(owner, model, target, turn, location)
-        if (preparation != Preparation(model, target) || turn != 1) {
+    @Synchronized fun acquireNativeTurn(owner: String, model: AiModelRef, target: ExecutionTargetId, turn: Int, location: String,
+                                        environmentFingerprint: String? = null): Outcome<Permit> {
+        val preparation = preparations[owner]
+        if (preparation == null) {
+            if (environmentFingerprint != null) return Outcome.failure(DiagCode.STATE_CONFLICT, "нет предварительного допуска строгой среды")
+            return acquire(owner, model, target, turn, location)
+        }
+        if (preparation != Preparation(model, target, environmentFingerprint) || turn != 1) {
             return Outcome.failure(DiagCode.STATE_CONFLICT, "параметры запуска отличаются от предварительного резерва")
         }
         if (owner in api || state.pending.any { it.owner == owner } || state.pending.size >= 256) return busy()
         if (state.policy != null && (model !in state.policy!!.allowed || active() != 1)) return busy()
-        val reservation = AiReservation(owner, model, target, turn = turn, location = location)
+        val reservation = AiReservation(owner, model, target, turn = turn, location = location, environmentFingerprint = environmentFingerprint)
         when (val saved = commit(state.copy(pending = state.pending + reservation))) {
             is Outcome.Failure -> return saved
             is Outcome.Success -> preparations.remove(owner)
         }
         return Outcome.success(issuePermit(owner))
+    }
+
+    /** Раннер проверяет отпечаток перед любым обращением к внешнему агенту.
+     * Отсутствие свидетельства не превращает строгий резерв в Legacy.
+     */
+    @Synchronized fun checkNativeEnvironment(owner: String, environmentFingerprint: String? = null): Outcome<Unit> {
+        problem?.let { return Outcome.failure(DiagCode.STATE_CONFLICT, "режим ИИ не прочитан: $it") }
+        val expected = preparations[owner]?.environmentFingerprint
+            ?: state.pending.firstOrNull { it.owner == owner }?.environmentFingerprint
+        return if (expected == environmentFingerprint) Outcome.success(Unit)
+            else Outcome.failure(DiagCode.STATE_CONFLICT, "нет совпадающего свидетельства среды ИИ-запуска")
     }
 
     /** Отмена только локальной подготовки; никогда не освобождает durable intent. */
@@ -249,19 +274,24 @@ class AiAdmission(private var installed: Boolean = true) {
     }
 
     /** Сверка уже существующего процесса не запускает новую модель и допускается при несовпадении политики. */
-    @Synchronized fun recover(owner: String, model: AiModelRef, target: ExecutionTargetId?, location: String? = null): Outcome<Unit> {
+    @Synchronized fun recover(owner: String, model: AiModelRef, target: ExecutionTargetId?, location: String? = null,
+                              environmentFingerprint: String? = null): Outcome<Unit> {
+        if (environmentFingerprint != null && !installed)
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "нет долговечного резерва строгой среды")
         if (!installed) return Outcome.success(Unit)
         if (model.api) return Outcome.failure(DiagCode.VALUE_INVALID, "API-вызов нельзя подхватывать как внешний процесс")
         if (owner in preparations || owner in apiPreparations || owner in api) return busy()
         state.pending.firstOrNull { it.owner == owner }?.let {
             // При подхвате CLI точная модель может быть неизвестна, но backend,
             // профиль, target и адрес обязаны соответствовать исходному запуску.
-            return if (it.target == target && it.location == location &&
+            return if (it.target == target && it.location == location && it.environmentFingerprint == environmentFingerprint &&
                 it.model.backend == model.backend && it.model.profile == model.profile &&
                 (model.model == null || it.model.model == model.model)) Outcome.success(Unit)
             else Outcome.failure(DiagCode.STATE_CONFLICT, "идентичность прежнего ИИ-запуска изменилась; требуется сверка исходного target")
         }
         if (state.pending.size >= 256) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "достигнут предел незавершённых ИИ-вызовов")
+        if (environmentFingerprint != null)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "нельзя восстановить строгую среду без прежнего намерения")
         return commit(state.copy(pending = state.pending + AiReservation(owner, model, target, location = location)))
     }
 
