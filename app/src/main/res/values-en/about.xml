@@ -17,4 +17,8 @@
     <string name="dpmeta_about_search">Search component, version or license</string>
     <string name="dpmeta_about_empty">No matching components.</string>
     <string name="dpmeta_about_unknown_license">License needs review</string>
+    <string name="dpmeta_about_notice_texts">Full licenses and notices</string>
+    <string name="dpmeta_about_notice_unavailable">Text unavailable or unsupported format.</string>
+    <string name="dpmeta_about_notice_close">Close</string>
+    <string name="dpmeta_about_notice_back">Back to list</string>
 </resources>

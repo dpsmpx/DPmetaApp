@@ -1148,6 +1148,26 @@ def check_about_apk(path, r):
         for name in required[:2]:
             if not apk.read(name).strip():
                 r.add(f"{path}:{name}", "пустой документ происхождения")
+        index_path = "assets/about/notices/index.tsv"
+        if index_path not in apk.namelist():
+            r.add(f"{path}:{index_path}", "нет индекса исходных уведомлений")
+        else:
+            index = apk.read(index_path).decode("utf-8").splitlines()
+            if not index:
+                r.add(f"{path}:{index_path}", "пустой индекс исходных уведомлений")
+            checked = set()
+            for row in index:
+                fields = row.split("\t", 1)
+                if len(fields) != 2 or not re.fullmatch(r"[a-f0-9]{64}\.txt", fields[0]) or not fields[1].strip():
+                    r.add(f"{path}:{index_path}", "неверная строка индекса")
+                    continue
+                asset = "assets/about/notices/" + fields[0]
+                if asset in checked:
+                    continue
+                checked.add(asset)
+                if asset not in apk.namelist() or hashlib.sha256(apk.read(asset)).hexdigest() != fields[0][:-4]:
+                    r.add(f"{path}:{asset}", "исходное уведомление отсутствует или повреждено")
+            r.scanned += len(checked)
         graph = apk.read(required[3]).decode("utf-8").splitlines()
         if not graph or graph != sorted(set(graph)) or any(not re.fullmatch(r"[^:\s]+:[^:\s]+:[^:\s]+", row) for row in graph):
             r.add(f"{path}:{required[3]}", "пустой или некорректный runtime-граф")

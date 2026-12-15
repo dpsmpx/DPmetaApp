@@ -63,6 +63,13 @@ licenses/upstream assets (line endings and trailing whitespace normalized):
 - musl-1.2.6.txt: https://github.com/ifduyue/musl/blob/v1.2.6/COPYRIGHT (git blob 2f15edc7a17936b15d563363a1e9b70aa3bcbc2b).
 - JSch-2.28.7.txt: https://github.com/mwiede/jsch/blob/jsch-2.28.7/LICENSE.txt (git blob 303096bf35298ed19a9fc42c8fc91d1b955337ce).
 
+New builds copy actual LICENSE/NOTICE/COPYRIGHT/COPYING/DEPENDENCIES/about.html
+entries from resolved external JAR/AAR (also embedded classes.jar/libs jars)
+into a content-addressed asset index, without downloading new artifacts.
+Identical texts are stored once; all original paths remain in the index.
+An offline reader opens these texts and the existing packaged notices.
+The new APK must still pass the packaging checks.
+
 ### Outstanding distribution checks
 
 The Vosk Android AAR contains libvosk.so. The upstream Android build script

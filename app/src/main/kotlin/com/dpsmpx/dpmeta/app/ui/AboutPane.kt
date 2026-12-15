@@ -39,6 +39,7 @@ internal fun AboutPane(view: PultView) {
         }
         if (linkFailed) Text(stringResource(R.string.dpmeta_about_link_failed), color = MaterialTheme.colorScheme.error)
         Text(stringResource(R.string.dpmeta_about_scope), style = MaterialTheme.typography.bodySmall)
+        LicenseNoticeReader()
         if (!view.licensesLoaded) {
             Text(stringResource(R.string.dpmeta_about_loading))
         } else {

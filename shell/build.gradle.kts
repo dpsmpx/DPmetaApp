@@ -5,6 +5,9 @@
 // отдельной сборкой «AI» (DP_AI_Orcestrator:D-102, D-103).
 // Подключается только при Android SDK (settings.gradle.kts).
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.security.MessageDigest
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 
 plugins {
     id("dpai.android-application")
@@ -129,6 +132,10 @@ abstract class RuntimeComponentAssets : DefaultTask() {
     @get:Input
     abstract val coordinates: ListProperty<String>
 
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val archives: ConfigurableFileCollection
+
     @get:OutputDirectory
     abstract val output: DirectoryProperty
 
@@ -137,6 +144,45 @@ abstract class RuntimeComponentAssets : DefaultTask() {
         val file = output.get().file("about/runtime-components.txt").asFile
         file.parentFile.mkdirs()
         file.writeText(coordinates.get().joinToString("\n", postfix = "\n"))
+        // Только уже разрешённые внешние JAR/AAR. Пути архивов не распаковываются на диск.
+        val notices = file.parentFile.resolve("notices")
+        notices.deleteRecursively()
+        notices.mkdirs()
+        val index = sortedSetOf<String>()
+        fun notice(name: String): Boolean {
+            val base = name.substringAfterLast('/').uppercase()
+            return Regex("(LICENSE|LICENCE|NOTICE|COPYRIGHT|COPYING|DEPENDENCIES)([._-].*)?|ABOUT\\.HTML").matches(base)
+        }
+        fun copy(origin: String, data: ByteArray) {
+            require(data.size <= 512 * 1024) { "Oversized license notice: $origin" }
+            if (data.isEmpty()) return
+            val hash = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+            val name = "$hash.txt"
+            val target = notices.resolve(name)
+            if (!target.exists()) target.writeBytes(data)
+            index += "$name\t" + origin.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
+        }
+        for (archive in archives.files.sortedBy { it.name }) {
+            if (archive.extension.lowercase() !in setOf("jar", "aar")) continue
+            ZipFile(archive).use { zip ->
+                for (entry in zip.entries().asSequence().filterNot { it.isDirectory }) {
+                    val origin = "${archive.name}!/${entry.name}"
+                    if (notice(entry.name)) zip.getInputStream(entry).use { copy(origin, it.readNBytes(512 * 1024 + 1)) }
+                    else if (archive.extension.equals("aar", true) &&
+                        (entry.name == "classes.jar" || entry.name.startsWith("libs/") && entry.name.endsWith(".jar"))) {
+                        ZipInputStream(zip.getInputStream(entry)).use { nested ->
+                            while (true) {
+                                val item = nested.nextEntry ?: break
+                                if (!item.isDirectory && notice(item.name))
+                                    copy("$origin!/${item.name}", nested.readNBytes(512 * 1024 + 1))
+                                nested.closeEntry()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        notices.resolve("index.tsv").writeText(index.joinToString("\n", postfix = if (index.isEmpty()) "" else "\n"))
     }
 }
 androidComponents.onVariants { variant ->
@@ -158,6 +204,9 @@ androidComponents.onVariants { variant ->
             }
             names.toList()
         })
+        archives.from(runtime.incoming.artifactView {
+            componentFilter { it is org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+        }.files)
         output.set(layout.buildDirectory.dir("generated/runtime-components/${variant.name}"))
     }
     variant.sources.assets?.addGeneratedSourceDirectory(inventory, RuntimeComponentAssets::output)

@@ -409,6 +409,10 @@ class AboutLicensesTest(CheckCase):
         entries = {"assets/about/PROVENANCE.md": "first", "assets/about/PROVENANCE-ai.md": "second",
                    "assets/about/THIRD_PARTY.md": notice, "assets/about/runtime-components.txt": "androidx.core:core:1\n",
                    "assets/linux/rootfs.tgz": rootfs}
+        license_text = b"example license"
+        license_file = hashlib.sha256(license_text).hexdigest() + ".txt"
+        entries["assets/about/notices/index.tsv"] = license_file + "\texample.jar!/LICENSE\n"
+        entries["assets/about/notices/" + license_file] = license_text
         path = os.path.join(self.sample().root, "about.apk")
         def verify(values):
             with zipfile.ZipFile(path, "w") as apk:
@@ -418,6 +422,8 @@ class AboutLicensesTest(CheckCase):
             check.check_about_apk(path, result)
             return result
         self.assertClean(verify(entries))
+        self.assertCatches(verify({**entries, "assets/about/notices/" + license_file: b"damaged"}), "уведомление отсутствует или повреждено")
+        self.assertCatches(verify({**entries, "assets/about/notices/index.tsv": ""}), "пустой индекс")
         self.assertCatches(verify({**entries, "assets/about/THIRD_PARTY.md": notice.replace("MIT", "BSD")}), "перечень Alpine не совпал")
         self.assertCatches(verify({**entries, "assets/about/runtime-components.txt": ""}), "некорректный runtime-граф")
         self.assertCatches(verify({k: v for k, v in entries.items() if not k.endswith("runtime-components.txt")}), "нет файла перечня")
