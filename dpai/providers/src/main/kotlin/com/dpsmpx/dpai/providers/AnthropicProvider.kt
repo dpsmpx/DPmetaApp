@@ -73,8 +73,7 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
         ApiChatOptions.attachmentFailure(profile, request)?.let { return it }
         val messages = messages(request).toMutableList()
         val text = StringBuilder()
-        var input: Long? = null
-        var output: Long? = null
+        val usage = ToolRoundUsage(request.onToolRoundUsage, request.onRequestUsage)
         var newRound = false
         val repeated = FailedToolRounds(request.failedToolRoundLimit)
         while (true) {
@@ -93,13 +92,9 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
                 is Outcome.Success -> r.value
             }
             newRound = true
-            val roundInput = t.usage.input.orNull()
-            val roundOutput = t.usage.output.orNull()
-            request.onToolRoundUsage?.invoke(roundInput, roundOutput)
-            request.onRequestUsage?.invoke(t.usage)
-            input = sum(input, roundInput)
-            output = sum(output, roundOutput)
-            fun reply(stop: String?) = Outcome.success(ChatReply(text.toString(), stopKind(stop), stop, ChatUsage.of(input, output)))
+            usage.record(t.usage)
+            if (cancel.cancelled) return Outcome.failure(DiagCode.CANCELLED_BY_USER, "ответ прерван", subject)
+            fun reply(stop: String?) = Outcome.success(ChatReply(text.toString(), stopKind(stop), stop, usage.total()))
             val calls = t.blocks.filter { it.type == "tool_use" }
             if (t.stop != "tool_use" || calls.isEmpty()) return reply(t.stop)
             if (t.blocks.any { it.opaque }) {
@@ -120,6 +115,7 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
                     tools.none { it.name == name } -> ToolResult("нет такого инструмента: $name", isError = true)
                     else -> runCatching { run(ToolCall(id, name, parsed)) }.getOrElse { e -> ToolResult("сбой инструмента: ${e.javaClass.simpleName}", isError = true) }
                 }
+                if (cancel.cancelled) return Outcome.failure(DiagCode.CANCELLED_BY_USER, "ответ прерван", subject)
                 ToolCall(id, name, parsed ?: JsonObject.of()) to result.excerpt(MAX_TOOL_RESULT)
             }
             repeated.check(results)?.let { return it }
@@ -157,8 +153,6 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
     private fun base64Block(type: String, mediaType: String, data: String) =
         JsonObject.of("type" to jstr(type), "source" to JsonObject.of(
             "type" to jstr("base64"), "media_type" to jstr(mediaType), "data" to jstr(data)))
-
-    private fun sum(a: Long?, b: Long?): Long? = if (a == null) b else if (b == null) a else a + b
 
     /** Блок ответа, собранный из потока: каким пришёл в начале и что дописали дельты. */
     private class Block(start: JsonObject) {
@@ -233,7 +227,6 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
         var cacheWrite: Long? = null
         fun usage(o: JsonObject?) {
             o?.get("input_tokens").long()?.let { input = it }
-            o?.get("output_tokens").long()?.let { output = it }
             o?.get("cache_read_input_tokens").long()?.let { cacheRead = it }
             o?.get("cache_creation_input_tokens").long()?.let { cacheWrite = it }
         }
@@ -268,7 +261,10 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
                 }
                 "message_delta" -> {
                     o?.get("delta").obj()?.get("stop_reason").str()?.let { stop = it }
-                    usage(o?.get("usage").obj())
+                    val counts = o?.get("usage").obj()
+                    usage(counts)
+                    // В message_start указан расход до генерации ответа, итог приходит в message_delta.
+                    counts?.get("output_tokens").long()?.let { output = it }
                     true
                 }
                 "message_stop" -> {
@@ -282,7 +278,10 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
         if (r is Outcome.Failure) return r
         if (!finished) return Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "поток оборвался до message_stop", subject)
         val total = input?.let { base ->
-            runCatching { Math.addExact(Math.addExact(base, cacheRead ?: 0), cacheWrite ?: 0) }.getOrNull()
+            val read = cacheRead ?: 0L
+            val write = cacheWrite ?: 0L
+            if (base < 0 || read < 0 || write < 0) null
+            else runCatching { Math.addExact(Math.addExact(base, read), write) }.getOrNull()
         }
         return Outcome.success(Turn(blocks.values.toList(), text.toString(), stop, ChatUsage.of(total, output, cacheRead, cacheWrite)))
     }

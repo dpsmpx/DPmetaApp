@@ -154,6 +154,69 @@ class AnthropicToolsTest {
     }
 
     @Test
+    fun unknownRoundIsNotReplacedByTheNextKnownCount() {
+        val missing = toolTurn(listOf("{}")).replace(""""input_tokens":100,""", "")
+        val rounds = ArrayDeque(listOf(toolTurn(listOf("{}")), missing, answer))
+        val t = FakeTransport { FakeReply(200, rounds.removeFirst()) }
+        val usage = mutableListOf<ChatUsage>()
+        val toolChat = Providers.of(profile(ProviderKind.ANTHROPIC, model = request.model), key, t) as ToolChat
+        val reply = toolChat.chatWithTools(request.copy(onRequestUsage = { usage += it }), tools, Cancel(), {}) {
+            ToolResult("ok")
+        }.valueOrNull()!!
+        assertEquals(listOf(120L, null, 200L), usage.map { it.input.orNull() })
+        assertIs<Measure.Unknown>(reply.usage.input)
+        assertEquals(72L, reply.usage.output.orNull())
+        assertNull(reply.usage.cacheRead)
+    }
+
+    @Test
+    fun initialStreamEstimateCannotReplaceMissingFinalOutput() {
+        val missing = answer.replace(""","usage":{"output_tokens":12}""", "")
+        val rounds = ArrayDeque(listOf(toolTurn(listOf("{}")), missing))
+        val t = FakeTransport { FakeReply(200, rounds.removeFirst()) }
+        val reply = chat(t, { ToolResult("ok") }).valueOrNull()!!
+        assertEquals(320L, reply.usage.input.orNull())
+        assertIs<Measure.Unknown>(reply.usage.output)
+    }
+
+    @Test
+    fun invalidInputIsNotMaskedByCacheTokens() {
+        val invalid = toolTurn(listOf("{}")).replace(""""input_tokens":100""", """"input_tokens":-1""")
+        val rounds = ArrayDeque(listOf(invalid, answer))
+        val t = FakeTransport { FakeReply(200, rounds.removeFirst()) }
+        val reply = chat(t, { ToolResult("ok") }).valueOrNull()!!
+        assertIs<Measure.Unknown>(reply.usage.input)
+        assertEquals(42L, reply.usage.output.orNull())
+    }
+
+    @Test
+    fun completedRoundsPreserveBothCacheCountersWithoutCountingThemTwice() {
+        val first = toolTurn(listOf("{}")).replace(""""input_tokens":100""", """"input_tokens":100,"cache_creation_input_tokens":5""")
+        val last = answer.replace(""""input_tokens":200""", """"input_tokens":200,"cache_read_input_tokens":7,"cache_creation_input_tokens":0""")
+        val rounds = ArrayDeque(listOf(first, last))
+        val t = FakeTransport { FakeReply(200, rounds.removeFirst()) }
+        val reply = chat(t, { ToolResult("ok") }).valueOrNull()!!
+        assertEquals(ChatUsage.of(332, 42, 27, 5), reply.usage)
+        assertEquals(300L, reply.usage.uncachedInput())
+    }
+
+    @Test
+    fun cancellingOnTheLastFailureWinsOverLoopDetection() {
+        val cancel = Cancel()
+        val t = FakeTransport { FakeReply(200, toolTurn(listOf("{}"))) }
+        val toolChat = Providers.of(profile(ProviderKind.ANTHROPIC, model = request.model), key, t) as ToolChat
+        val usage = mutableListOf<ChatUsage>()
+        val result = toolChat.chatWithTools(request.copy(failedToolRoundLimit = 3, onRequestUsage = { usage += it }),
+            tools, cancel, {}) {
+            if (t.calls.size == 3) cancel.cancel()
+            ToolResult("error", isError = true)
+        }
+        assertEquals(DiagCode.CANCELLED_BY_USER, result.errors.single().code)
+        assertEquals(3, t.calls.size)
+        assertEquals(List(3) { ChatUsage.of(120, 30, 20) }, usage.toList())
+    }
+
+    @Test
     fun badInputIsNotRunAndGoesBackAsError() {
         var n = 0
         val t = FakeTransport { FakeReply(200, if (n++ == 0) toolTurn(listOf("{\"project\": \"Al")) else answer) }

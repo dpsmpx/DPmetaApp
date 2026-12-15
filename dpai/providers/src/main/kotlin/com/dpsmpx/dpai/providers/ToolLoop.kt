@@ -23,22 +23,19 @@ internal object ToolLoop {
             return Outcome.failure(DiagCode.VALUE_INVALID, "неверный каталог инструментов")
         }
         val text = StringBuilder()
-        var input: Long? = 0
-        var output: Long? = 0
+        val usage = ToolRoundUsage(onUsage, onRequestUsage)
         val repeated = FailedToolRounds(failedRoundLimit)
         while (true) {
             if (cancel.cancelled) return cancelled()
             val round = when (val r = turn(messages)) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
-            onUsage?.invoke(round.input, round.output)
-            onRequestUsage?.invoke(ChatUsage.of(round.input, round.output, round.cacheRead))
+            usage.record(ChatUsage.of(round.input, round.output, round.cacheRead))
             if (cancel.cancelled) return cancelled()
             if (round.text.isNotEmpty()) {
                 val piece = (if (text.isNotEmpty()) "\n\n" else "") + round.text
                 text.append(piece); onText(piece)
+                if (cancel.cancelled) return cancelled()
             }
-            input = input?.let { a -> round.input?.takeIf { it >= 0 && a <= Long.MAX_VALUE - it }?.let { a + it } }
-            output = output?.let { a -> round.output?.takeIf { it >= 0 && a <= Long.MAX_VALUE - it }?.let { a + it } }
-            if (!round.useTools || round.calls.isEmpty()) return Outcome.success(ChatReply(text.toString(), round.stop, round.reason, ChatUsage.of(input, output)))
+            if (!round.useTools || round.calls.isEmpty()) return Outcome.success(ChatReply(text.toString(), round.stop, round.reason, usage.total()))
             // Весь ответ проверяется до первого побочного эффекта; id однозначен внутри этого ответа.
             if (round.calls.size > MAX_CALLS || round.calls.any { it.id.isBlank() || it.id.length > 256 } || round.calls.map { it.id }.toSet().size != round.calls.size) {
                 return Outcome.failure(DiagCode.PROVIDER_REPLY_INVALID, "неверные или повторные вызовы инструментов")
@@ -47,6 +44,7 @@ internal object ToolLoop {
                 if (cancel.cancelled) return cancelled()
                 val result = if (tools.none { it.name == call.name }) ToolResult("нет такого инструмента", true)
                     else runCatching { execute(call) }.getOrElse { ToolResult("сбой инструмента: ${it.javaClass.simpleName}", true) }
+                if (cancel.cancelled) return cancelled()
                 call to result.excerpt(MAX_RESULT)
             }
             repeated.check(values)?.let { return it }
