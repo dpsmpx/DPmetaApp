@@ -92,6 +92,46 @@ class CliWorkspaceBindingTest {
         assertEquals(DiagCode.STATE_CONFLICT, binding.recheck(tree, null, tree.path).errors.single().code)
     }
 
+    @Test fun combinedFingerprintBindsSessionOwnerTreeAndMountButNotObservationTime() {
+        val selected = candidate { workspace }
+        val original = selected.bindWorkspace(repository, false, tree, null).valueOrNull()!!
+        val otherSession = ids.next(IdKinds.SESSION)
+        val first = original.launchFingerprint(session, session)
+        kotlin.test.assertNotEquals(first, original.launchFingerprint(otherSession, otherSession))
+        kotlin.test.assertNotEquals(first, original.launchFingerprint(session, null))
+        val moved = candidate { workspace.copy(mountRevision = "mount-2") }
+            .bindWorkspace(repository, false, tree, null).valueOrNull()!!
+        kotlin.test.assertNotEquals(first, moved.launchFingerprint(session, session))
+        val otherTree = tree.copy(id = ids.next(IdKinds.WORKTREE))
+        val rebound = candidate { workspace.copy(tree = otherTree.id) }
+            .bindWorkspace(repository, false, otherTree, null).valueOrNull()!!
+        kotlin.test.assertNotEquals(first, rebound.launchFingerprint(session, session))
+        clock.advance(1.minutes)
+        val fresh = workspace.copy(observedAt = clock.now(), expiresAt = clock.now() + 1.minutes)
+        val newProof = CliRouteCandidates.select(listOf(target),
+            CliEnvironmentAdmission({ required }, { observed.copy(observedAt = clock.now(), expiresAt = clock.now() + 1.minutes) },
+                clock::now, { fresh })).accepted.single()
+        assertEquals(first, newProof.bindWorkspace(repository, false, tree, null).valueOrNull()!!.launchFingerprint(session, session))
+    }
+
+    @Test fun launchEvidenceRejectsOtherSessionCandidateTargetAndUnclaimedTree() {
+        val selected = candidate { workspace }
+        val bound = selected.bindWorkspace(repository, false, tree, null).valueOrNull()!!
+        var current = tree
+        val evidence = CliLaunchEvidence(selected, bound, session, session) { current }
+        assertIs<Outcome.Failure>(evidence.fingerprintFor(candidate { workspace }, session))
+        assertIs<Outcome.Failure>(evidence.fingerprintFor(selected, ids.next(IdKinds.SESSION)))
+        assertIs<Outcome.Failure>(evidence.verify(target, session, tree.path, true))
+        current = tree.copy(owner = session)
+        val fingerprint = evidence.fingerprintFor(selected, session).valueOrNull()
+        assertEquals(fingerprint, evidence.verify(target, session, tree.path, true).valueOrNull())
+        assertIs<Outcome.Failure>(evidence.verify(ids.next(IdKinds.TARGET), session))
+        assertIs<Outcome.Failure>(evidence.verify(target, session, null, true))
+        assertIs<Outcome.Failure>(evidence.verify(target, session, "/other", true))
+        current = current.copy(removed = true)
+        assertIs<Outcome.Failure>(evidence.verify(target, session))
+    }
+
     @Test fun expiredOrRevokedWorkspaceEvidenceStopsBeforeLaunch() {
         var facts: WorkspaceObservation? = workspace
         val binding = assertIs<Outcome.Success<CliWorkspaceBinding?>>(candidate { facts }

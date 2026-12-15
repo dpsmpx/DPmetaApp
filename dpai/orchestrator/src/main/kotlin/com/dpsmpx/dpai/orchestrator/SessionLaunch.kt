@@ -173,7 +173,8 @@ internal fun Orchestrator.launch(task: TaskId, planned: ExecutionTargetId, envir
             if (poll != null) DiagCode.CHAT_POLL_WAITING else bound.errors.first().code)
         is Outcome.Success -> bound.value
     }
-    val prepared = when (val admitted = TaskLaunchAdmission.prepareSelected(gate, session, slotExec, route, selected)) {
+    val evidence = workspace?.let { CliLaunchEvidence(selected, it, session, session) { taskWorktree(task) } }
+    val prepared = when (val admitted = TaskLaunchAdmission.prepareSelected(gate, session, slotExec, route, selected, evidence)) {
         is Outcome.Failure -> {
             waiting(task, admitted.errors.first().message, if (poll != null) DiagCode.CHAT_POLL_WAITING else DiagCode.OPERATION_NOT_ALLOWED)
             return

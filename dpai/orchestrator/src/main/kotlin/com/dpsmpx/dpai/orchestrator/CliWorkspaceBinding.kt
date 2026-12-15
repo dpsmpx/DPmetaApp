@@ -7,6 +7,10 @@ import com.dpsmpx.dpai.core.ids.RepositoryId
 import com.dpsmpx.dpai.core.ids.SessionId
 import com.dpsmpx.dpai.core.ids.WorktreeId
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.core.hashing.Hashing
+import com.dpsmpx.dpai.core.serialization.JsonObject
+import com.dpsmpx.dpai.core.serialization.JsonString
+import com.dpsmpx.dpai.core.serialization.JsonNull
 import com.dpsmpx.dpai.git.Worktree
 
 /** Локальный снимок от доверенного контроллера, не результат git status или самопроверки гостя. */
@@ -34,6 +38,19 @@ internal class CliWorkspaceBinding private constructor(
     private val observation: (WorktreeId) -> WorkspaceObservation?,
     private val now: () -> Timestamp,
 ) {
+    val path: String get() = tree.path
+    fun environmentFingerprint(): String = proof.fingerprint()
+
+    /** Время свежего наблюдения не входит в идентичность; версия монтирования входит. */
+    fun launchFingerprint(session: SessionId, owner: SessionId?): String = Hashing.sha256(JsonObject.of(
+        "schema" to JsonString("dpai.cli-launch-proof.v1"),
+        "environment" to JsonString(environmentFingerprint()),
+        "session" to JsonString(session.value), "repository" to JsonString(tree.repository.value),
+        "tree" to JsonString(tree.id.value), "path" to JsonString(tree.path),
+        "branch" to JsonString(tree.branch), "mount" to JsonString(mountRevision),
+        "owner" to (owner?.value?.let(::JsonString) ?: JsonNull),
+    )).hex
+
     fun recheck(current: Worktree?, owner: SessionId?, workDir: String?): Outcome<Unit> {
         if (current == null || current.removed || current.copy(owner = tree.owner) != tree ||
             current.owner != owner || workDir != tree.path)

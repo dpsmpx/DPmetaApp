@@ -101,7 +101,8 @@ internal fun Orchestrator.launchReview(task: TaskId, role: ReviewRole, attempt: 
         proposed.copy(model = allowed.model, fallbackModel = null, subagents = false)
     } else proposed
     val route = TaskLaunchAdmission.resolve(gate, reviewer, independent)
-    val prepared = when (val admitted = TaskLaunchAdmission.prepareSelected(gate, session, reviewer, route, selected)) {
+    val evidence = workspace?.let { CliLaunchEvidence(selected, it, session, null) { taskWorktree(task) } }
+    val prepared = when (val admitted = TaskLaunchAdmission.prepareSelected(gate, session, reviewer, route, selected, evidence)) {
         is Outcome.Failure -> return waiting(task, "${Review.label(role)} ждёт: ${admitted.errors.first().message}", DiagCode.OPERATION_NOT_ALLOWED)
         is Outcome.Success -> admitted.value
     }

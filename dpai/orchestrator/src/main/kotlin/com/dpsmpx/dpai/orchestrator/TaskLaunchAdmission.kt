@@ -26,23 +26,28 @@ internal object TaskLaunchAdmission {
 
     /** Не заменяет ранее выбранную привязку более свежей: изменение требует нового выбора. */
     fun prepareSelected(gate: AiAdmission, session: SessionId, executor: Executor, route: RouteDecision,
-                        candidate: CliRouteCandidate): Outcome<Prepared> {
+                        candidate: CliRouteCandidate, evidence: CliLaunchEvidence? = null): Outcome<Prepared> {
         when (val verified = candidate.recheck()) {
             is Outcome.Failure -> return verified
             is Outcome.Success -> Unit
         }
-        return reserve(gate, session, executor, route, candidate)
+        val fingerprint = if (evidence == null) candidate.environmentFingerprint() else
+            when (val bound = evidence.fingerprintFor(candidate, session)) {
+                is Outcome.Failure -> return bound
+                is Outcome.Success -> bound.value
+            }
+        return reserve(gate, session, executor, route, candidate, fingerprint)
     }
 
     private fun reserve(gate: AiAdmission, session: SessionId, executor: Executor, route: RouteDecision,
-                        candidate: CliRouteCandidate): Outcome<Prepared> {
+                        candidate: CliRouteCandidate, fingerprint: String? = candidate.environmentFingerprint()): Outcome<Prepared> {
         when (val checked = check(gate, executor, route)) {
             is Outcome.Failure -> return checked
             is Outcome.Success -> Unit
         }
         // prepareNative заново проверяет политику и занятость под общим замком.
         when (val reserved = gate.prepareNative(session.value, AiModelRef.native(executor, route.model), candidate.target,
-            environmentFingerprint = candidate.environmentFingerprint())) {
+            environmentFingerprint = fingerprint)) {
             is Outcome.Failure -> return reserved
             is Outcome.Success -> Unit
         }
