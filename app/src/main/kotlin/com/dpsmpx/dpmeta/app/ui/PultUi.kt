@@ -102,7 +102,7 @@ fun PultApp(
      * Документ настроек приложения (D-112) — от оболочки: в нём блок пульта — слотом.
      * `null` — настройки пульта своим экраном (сборка без оболочки).
      */
-    settingsDocument: (@Composable (query: String, projects: @Composable () -> Unit) -> Unit)? = null,
+    settingsDocument: (@Composable (query: String, projects: @Composable () -> Unit, about: @Composable () -> Unit) -> Unit)? = null,
     askProfileDialog: AskProfileDialog? = null,
     /** Раздел с левой панели окна «AI» (D-112): перейти и сбросить [onGoTo]. */
     goTo: com.dpsmpx.dpai.ui.AppSection? = null,
@@ -331,7 +331,7 @@ fun PultApp(
                             onCommands = { open(Nav.Commands) }, onExport = onExport, scroll = scroll,
                             onFeed = { open(Nav.Feed) }, onBackground = onBackground)
                     }
-                    if (settingsDocument != null) settingsDocument(settingsQuery) { pultSettings(false) }
+                    if (settingsDocument != null) settingsDocument(settingsQuery, { pultSettings(false) }, { AboutPane(view) })
                     else pultSettings(true)
                 }
                 // Справка — и без токена и среза (D-112): с неё начинают.

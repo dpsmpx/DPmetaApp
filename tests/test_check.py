@@ -59,7 +59,8 @@ CLEAN = {
     "docs/PROCESS.md": "# Процесс\n",
     "docs/PROVENANCE.md": "# Происхождение\n\n| Компонент | Версия | Лицензия |\n|---|---|---|\n| RE2/J | 1.8 | BSD-3-Clause |\n",
     "dpai/docs/PROVENANCE.md": "# Происхождение\n\n| Файл | Лицензия |\n|---|---|\n| proot | GPL-2.0 |\n\n| Идея | Откуда | Лицензия, дата |\n|---|---|---|\n| очередь | DP-Verify | |\n",
-    "app/build.gradle.kts": 'from(file("docs/PROVENANCE.md"))\nfrom(file("dpai/docs/PROVENANCE.md"))\n',
+    "docs/THIRD_PARTY.md": "# Уведомления\n\n| Компонент | Лицензия |\n|---|---|\n| musl | MIT |\n",
+    "app/build.gradle.kts": 'from(file("docs/PROVENANCE.md"))\nfrom(file("dpai/docs/PROVENANCE.md"))\nfrom(file("docs/THIRD_PARTY.md"))\n',
     ".claude/settings.json": "{}\n",
     ".claude/hooks/session-start.sh": "#!/bin/sh\necho start\n",
     ".github/pull_request_template.md": "## Что\n",
@@ -387,6 +388,39 @@ class AboutLicensesTest(CheckCase):
     def test_document_not_in_apk(self):
         s = self.sample({"app/build.gradle.kts": 'from(file("docs/PROVENANCE.md"))\n'})
         self.assertCatches(s.run("about.licenses"), "dpai/docs/PROVENANCE.md не попадает в APK")
+
+    def test_supplemental_notice_is_required_and_checked(self):
+        self.assertCatches(self.sample(remove=("docs/THIRD_PARTY.md",)).run("about.licenses"), "нет документа происхождения")
+        s = self.sample({"docs/THIRD_PARTY.md": "| Компонент | Лицензия |\n|---|---|\n| native | — |\n"})
+        self.assertCatches(s.run("about.licenses"), "не указана лицензия")
+
+    def test_apk_inventory_detects_missing_runtime_graph_and_stale_alpine_rows(self):
+        import hashlib
+        import io
+        import tarfile
+        data = b"P:musl\nV:1.2\nL:MIT\n\n"
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+            member = tarfile.TarInfo("lib/apk/db/installed")
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+        rootfs = stream.getvalue()
+        notice = "# Notices\n" + hashlib.sha256(rootfs).hexdigest() + "\n## Alpine rootfs sample\n| Компонент | Версия | Лицензия |\n|---|---|---|\n| musl | 1.2 | MIT |\n"
+        entries = {"assets/about/PROVENANCE.md": "first", "assets/about/PROVENANCE-ai.md": "second",
+                   "assets/about/THIRD_PARTY.md": notice, "assets/about/runtime-components.txt": "androidx.core:core:1\n",
+                   "assets/linux/rootfs.tgz": rootfs}
+        path = os.path.join(self.sample().root, "about.apk")
+        def verify(values):
+            with zipfile.ZipFile(path, "w") as apk:
+                for name, value in values.items():
+                    apk.writestr(name, value)
+            result = check.Result("about.apk")
+            check.check_about_apk(path, result)
+            return result
+        self.assertClean(verify(entries))
+        self.assertCatches(verify({**entries, "assets/about/THIRD_PARTY.md": notice.replace("MIT", "BSD")}), "перечень Alpine не совпал")
+        self.assertCatches(verify({**entries, "assets/about/runtime-components.txt": ""}), "некорректный runtime-граф")
+        self.assertCatches(verify({k: v for k, v in entries.items() if not k.endswith("runtime-components.txt")}), "нет файла перечня")
 
     def test_ideas_table_is_not_components(self):
         s = self.sample()

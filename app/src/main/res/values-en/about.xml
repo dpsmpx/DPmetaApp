@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dpmeta_about_title">About</string>
+    <string name="dpmeta_about_description">DP_IDE is a mobile development environment for Android: code editor, Git and GitHub, local Linux and remote SSH targets, project builds and verification, API chat and AI CLI orchestration.</string>
+    <string name="dpmeta_about_author">Author: dpsmpx</string>
+    <string name="dpmeta_about_own_license">DP_IDE code: all rights reserved. Third-party components are distributed under their own licenses.</string>
+    <string name="dpmeta_about_commit">Build commit: %1$s</string>
+    <string name="dpmeta_about_signature">APK signature, SHA-256: %1$s</string>
+    <string name="dpmeta_about_unavailable">Information unavailable</string>
+    <string name="dpmeta_about_sources">License sources and notices</string>
+    <string name="dpmeta_about_link_failed">Could not open the link.</string>
+    <string name="dpmeta_about_scope">Includes the resolved runtime graph, bundled components, and separately identified build, test and optional tools. The runtime graph is not a file-by-file inventory after optimization.</string>
+    <string name="dpmeta_about_loading">Loading license inventory…</string>
+    <string name="dpmeta_about_warning">Review required (%1$d):</string>
+    <string name="dpmeta_about_hide">Hide inventory</string>
+    <string name="dpmeta_about_list">Components and licenses (%1$d)</string>
+    <string name="dpmeta_about_search">Search component, version or license</string>
+    <string name="dpmeta_about_empty">No matching components.</string>
+    <string name="dpmeta_about_unknown_license">License needs review</string>
+</resources>

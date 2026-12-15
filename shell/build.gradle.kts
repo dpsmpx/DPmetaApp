@@ -123,6 +123,46 @@ kotlin {
     }
 }
 
+// Перечень внешних модулей именно runtime-конфигурации варианта, включая транзитивные.
+// Используется уже разрешаемый Gradle граф, без дополнительных запросов POM или новых зависимостей.
+abstract class RuntimeComponentAssets : DefaultTask() {
+    @get:Input
+    abstract val coordinates: ListProperty<String>
+
+    @get:OutputDirectory
+    abstract val output: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val file = output.get().file("about/runtime-components.txt").asFile
+        file.parentFile.mkdirs()
+        file.writeText(coordinates.get().joinToString("\n", postfix = "\n"))
+    }
+}
+androidComponents.onVariants { variant ->
+    val runtime = configurations.getByName("${variant.name}RuntimeClasspath")
+    val inventory = tasks.register<RuntimeComponentAssets>("${variant.name}RuntimeComponentAssets") {
+        coordinates.set(runtime.incoming.resolutionResult.rootComponent.map { root ->
+            val visited = mutableSetOf<org.gradle.api.artifacts.component.ComponentIdentifier>()
+            val names = sortedSetOf<String>()
+            val queue = ArrayDeque<org.gradle.api.artifacts.result.ResolvedComponentResult>()
+            queue.add(root)
+            while (queue.isNotEmpty()) {
+                val component = queue.removeFirst()
+                if (!visited.add(component.id)) continue
+                val id = component.id as? org.gradle.api.artifacts.component.ModuleComponentIdentifier
+                if (id != null) names += "${id.group}:${id.module}:${id.version}"
+                for (dependency in component.dependencies) {
+                    if (dependency is org.gradle.api.artifacts.result.ResolvedDependencyResult) queue.add(dependency.selected)
+                }
+            }
+            names.toList()
+        })
+        output.set(layout.buildDirectory.dir("generated/runtime-components/${variant.name}"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(inventory, RuntimeComponentAssets::output)
+}
+
 // Один исходник контроллера: APK получает его при сборке, копия кода вручную не ведётся.
 abstract class SharedVerifyAssets : DefaultTask() {
     @get:InputFile

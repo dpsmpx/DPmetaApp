@@ -146,6 +146,19 @@ class TaskLaunchAdmissionTest {
         assertEquals(0, gate.active())
     }
 
+    @Test fun switchingBetweenTwoAllowedEnvironmentKindsRequiresNewAdmission() {
+        val gate = configured()
+        var facts = observation
+        val policy = required.copy(kinds = setOf(EnvironmentKind.VM, EnvironmentKind.CONTAINER))
+        val source = CliEnvironmentAdmission({ policy }, { facts }, clock::now)
+        val prepared = assertIs<Outcome.Success<TaskLaunchAdmission.Prepared>>(
+            TaskLaunchAdmission.prepare(gate, session, target, Executor.CLAUDE, route("opus"), source)).value
+        facts = observation.copy(kind = EnvironmentKind.CONTAINER)
+        assertEquals(DiagCode.STATE_CONFLICT, prepared.recheck().errors.single().code)
+        gate.abandonPreparation(session.value)
+        assertEquals(0, gate.active())
+    }
+
     @Test fun changedObservationDuringReservationAbandonsOnlyPreparation() {
         val gate = configured()
         var reads = 0

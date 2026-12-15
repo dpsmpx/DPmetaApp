@@ -30,6 +30,9 @@ import time
 import traceback
 import struct
 import zipfile
+import hashlib
+import io
+import tarfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SHOW = 5
@@ -997,13 +1000,13 @@ def check_commands(repo, r):
         seen.add(c.get("id"))
 
 
-PROVENANCE_DOCS = ("docs/PROVENANCE.md", "dpai/docs/PROVENANCE.md")
+PROVENANCE_DOCS = ("docs/PROVENANCE.md", "dpai/docs/PROVENANCE.md", "docs/THIRD_PARTY.md")
 APP_BUILD = "app/build.gradle.kts"
 
 
 def check_about(repo, r):
     """about.licenses — лицензии «О программе» совпадают с происхождением (F-50, A-12): APK несёт
-    оба документа происхождения как есть, и у каждой строки их таблиц с колонкой «Лицензия»
+    документы происхождения и уведомления как есть, и у каждой строки их таблиц с колонкой «Лицензия»
     (кроме таблиц идей) лицензия указана — экран показывает её, а не пустое место."""
     build = repo.text(APP_BUILD) if repo.exists(APP_BUILD) else ""
     for doc in PROVENANCE_DOCS:
@@ -1130,6 +1133,51 @@ def check_pult_apk(path, r):
                     r.add(f"{path}:{name}", "предметные настройки проектов автора не поставляются")
 
 
+def check_about_apk(path, r):
+    """Проверка фактического APK, а не только деклараций сборки."""
+    with zipfile.ZipFile(path) as apk:
+        required = ("assets/about/PROVENANCE.md", "assets/about/PROVENANCE-ai.md",
+                    "assets/about/THIRD_PARTY.md", "assets/about/runtime-components.txt",
+                    "assets/linux/rootfs.tgz")
+        missing = [name for name in required if name not in apk.namelist()]
+        for name in missing:
+            r.add(f"{path}:{name}", "нет файла перечня лицензий или rootfs")
+        if missing:
+            return
+        r.scanned += len(required)
+        for name in required[:2]:
+            if not apk.read(name).strip():
+                r.add(f"{path}:{name}", "пустой документ происхождения")
+        graph = apk.read(required[3]).decode("utf-8").splitlines()
+        if not graph or graph != sorted(set(graph)) or any(not re.fullmatch(r"[^:\s]+:[^:\s]+:[^:\s]+", row) for row in graph):
+            r.add(f"{path}:{required[3]}", "пустой или некорректный runtime-граф")
+        notice = apk.read(required[2]).decode("utf-8")
+        rootfs = apk.read(required[4])
+        if hashlib.sha256(rootfs).hexdigest() not in notice:
+            r.add(f"{path}:{required[2]}", "перечень Alpine не привязан к фактическому rootfs")
+        # Читаем только метаданные пакетов, никогда не распаковываем архив на диск.
+        with tarfile.open(fileobj=io.BytesIO(rootfs), mode="r:gz") as archive:
+            members = [m for m in archive if m.isfile() and m.name.removeprefix("./") == "lib/apk/db/installed"]
+            if len(members) != 1 or members[0].size > 4 * 1024 * 1024:
+                r.add(f"{path}:{required[4]}", "нет однозначной базы пакетов Alpine")
+                return
+            installed = archive.extractfile(members[0]).read().decode("utf-8")
+        actual = set()
+        for block in installed.split("\n\n"):
+            fields = {line[0]: line[2:] for line in block.splitlines() if len(line) > 2 and line[1] == ":"}
+            if "P" in fields:
+                actual.add((fields["P"], fields.get("V", ""), fields.get("L", "")))
+        section = re.search(r"^## Alpine rootfs[^\n]*\n([\s\S]*?)(?=^## |\Z)", notice, flags=re.MULTILINE)
+        listed = set()
+        if section:
+            for line in section.group(1).splitlines():
+                cells = tuple(cell.strip() for cell in line.strip("|").split("|"))
+                if line.startswith("|") and len(cells) == 3 and cells[0] != "Компонент" and not cells[0].startswith("---"):
+                    listed.add(cells)
+        if not actual or any(not all(row) for row in actual) or actual != listed:
+            r.add(f"{path}:{required[2]}", f"перечень Alpine не совпал: отсутствует {sorted(actual - listed)}, лишнее {sorted(listed - actual)}")
+
+
 def check_pult_packages(root, sdk=None):
     r = Result("pult.apk")
     if not (android_sdk(root) if sdk is None else sdk):
@@ -1145,7 +1193,8 @@ def check_pult_packages(root, sdk=None):
         path = paths[0]
         try:
             check_pult_apk(path, r)
-        except (OSError, ValueError, zipfile.BadZipFile, struct.error) as e:
+            check_about_apk(path, r)
+        except (OSError, ValueError, zipfile.BadZipFile, struct.error, tarfile.TarError) as e:
             r.add(path, f"не удалось проверить APK: {e}")
     return r
 

@@ -164,7 +164,7 @@ open class PultActivity : ComponentActivity() {
     protected open fun aiIntent(requests: Boolean): Intent? = aiIntent()
 
     /** Документ настроек приложения (D-112) — от оболочки; `null` — настройки пульта своим экраном. */
-    protected open val settingsDocument: (@androidx.compose.runtime.Composable (query: String, projects: @androidx.compose.runtime.Composable () -> Unit) -> Unit)? = null
+    protected open val settingsDocument: (@androidx.compose.runtime.Composable (query: String, projects: @androidx.compose.runtime.Composable () -> Unit, about: @androidx.compose.runtime.Composable () -> Unit) -> Unit)? = null
 
     /** Защищённая форма API-профиля приходит из AI через оболочку. */
     protected open val askProfileDialog: com.dpsmpx.dpmeta.app.ui.AskProfileDialog? = null
@@ -327,15 +327,14 @@ open class PultActivity : ComponentActivity() {
             packageManager.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES).signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
         }.getOrNull()?.let { cert -> java.security.MessageDigest.getInstance("SHA-256").digest(cert).joinToString(":") { "%02X".format(it) } }
         return "DP_IDE $app" + (aiVersion()?.let { " · AI $it" } ?: "") +
-            "\nКоммит сборки: ${getString(R.string.dpmeta_build_commit)}" +
-            "\nПодпись APK, SHA-256: ${signer ?: "не прочитана"}"
+            "\n" + getString(R.string.dpmeta_about_commit, getString(R.string.dpmeta_build_commit)) +
+            "\n" + getString(R.string.dpmeta_about_signature, signer ?: getString(R.string.dpmeta_about_unavailable))
     }
 
     /** Лицензии компонентов (F-50, A-12): документы происхождения из APK; не на главном потоке. */
-    private fun licenses(): List<com.dpsmpx.dpmeta.app.data.Licenses.Row> =
-        listOf("about/PROVENANCE.md" to "DP_IDE", "about/PROVENANCE-ai.md" to "AI").flatMap { (path, name) ->
-            runCatching { assets.open(path).bufferedReader().use { it.readText() } }.getOrNull()?.let { com.dpsmpx.dpmeta.app.data.Licenses.parse(name, it) }.orEmpty()
-        }
+    private fun licenses() = com.dpsmpx.dpmeta.app.data.Licenses.load { path ->
+        runCatching { assets.open(path).bufferedReader().use { it.readText() } }.getOrNull()
+    }
 
     /** Интервал фонового обновления выбран в «Ещё» (D-149): задача ставится или снимается сразу. */
     private fun backgroundChosen(minutes: Int) {
@@ -577,7 +576,7 @@ open class PultActivity : ComponentActivity() {
         // Лицензии компонентов (F-50) — в фоне: документы происхождения читаются из APK.
         pool.execute {
             val rows = licenses()
-            runOnUiThread { view.value = view.value.copy(licenses = rows) }
+            runOnUiThread { view.value = view.value.copy(licenses = rows.rows, licensesLoaded = true, licenseWarnings = rows.warnings, aboutRepository = rows.repository) }
         }
         // Файлы прежних «Поделиться» (D-67) живут до следующего входа в пульт — не до поворота.
         if (coldStart) pool.execute { File(cacheDir, EXPORT_DIR).deleteRecursively() }

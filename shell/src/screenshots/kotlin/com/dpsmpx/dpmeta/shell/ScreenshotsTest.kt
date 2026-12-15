@@ -82,7 +82,7 @@ class ScreenshotsTest {
                 PultApp(
                     view, loader, onSync = {}, onSaveToken = {}, onForgetToken = {}, onAi = {}, onIde = {}, goTo = goTo,
                     onNewProject = if (projects) ({}) else null,
-                    settingsDocument = { query, projects -> com.dpsmpx.dpai.android.SettingsDocument(projects, query) {} },
+                    settingsDocument = { query, projects, about -> com.dpsmpx.dpai.android.SettingsDocument(projects, query, about = about) {} },
                 )
             }
         }

@@ -187,24 +187,7 @@ internal fun Settings(view: PultView, onSync: () -> Unit, onSaveToken: (String) 
         }
     }
     view.backgroundLine?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-    SettingsDetails("О программе и лицензии") {
-    // «О программе» (UX-23, D-54; F-50): версии, коммит, подпись, лицензии компонентов.
-    if (view.about.isNotEmpty()) {
-        Text("О программе", style = MaterialTheme.typography.titleMedium)
-        Text(view.about, style = MaterialTheme.typography.bodySmall)
-        if (view.licenses.isNotEmpty()) {
-            var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-            TextButton(onClick = { open = !open }) { Text(if (open) "Скрыть лицензии" else "Лицензии компонентов (${view.licenses.size})") }
-            if (open) {
-                // По разделам документов происхождения — так же, как в docs/PROVENANCE.md (A-12).
-                for ((section, rows) in view.licenses.groupBy { it.section }) {
-                    Text(section, style = MaterialTheme.typography.labelLarge)
-                    for (r in rows) Text("${r.component}${r.version?.let { " $it" }.orEmpty()} — ${r.license.ifEmpty { "лицензия не указана" }}", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-    }
-    }
+    if (scroll) SettingsDetails(androidx.compose.ui.res.stringResource(com.dpsmpx.dpmeta.app.R.string.dpmeta_about_title)) { AboutPane(view) }
 }
 
 /**

@@ -38,6 +38,50 @@ class LicensesTest {
         )
     }
 
+    @Test fun runtimeGraphListsTransitivesAndFlagsUnknownWithoutInventingLicense() {
+        val document = "Repository: https://github.com/example/project\n\n| Компонент | Версия | Лицензия |\n|---|---|---|\n| X | 1 | MIT |"
+        val report = Licenses.load { path ->
+            if (path.endsWith("runtime-components.txt")) "androidx.lifecycle:lifecycle-runtime:2.9.4\norg.slf4j:slf4j-api:1.7.30\nunknown:lib:1\nunknown:lib:1\ninvalid\n"
+            else document
+        }
+        val graph = report.rows.filter { it.section == "Gradle runtime graph" }
+        assertEquals(3, graph.size)
+        assertEquals(listOf("Apache-2.0", "MIT", ""), graph.map { it.license })
+        assertEquals(listOf("unknown:lib:1", "invalid"), report.warnings)
+        assertEquals("https://github.com/example/project", report.repository)
+    }
+
+    @Test fun repositoryLinkComesOnlyFromTrustedBundledNoticeAndRejectsOtherSchemes() {
+        val document = "| Компонент | Лицензия |\n|---|---|\n| X | MIT |"
+        for (invalid in listOf("javascript:alert(1)", "https://github.com.example.org/a/b", "https://github.com/a/..",
+            "https://github.com/a/b?token=value", "https://github.com/a/b\nRepository: https://github.com/c/d")) {
+            val report = Licenses.load { path ->
+                when {
+                    path.endsWith("runtime-components.txt") -> "androidx.core:core:1"
+                    path.endsWith("THIRD_PARTY.md") -> "Repository: $invalid\n\n$document"
+                    else -> document
+                }
+            }
+            assertEquals(null, report.repository)
+            assertTrue("about/THIRD_PARTY.md" in report.warnings)
+        }
+    }
+
+    @Test fun missingAssetIsVisibleRatherThanAnEmptySuccessfulInventory() {
+        val report = Licenses.load { null }
+        assertEquals(4, report.warnings.size)
+        assertTrue(report.rows.isEmpty())
+    }
+
+    @Test fun extraNoticesCoverActualAlpineRootfsAndEmbeddedLibraries() {
+        val root = File(System.getProperty("corpus.repo") ?: error("нет corpus.repo"))
+        val rows = Licenses.parse("Notices", File(root, "docs/THIRD_PARTY.md").readText())
+        assertEquals(16, rows.count { it.section.endsWith("Alpine rootfs 3.24.3") })
+        assertTrue(rows.all { it.license.isNotBlank() })
+        assertTrue(rows.any { it.component == "JZlib" } && rows.any { it.component == "jBCrypt" })
+        assertTrue(rows.any { it.component == "Eclipse JDT annotations" })
+    }
+
     /** A-12: документы репозитория (они же — в APK) дают лицензию каждой строке. */
     @Test
     fun repositoryProvenanceHasLicenseForEveryRow() {

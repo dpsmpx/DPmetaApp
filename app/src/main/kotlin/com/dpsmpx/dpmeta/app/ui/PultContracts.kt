@@ -70,6 +70,9 @@ data class PultView(
     val about: String = "",
     /** Лицензии компонентов из документов происхождения (F-50, A-12). */
     val licenses: List<com.dpsmpx.dpmeta.app.data.Licenses.Row> = emptyList(),
+    val licensesLoaded: Boolean = false,
+    val licenseWarnings: List<String> = emptyList(),
+    val aboutRepository: String? = null,
     /** Интервал фонового обновления, минуты (D-149): 0 — выключено. */
     val backgroundMinutes: Int = com.dpsmpx.dpmeta.app.data.BackgroundSync.DEFAULT,
     /** Итог последнего фонового запуска; не было — `null`. */

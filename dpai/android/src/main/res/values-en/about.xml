@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_about_title">About</string>
+    <string name="ui_about_description">Description, author, version, repository and component licenses.</string>
+</resources>

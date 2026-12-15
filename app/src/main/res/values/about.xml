@@ -2,4 +2,21 @@
 <resources>
     <!-- Коммит сборки для «О программе» (F-50): значение задаёт сборка APK (:shell, resValue); здесь — на случай сборки без неё. -->
     <string name="dpmeta_build_commit" translatable="false">неизвестен</string>
+    <string name="dpmeta_about_title">О программе</string>
+    <string name="dpmeta_about_description">DP_IDE — мобильная среда разработки для Android: редактор кода, Git и GitHub, локальная Linux-среда и удалённые SSH-цели, сборка и проверка проектов, API-чат и оркестрация CLI-исполнителей ИИ.</string>
+    <string name="dpmeta_about_author">Автор: dpsmpx</string>
+    <string name="dpmeta_about_own_license">Код DP_IDE: все права защищены. Сторонние компоненты распространяются на условиях их собственных лицензий.</string>
+    <string name="dpmeta_about_commit">Коммит сборки: %1$s</string>
+    <string name="dpmeta_about_signature">Подпись APK, SHA-256: %1$s</string>
+    <string name="dpmeta_about_unavailable">Сведения недоступны</string>
+    <string name="dpmeta_about_sources">Источники и уведомления о лицензиях</string>
+    <string name="dpmeta_about_link_failed">Не удалось открыть ссылку.</string>
+    <string name="dpmeta_about_scope">Перечень включает библиотеки runtime-графа сборки, встроенные компоненты, а также отдельно отмеченные инструменты сборки, тестирования и необязательной установки. Runtime-граф не является перечнем каждого файла после оптимизации.</string>
+    <string name="dpmeta_about_loading">Чтение перечня лицензий…</string>
+    <string name="dpmeta_about_warning">Требуют проверки (%1$d):</string>
+    <string name="dpmeta_about_hide">Скрыть перечень</string>
+    <string name="dpmeta_about_list">Лицензии и компоненты (%1$d)</string>
+    <string name="dpmeta_about_search">Поиск по компоненту, версии или лицензии</string>
+    <string name="dpmeta_about_empty">Компоненты не найдены.</string>
+    <string name="dpmeta_about_unknown_license">Лицензия требует проверки</string>
 </resources>

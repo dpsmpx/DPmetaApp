@@ -26,6 +26,7 @@ internal data class EnvironmentProof(
     val generation: String,
     val bindingRevision: String,
     val rulesRevision: String,
+    val kind: EnvironmentKind,
 )
 
 /** Чистая проверка: не выбирает слот, не запускает процессы и не обращается к SSH. */
@@ -48,7 +49,7 @@ internal object EnvironmentAdmission {
         if (observed.kind !in requirements.kinds || !observed.confirmedCapabilities.containsAll(requirements.capabilities))
             return denied("среда не подтверждает обязательные свойства")
         return Outcome.success(EnvironmentProof(target, requirements.copy(kinds = requirements.kinds.toSet(), capabilities = requirements.capabilities.toSet()),
-            observed.instance, observed.generation, observed.bindingRevision, observed.rulesRevision))
+            observed.instance, observed.generation, observed.bindingRevision, observed.rulesRevision, observed.kind))
     }
 
     private fun denied(message: String): Outcome.Failure = Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, message)

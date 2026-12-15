@@ -60,6 +60,7 @@ val pultAssets = tasks.register<Sync>("pultAssets") {
     from(rootProject.layout.projectDirectory.file("config/alerts.toml"))
     // «О программе» (F-50, A-12): лицензии компонентов — документы происхождения как есть.
     from(rootProject.layout.projectDirectory.file("docs/PROVENANCE.md")) { into("about") }
+    from(rootProject.layout.projectDirectory.file("docs/THIRD_PARTY.md")) { into("about") }
     from(rootProject.layout.projectDirectory.file("dpai/docs/PROVENANCE.md")) {
         into("about")
         rename { "PROVENANCE-ai.md" }

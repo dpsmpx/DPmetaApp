@@ -44,7 +44,7 @@ import kotlinx.coroutines.launch
  * из справки.
  */
 @Composable
-fun SettingsDocument(projects: (@Composable () -> Unit)?, initialQuery: String = "", onAiSettings: (sub: String?) -> Unit) {
+fun SettingsDocument(projects: (@Composable () -> Unit)?, initialQuery: String = "", about: (@Composable () -> Unit)? = null, onAiSettings: (sub: String?) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     // Карточки «AI» работают с тем же контроллером и моделью, что окно «AI»: одно приложение — одно состояние (D-151).
     val controller = remember { Controller.get(context.applicationContext.filesDir) }
@@ -53,7 +53,13 @@ fun SettingsDocument(projects: (@Composable () -> Unit)?, initialQuery: String =
     var query by rememberSaveable(initialQuery) { mutableStateOf(initialQuery) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val sections = remember(projects != null) { sections(projects != null) }
+    val aboutTitle = stringResource(R.string.ui_about_title)
+    val aboutDescription = stringResource(R.string.ui_about_description)
+    val sections = remember(projects != null, about != null, aboutTitle, aboutDescription) {
+        sections(projects != null) + listOfNotNull(about?.let {
+            Section(ABOUT, aboutTitle, aboutDescription, "о программе лицензии компоненты автор репозиторий версия about license licences licenses version credits repository")
+        })
+    }
     val shown = sections.filter { it.matches(query) }
     var indexOpen by remember { mutableStateOf(false) }
     LazyColumn(
@@ -98,6 +104,7 @@ fun SettingsDocument(projects: (@Composable () -> Unit)?, initialQuery: String =
                 ) {
                     when (s.key) {
                         LOOK -> LookCard(showTitle = false)
+                        ABOUT -> about?.invoke()
                         PROJECTS -> projects?.let { block -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { block() } } }
                         STORAGE -> StorageSecretsCard()
                         REVOKE -> EmergencyRevokeCard()
@@ -145,6 +152,7 @@ private class Section(val key: String, val title: String, val about: String, val
     }
 }
 
+private const val ABOUT = "about"
 private const val LOOK = "look"
 private const val PROJECTS = "projects"
 private const val STORAGE = "storage"
@@ -161,7 +169,7 @@ private fun sections(pult: Boolean): List<Section> = listOfNotNull(
         "тема тёмная черная чёрная белая светлая цвет акцент обои размер текст шрифт плотность редактор оформление простой полный вид интерфейс"),
     if (pult) {
         Section(PROJECTS, "Проекты и GitHub", "Токен GitHub, синхронизация, клоны, уведомления и правила, история метрик, время, журнал действий, команды.",
-            "github токен синхронизация обновить клоны репозитории история метрики csv json выгрузка часовой пояс время журнал действия спросить claude команды о программе версия уведомления правила тихие часы приватность лента импорт экспорт regex")
+            "github токен синхронизация обновить клоны репозитории история метрики csv json выгрузка часовой пояс время журнал действия спросить claude команды уведомления правила тихие часы приватность лента импорт экспорт regex")
     } else {
         null
     },

@@ -45,8 +45,8 @@ class DpmetaActivity : PultActivity() {
         ?: aiIntent()
 
     // Настройки — одним документом (D-112): «Оформление», «Хранилище и секреты», «AI» — подсистемы, блок пульта — слотом.
-    override val settingsDocument: @androidx.compose.runtime.Composable (query: String, projects: @androidx.compose.runtime.Composable () -> Unit) -> Unit =
-        { query, projects -> com.dpsmpx.dpai.android.SettingsDocument(projects, query) { sub -> startActivity(MainActivity.settings(this, sub, returnToDocument = true)) } }
+    override val settingsDocument: @androidx.compose.runtime.Composable (query: String, projects: @androidx.compose.runtime.Composable () -> Unit, about: @androidx.compose.runtime.Composable () -> Unit) -> Unit =
+        { query, projects, about -> com.dpsmpx.dpai.android.SettingsDocument(projects, query, about = about) { sub -> startActivity(MainActivity.settings(this, sub, returnToDocument = true)) } }
 
     override val askProfileDialog: com.dpsmpx.dpmeta.app.ui.AskProfileDialog =
         { created, dismissed -> com.dpsmpx.dpai.android.NewAskProfileDialog(created, dismissed) }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_about_title">О программе</string>
+    <string name="ui_about_description">Описание, автор, версия, репозиторий и лицензии компонентов.</string>
+</resources>
