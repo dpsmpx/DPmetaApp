@@ -148,6 +148,44 @@ class AdmittedRunnerTest {
         assertEquals(0, gate.active())
     }
 
+    @Test fun changedAddressBlocksAllOperationsBeforeTouchingDelegate() {
+        val session = ids.next(IdKinds.SESSION)
+        val r = runner()
+        val started = assertIs<Outcome.Success<com.dpsmpx.dpai.execution.claude.RunnerState>>(r.start(session, request)).value
+        val before = gate.snapshot()
+        val original = ClaudeCodeCliRunner(agent, { ProviderSessionId.newUuid(random) })
+        val spy = object : com.dpsmpx.dpai.execution.claude.ClaudeRunner by original {
+            override fun inspect(session: com.dpsmpx.dpai.core.ids.SessionId): Outcome<com.dpsmpx.dpai.execution.claude.RunnerState> = error("wrong host inspect")
+            override fun stream(session: com.dpsmpx.dpai.core.ids.SessionId): Outcome<List<com.dpsmpx.dpai.execution.claude.RunnerUpdate>> = error("wrong host stream")
+            override fun cancel(session: com.dpsmpx.dpai.core.ids.SessionId): Outcome<com.dpsmpx.dpai.execution.claude.RunnerState> = error("wrong host cancel")
+            override fun pause(session: com.dpsmpx.dpai.core.ids.SessionId): Outcome<com.dpsmpx.dpai.execution.claude.RunnerState> = error("wrong host pause")
+            override fun terminate(session: com.dpsmpx.dpai.core.ids.SessionId): Outcome<com.dpsmpx.dpai.execution.claude.RunnerState> = error("wrong host terminate")
+            override fun adopt(session: com.dpsmpx.dpai.core.ids.SessionId, provider: ProviderSessionId, afterSequence: Long, turnRunning: Boolean, executor: Executor): Outcome<com.dpsmpx.dpai.execution.claude.RunnerState> = error("wrong host adopt")
+        }
+        for (moved in listOf(
+            AdmittedRunner(spy, agent, target, gate, "b".repeat(64)),
+            AdmittedRunner(spy, agent, ids.next(IdKinds.TARGET), gate, before.pending.single().location!!),
+        )) {
+            val results = listOf(moved.start(session, request), moved.send(session, request),
+                moved.resume(session, request), moved.stream(session), moved.inspect(session),
+                moved.pause(session), moved.cancel(session), moved.terminate(session),
+                moved.adopt(session, started.provider, 0, true), moved.adopt(session, started.provider, 0, false))
+            assertTrue(results.all { it.errors.single().code == com.dpsmpx.dpai.core.diagnostics.DiagCode.STATE_CONFLICT })
+            assertEquals(before, gate.snapshot())
+        }
+        assertIs<Outcome.Success<*>>(r.cancel(session))
+        assertEquals(0, gate.active())
+    }
+
+    @Test fun invalidModelDoesNotInspectOrReserve() {
+        val session = ids.next(IdKinds.SESSION)
+        val r = runner()
+        val result = r.start(session, request.copy(model = "bad model"))
+        assertEquals(com.dpsmpx.dpai.core.diagnostics.DiagCode.VALUE_INVALID, result.errors.single().code)
+        assertEquals(null, host.spec(session))
+        assertEquals(0, gate.active())
+    }
+
     @Test fun admittedCodexAndGeminiUseTheExactModelWithoutDelegation() {
         for (executor in listOf(Executor.CODEX, Executor.GEMINI)) {
             val selected = AiModelRef.native(executor, "model-a")

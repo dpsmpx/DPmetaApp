@@ -39,11 +39,18 @@ class AdmittedRunner(
     override fun resume(session: SessionId, request: ClaudeRequest): Outcome<RunnerState> = turn(session, request) { delegate.resume(session, it) }
 
     private fun turn(session: SessionId, request: ClaudeRequest, launch: (ClaudeRequest) -> Outcome<RunnerState>): Outcome<RunnerState> {
+        val binding = checkPendingLocation(session)
+        if (binding is Outcome.Failure) return binding
         val effective = controlled(request)
+        val model = try {
+            AiModelRef.native(effective.executor, effective.model)
+        } catch (_: IllegalArgumentException) {
+            return Outcome.failure(DiagCode.VALUE_INVALID, "недопустимый идентификатор CLI-модели")
+        }
         val previous = delegate.inspect(session).valueOrNull()?.run?.turn ?: 0
         if (previous < 0 || previous == Int.MAX_VALUE) return Outcome.failure(DiagCode.VALUE_INVALID, "недопустимый номер предыдущего ИИ-хода")
         val nextTurn = previous + 1
-        when (val r = admission.acquireNativeTurn(session.value, AiModelRef.native(effective.executor, effective.model), target, nextTurn, location)) {
+        when (val r = admission.acquireNativeTurn(session.value, model, target, nextTurn, location)) {
             is Outcome.Failure -> return r
             is Outcome.Success -> Unit
         }
@@ -93,13 +100,30 @@ class AdmittedRunner(
         }
     }
 
-    @Synchronized override fun stream(session: SessionId): Outcome<List<RunnerUpdate>> = delegate.stream(session).also { reconcile(session) }
-    @Synchronized override fun inspect(session: SessionId): Outcome<RunnerState> = delegate.inspect(session).also { reconcile(session) }
-    @Synchronized override fun pause(session: SessionId): Outcome<RunnerState> = delegate.pause(session).also { reconcile(session) }
-    @Synchronized override fun cancel(session: SessionId): Outcome<RunnerState> = delegate.cancel(session).also { reconcile(session) }
-    @Synchronized override fun terminate(session: SessionId): Outcome<RunnerState> = delegate.terminate(session).also { reconcile(session) }
+    /** Не обращаемся к другому хосту даже для чтения или остановки прежней сессии. */
+    private fun checkPendingLocation(session: SessionId): Outcome<Unit> {
+        val pending = admission.snapshot().pending.firstOrNull { it.owner == session.value }
+            ?: return Outcome.success(Unit)
+        if (pending.target != target || pending.location != location)
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "адрес ИИ-запуска изменён: исходный target ещё не сверен")
+        return Outcome.success(Unit)
+    }
+
+    private fun <T> onBoundTarget(session: SessionId, operation: () -> Outcome<T>): Outcome<T> {
+        val binding = checkPendingLocation(session)
+        if (binding is Outcome.Failure) return binding
+        return operation().also { reconcile(session) }
+    }
+
+    @Synchronized override fun stream(session: SessionId): Outcome<List<RunnerUpdate>> = onBoundTarget(session) { delegate.stream(session) }
+    @Synchronized override fun inspect(session: SessionId): Outcome<RunnerState> = onBoundTarget(session) { delegate.inspect(session) }
+    @Synchronized override fun pause(session: SessionId): Outcome<RunnerState> = onBoundTarget(session) { delegate.pause(session) }
+    @Synchronized override fun cancel(session: SessionId): Outcome<RunnerState> = onBoundTarget(session) { delegate.cancel(session) }
+    @Synchronized override fun terminate(session: SessionId): Outcome<RunnerState> = onBoundTarget(session) { delegate.terminate(session) }
 
     @Synchronized override fun adopt(session: SessionId, provider: ProviderSessionId, afterSequence: Long, turnRunning: Boolean, executor: Executor): Outcome<RunnerState> {
+        val binding = checkPendingLocation(session)
+        if (binding is Outcome.Failure) return binding
         if (turnRunning) {
             when (val r = admission.recover(session.value, AiModelRef.native(executor, null), target, location)) {
                 is Outcome.Failure -> return r

@@ -62,7 +62,19 @@ internal class CliEnvironmentAdmission(
     private val requirements: () -> EnvironmentRequirements = { EnvironmentRequirements.Legacy },
     private val observation: (ExecutionTargetId) -> EnvironmentObservation? = { null },
     private val now: () -> Timestamp = { Timestamp(0) },
+    private val workspace: (com.dpsmpx.dpai.core.ids.WorktreeId) -> WorkspaceObservation? = { null },
 ) {
+    internal fun workspaceBinding(proof: EnvironmentProof?, repository: com.dpsmpx.dpai.git.Repository?,
+                                  remote: Boolean, tree: com.dpsmpx.dpai.git.Worktree?,
+                                  owner: com.dpsmpx.dpai.core.ids.SessionId?): Outcome<CliWorkspaceBinding?> {
+        if (proof == null) return Outcome.success(null)
+        if (remote || repository == null || tree == null || repository.target != proof.target ||
+            tree.repository != repository.id || tree.removed || tree.owner != owner)
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "строгому маршруту нужно подтверждённое дерево в той же среде")
+        val facts = workspace(tree.id)
+        return CliWorkspaceBinding.bind(proof, tree, facts, workspace, now)
+    }
+
     fun check(target: ExecutionTargetId): Outcome<EnvironmentProof?> {
         val required = requirements()
         if (required == EnvironmentRequirements.Legacy) return Outcome.success(null)

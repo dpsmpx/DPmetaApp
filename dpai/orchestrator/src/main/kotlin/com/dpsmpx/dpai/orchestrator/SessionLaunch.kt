@@ -168,6 +168,11 @@ internal fun Orchestrator.launch(task: TaskId, planned: ExecutionTargetId, envir
     val gate = aiAdmission
     val route = TaskLaunchAdmission.resolve(gate, slotExec, proposed)
     val selected = candidates.accepted.first { it.target == target }
+    val workspace = when (val bound = selected.bindWorkspace(config.repository, config.remote != null, taskWorktree(task), null)) {
+        is Outcome.Failure -> return waiting(task, bound.errors.first().message,
+            if (poll != null) DiagCode.CHAT_POLL_WAITING else bound.errors.first().code)
+        is Outcome.Success -> bound.value
+    }
     val prepared = when (val admitted = TaskLaunchAdmission.prepareSelected(gate, session, slotExec, route, selected)) {
         is Outcome.Failure -> {
             waiting(task, admitted.errors.first().message, if (poll != null) DiagCode.CHAT_POLL_WAITING else DiagCode.OPERATION_NOT_ALLOWED)
@@ -208,6 +213,11 @@ internal fun Orchestrator.launch(task: TaskId, planned: ExecutionTargetId, envir
                 ?.also { commitSessions(it.events) }
         } ?: return releaseLease(session)
         val workDir = prepareWorktree(task, session, worktreeBase) ?: return failLaunch(task, session, DiagCode.WORKTREE_MISSING)
+        val boundWorkspace = workspace?.recheck(taskWorktree(task), session, workDir)
+        if (boundWorkspace is Outcome.Failure) {
+            failLaunch(task, session, boundWorkspace.errors.first().code, countAttempt = false)
+            return waiting(task, boundWorkspace.errors.first().message, boundWorkspace.errors.first().code)
+        }
         val window = sessions.forTask(task).asSequence().filter { it.review == null }.mapNotNull { it.usage.contextWindow }.maxOrNull()
         // Версия, которую видела продолжаемая сессия (а не последняя собранная); неизвестна — полный prompt.
         val seen = if (plan.mode == PromptMode.DELTA) continues?.let { sentContext(task, it) } else null
@@ -255,6 +265,11 @@ internal fun Orchestrator.launch(task: TaskId, planned: ExecutionTargetId, envir
         }
         if (route.downgraded) {
             taskNotify(task, "budget", NotificationCategory.WARNING, "Задача удешевлена", "подписка у предела: ${Words.taskClass(t.policy.taskClass.name)} — ${route.model ?: "модель аккаунта"}, усилие ${route.effort ?: "по умолчанию"}")
+        }
+        val finalWorkspace = workspace?.recheck(taskWorktree(task), session, request.workDir)
+        if (finalWorkspace is Outcome.Failure) {
+            failLaunch(task, session, finalWorkspace.errors.first().code, countAttempt = false)
+            return waiting(task, finalWorkspace.errors.first().message, finalWorkspace.errors.first().code)
         }
         when (val verified = prepared.recheck()) {
             is Outcome.Failure -> {

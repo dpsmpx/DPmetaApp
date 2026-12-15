@@ -61,6 +61,10 @@ internal fun Orchestrator.launchReview(task: TaskId, role: ReviewRole, attempt: 
     val target = selected.target
     val reviewer = t.policy.reviewer
     val tree = taskWorktree(task) ?: return waiting(task, "для аудита нужно дерево задачи", DiagCode.STATE_CONFLICT)
+    val workspace = when (val bound = selected.bindWorkspace(config.repository, config.remote != null, tree, null)) {
+        is Outcome.Failure -> return waiting(task, bound.errors.first().message, bound.errors.first().code)
+        is Outcome.Success -> bound.value
+    }
     if (verifiedHead(task, tree) == null)
         return waiting(task, "для аудита нужен чистый проверенный HEAD", DiagCode.STATE_CONFLICT)
     if (config.remote != null && reviewer != Executor.CLAUDE) return waiting(task, "${Review.label(role)} с деревом на другом target ведёт только Claude Code")
@@ -102,6 +106,9 @@ internal fun Orchestrator.launchReview(task: TaskId, role: ReviewRole, attempt: 
         is Outcome.Success -> admitted.value
     }
     try {
+        val boundWorkspace = workspace?.recheck(taskWorktree(task), null, tree.path)
+        if (boundWorkspace is Outcome.Failure)
+            return waiting(task, boundWorkspace.errors.first().message, boundWorkspace.errors.first().code)
         val diff = when (val d = taskDiff(task, Review.MAX_PATCH_CHARS)) {
             is Outcome.Failure -> return recordReviewFailure(task, role, attempt, null, "изменения задачи не получены: ${d.errors.first().message}")
             is Outcome.Success -> d.value
@@ -141,6 +148,9 @@ internal fun Orchestrator.launchReview(task: TaskId, role: ReviewRole, attempt: 
             commitSessions(listOf(SessionEvent.PromptPrepared(session, facts, clock.now())))
             agentDelivery(session, source?.content)
         }
+        val finalWorkspace = workspace?.recheck(taskWorktree(task), null, request.workDir)
+        if (finalWorkspace is Outcome.Failure)
+            return failReviewLaunch(task, role, attempt, session, finalWorkspace.errors.first().message)
         when (val verified = prepared.recheck()) {
             is Outcome.Failure -> return failReviewLaunch(task, role, attempt, session, verified.errors.first().message)
             is Outcome.Success -> Unit
