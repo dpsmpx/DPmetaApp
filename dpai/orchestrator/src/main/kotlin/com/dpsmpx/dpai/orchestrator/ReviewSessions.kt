@@ -89,9 +89,9 @@ internal fun Orchestrator.launchReview(task: TaskId, role: ReviewRole, attempt: 
         proposed.copy(model = allowed.model, fallbackModel = null, subagents = false)
     } else proposed
     val route = TaskLaunchAdmission.resolve(gate, reviewer, independent)
-    when (val admitted = TaskLaunchAdmission.prepare(gate, session, target, reviewer, route)) {
+    val prepared = when (val admitted = TaskLaunchAdmission.prepare(gate, session, target, reviewer, route)) {
         is Outcome.Failure -> return waiting(task, "${Review.label(role)} ждёт: ${admitted.errors.first().message}", DiagCode.OPERATION_NOT_ALLOWED)
-        is Outcome.Success -> Unit
+        is Outcome.Success -> admitted.value
     }
     try {
         val diff = when (val d = taskDiff(task, Review.MAX_PATCH_CHARS)) {
@@ -132,6 +132,10 @@ internal fun Orchestrator.launchReview(task: TaskId, role: ReviewRole, attempt: 
         batch {
             commitSessions(listOf(SessionEvent.PromptPrepared(session, facts, clock.now())))
             agentDelivery(session, source?.content)
+        }
+        when (val verified = prepared.recheck()) {
+            is Outcome.Failure -> return failReviewLaunch(task, role, attempt, session, verified.errors.first().message)
+            is Outcome.Success -> Unit
         }
         val step = ok(driver.launch(sessions, accounts, session, request), "ревью $session не запущено") ?: return failReviewLaunch(task, role, attempt, session, "сессия ревью не запущена")
         batch {

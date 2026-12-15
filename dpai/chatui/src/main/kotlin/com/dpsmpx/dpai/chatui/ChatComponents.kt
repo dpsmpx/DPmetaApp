@@ -36,7 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.dpsmpx.dpai.ui.ChatLine
+import com.dpsmpx.dpai.core.measure.ChatWork
 import com.dpsmpx.dpai.ui.Markdown
 import com.dpsmpx.dpai.ui.appendDictation
 
@@ -77,9 +77,20 @@ fun ChatHeader(title: String, subtitle: String? = null, onBack: () -> Unit,
     )
 }
 
+/** Только сведения отрисовки: опросы, ссылки передачи и действия остаются у владельца чата. */
+data class ChatMessage(
+    val text: String,
+    val time: String,
+    val mine: Boolean = false,
+    val thinking: Boolean = false,
+    val event: Boolean = false,
+    val here: Boolean = true,
+    val work: ChatWork? = null,
+)
+
 /** Общая лента: сведения исполнителя не становятся разрешениями, история не переписывается. */
 @Composable
-fun ChatMessageView(line: ChatLine, author: String? = null, metadata: List<String> = emptyList(),
+fun ChatMessageView(line: ChatMessage, author: String? = null, metadata: List<String> = emptyList(),
                     failed: Boolean = false, streaming: Boolean = false,
                     poll: @Composable (() -> Unit)? = null,
                     attachment: @Composable (() -> Unit)? = null,

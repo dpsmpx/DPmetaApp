@@ -212,7 +212,7 @@ internal fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, projects: List<String
                     }
                 } else null
                 com.dpsmpx.dpai.chatui.ChatMessageView(
-                    com.dpsmpx.dpai.ui.ChatLine(e.text, "", mine = e.user, work = e.chatWork), failed = e.failed, author = e.model,
+                    com.dpsmpx.dpai.chatui.ChatMessage(e.text, "", mine = e.user, work = e.chatWork), failed = e.failed, author = e.model,
                     metadata = buildList {
                         e.files.forEach { add("Файл: ${it.source}") }
                         e.note?.let { add(it) }
@@ -232,7 +232,7 @@ internal fun AskScreen(nav: Nav.Ask, hasSnapshot: Boolean, projects: List<String
             item(key = "running") {
                 running?.let { r ->
                     r.step?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
-                    com.dpsmpx.dpai.chatui.ChatMessageView(com.dpsmpx.dpai.ui.ChatLine(r.text.ifEmpty { "…" }, ""), author = r.model, streaming = true)
+                    com.dpsmpx.dpai.chatui.ChatMessageView(com.dpsmpx.dpai.chatui.ChatMessage(r.text.ifEmpty { "…" }, ""), author = r.model, streaming = true)
                 }
             }
         }

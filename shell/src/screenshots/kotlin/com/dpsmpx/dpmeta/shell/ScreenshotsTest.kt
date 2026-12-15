@@ -143,14 +143,14 @@ class ScreenshotsTest {
                     com.dpsmpx.dpai.chatui.ChatHeader(name, subtitle = "Sample project", onBack = {}, controls = { close ->
                         androidx.compose.material3.TextButton(onClick = close) { androidx.compose.material3.Text("Модели") }
                     })
-                    com.dpsmpx.dpai.chatui.ChatMessageView(com.dpsmpx.dpai.ui.ChatLine("Проверь проект", "", mine = true))
+                    com.dpsmpx.dpai.chatui.ChatMessageView(com.dpsmpx.dpai.chatui.ChatMessage("Проверь проект", "", mine = true))
                     val tools = ChatTools(1, 1, listOf(
                         ChatToolCall("read_file", "Чтение файла", false, ChatToolState.FINISHED, 100, 450),
                         ChatToolCall("run_automation", "Выполнение команды", true, ChatToolState.FINISHED, 3200, 280, 0),
                     ), 3300, 3300)
                     val usage = ChatWork(ChatTokens(8200), 38_000, tools)
                     com.dpsmpx.dpai.chatui.ChatMessageView(
-                        com.dpsmpx.dpai.ui.ChatLine("## Проверка\n```kotlin\nval result = 42\n```\nГотово", "", work = usage.takeUnless { streaming }),
+                        com.dpsmpx.dpai.chatui.ChatMessage("## Проверка\n```kotlin\nval result = 42\n```\nГотово", "", work = usage.takeUnless { streaming }),
                         streaming = streaming,
                     )
                     com.dpsmpx.dpai.chatui.ChatTotalUsage(ChatTokens(1_220_000, incomplete = true))

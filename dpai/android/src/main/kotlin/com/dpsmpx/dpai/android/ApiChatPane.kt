@@ -407,7 +407,7 @@ internal fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile
 private fun EntryView(e: ChatEntry, streaming: Boolean = false, files: ChatArtifactFiles? = null,
                       pollBusy: Boolean = false, onPollAnswer: ((Int?, String) -> Unit)? = null) {
     com.dpsmpx.dpai.chatui.ChatMessageView(
-        line = com.dpsmpx.dpai.ui.ChatLine(e.text, "", mine = e.role == ChatRole.USER, work = e.chatWork), author = e.model,
+        line = com.dpsmpx.dpai.chatui.ChatMessage(e.text, "", mine = e.role == ChatRole.USER, work = e.chatWork), author = e.model,
         streaming = streaming, failed = e.status == EntryStatus.FAILED || e.status == EntryStatus.REFUSED,
         metadata = listOfNotNull(e.note),
         poll = e.poll?.let { poll ->

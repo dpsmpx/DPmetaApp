@@ -158,12 +158,12 @@ internal fun Orchestrator.launch(task: TaskId, planned: ExecutionTargetId) {
     // атомарно становится долговечным намерением до внешнего запуска.
     val gate = aiAdmission
     val route = TaskLaunchAdmission.resolve(gate, slotExec, proposed)
-    when (val admitted = TaskLaunchAdmission.prepare(gate, session, target, slotExec, route)) {
+    val prepared = when (val admitted = TaskLaunchAdmission.prepare(gate, session, target, slotExec, route)) {
         is Outcome.Failure -> {
             waiting(task, admitted.errors.first().message, if (poll != null) DiagCode.CHAT_POLL_WAITING else DiagCode.OPERATION_NOT_ALLOWED)
             return
         }
-        is Outcome.Success -> Unit
+        is Outcome.Success -> admitted.value
     }
     try {
         if (pin != null && poll == null) setPin(task, null)
@@ -245,6 +245,13 @@ internal fun Orchestrator.launch(task: TaskId, planned: ExecutionTargetId) {
         }
         if (route.downgraded) {
             taskNotify(task, "budget", NotificationCategory.WARNING, "Задача удешевлена", "подписка у предела: ${Words.taskClass(t.policy.taskClass.name)} — ${route.model ?: "модель аккаунта"}, усилие ${route.effort ?: "по умолчанию"}")
+        }
+        when (val verified = prepared.recheck()) {
+            is Outcome.Failure -> {
+                failLaunch(task, session, verified.errors.first().code, countAttempt = false)
+                return waiting(task, verified.errors.first().message, verified.errors.first().code)
+            }
+            is Outcome.Success -> Unit
         }
         val step = ok(driver.launch(sessions, accounts, session, request), "сессия $session не запущена") ?: return failLaunch(task, session, DiagCode.SESSION_FAILED)
         // Пачка 2 — после вызова: состояние сессии, факты аккаунтов, задача в работе.

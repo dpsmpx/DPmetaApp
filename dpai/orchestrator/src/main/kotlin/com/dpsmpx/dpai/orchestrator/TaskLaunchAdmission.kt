@@ -3,20 +3,42 @@ package com.dpsmpx.dpai.orchestrator
 import com.dpsmpx.dpai.accounts.AiAdmission
 import com.dpsmpx.dpai.accounts.AiModelRef
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.ids.ExecutionTargetId
 import com.dpsmpx.dpai.core.ids.Executor
+import com.dpsmpx.dpai.core.ids.SessionId
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.orchestrator.efficiency.RouteDecision
 
 /** Проверка и локальный атомарный резерв точного CLI-маршрута. */
 internal object TaskLaunchAdmission {
-    fun prepare(gate: AiAdmission, session: com.dpsmpx.dpai.core.ids.SessionId,
-        target: com.dpsmpx.dpai.core.ids.ExecutionTargetId, executor: Executor, route: RouteDecision): Outcome<Unit> {
+    internal class Prepared(private val environment: CliEnvironmentAdmission, private val target: ExecutionTargetId,
+                            private val proof: EnvironmentProof?) {
+        fun recheck(): Outcome<Unit> = environment.recheck(target, proof)
+    }
+
+    fun prepare(gate: AiAdmission, session: SessionId, target: ExecutionTargetId, executor: Executor, route: RouteDecision,
+                environment: CliEnvironmentAdmission = CliEnvironmentAdmission()): Outcome<Prepared> {
+        val proof = when (val checked = environment.check(target)) {
+            is Outcome.Failure -> return checked
+            is Outcome.Success -> checked.value
+        }
         when (val checked = check(gate, executor, route)) {
             is Outcome.Failure -> return checked
             is Outcome.Success -> Unit
         }
         // prepareNative заново проверяет политику и занятость под общим замком.
-        return gate.prepareNative(session.value, AiModelRef.native(executor, route.model), target)
+        when (val reserved = gate.prepareNative(session.value, AiModelRef.native(executor, route.model), target)) {
+            is Outcome.Failure -> return reserved
+            is Outcome.Success -> Unit
+        }
+        val prepared = Prepared(environment, target, proof)
+        return when (val verified = prepared.recheck()) {
+            is Outcome.Failure -> {
+                gate.abandonPreparation(session.value)
+                verified
+            }
+            is Outcome.Success -> Outcome.success(prepared)
+        }
     }
 
     fun check(gate: AiAdmission, executor: Executor, route: RouteDecision): Outcome<Unit> {

@@ -140,7 +140,9 @@ internal fun SessionPane(screen: SessionScreen?, model: DemoModel, events: Boole
                             }
                         }
                     } else null
-                    com.dpsmpx.dpai.chatui.ChatMessageView(line, author = poll?.executor?.title ?: screen.executor.title.takeIf { line.here },
+                    com.dpsmpx.dpai.chatui.ChatMessageView(
+                        com.dpsmpx.dpai.chatui.ChatMessage(line.text, line.time, line.mine, line.thinking, line.event, line.here, line.work),
+                        author = poll?.executor?.title ?: screen.executor.title.takeIf { line.here },
                         poll = poll?.let {
                             { com.dpsmpx.dpai.chatui.ChatPollCard(it.id.value, it.question.text, it.question.options,
                                 if (it.question.allowText) com.dpsmpx.dpai.core.chat.PollQuestion.MAX_ANSWER else 0,
