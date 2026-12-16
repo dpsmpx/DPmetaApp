@@ -13,7 +13,9 @@ import com.dpsmpx.dpai.git.Worktree
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 
 class CliWorkspaceBindingTest {
@@ -90,6 +92,40 @@ class CliWorkspaceBindingTest {
         assertIs<Outcome.Success<*>>(binding.recheck(tree, null, tree.path))
         facts = facts.copy(mountRevision = "mount-2")
         assertEquals(DiagCode.STATE_CONFLICT, binding.recheck(tree, null, tree.path).errors.single().code)
+    }
+
+    @Test fun fingerprintSurvivesFreshObservationAndExpectedOwnershipChange() {
+        val selected = candidate { workspace }
+        val original = assertIs<Outcome.Success<CliWorkspaceBinding?>>(selected
+            .bindWorkspace(repository, false, tree, null)).value!!.fingerprint
+        val renewed = workspace.copy(expiresAt = clock.now() + 2.minutes)
+        val owned = assertIs<Outcome.Success<CliWorkspaceBinding?>>(candidate { renewed }
+            .bindWorkspace(repository, false, tree.copy(owner = session), session)).value!!
+        assertTrue(original.matches(Regex("[0-9a-f]{64}")))
+        assertEquals(original, owned.fingerprint)
+    }
+
+    @Test fun fingerprintSeparatesEveryWorkspaceIdentityComponent() {
+        val proof = assertIs<Outcome.Success<EnvironmentProof?>>(EnvironmentAdmission
+            .evaluate(required, target, observed, clock.now())).value!!
+        fun fingerprint(t: Worktree, o: WorkspaceObservation, p: EnvironmentProof = proof): String =
+            assertIs<Outcome.Success<CliWorkspaceBinding?>>(CliWorkspaceBinding.bind(p, t, o, { o }, clock::now))
+                .value!!.fingerprint
+        val baseline = fingerprint(tree, workspace)
+        val otherRepository = ids.next(IdKinds.REPOSITORY)
+        val otherTree = ids.next(IdKinds.WORKTREE)
+        val alternatives = listOf(
+            fingerprint(tree.copy(repository = otherRepository), workspace.copy(repository = otherRepository)),
+            fingerprint(tree.copy(id = otherTree), workspace.copy(tree = otherTree)),
+            fingerprint(tree.copy(path = "/work/other"), workspace.copy(path = "/work/other")),
+            fingerprint(tree.copy(branch = "task/2"), workspace.copy(branch = "task/2")),
+            fingerprint(tree, workspace.copy(mountRevision = "mount-2")),
+            fingerprint(tree, workspace.copy(generation = "generation-2"), proof.copy(generation = "generation-2")),
+            fingerprint(tree, workspace, proof.copy(requirements = required.copy(revision = "project-2"))),
+        )
+        for (alternate in alternatives) assertNotEquals(baseline, alternate)
+        assertEquals(alternatives.size, alternatives.toSet().size)
+        assertNotEquals(proof.fingerprint(), baseline)
     }
 
     @Test fun expiredOrRevokedWorkspaceEvidenceStopsBeforeLaunch() {
