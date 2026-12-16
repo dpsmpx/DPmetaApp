@@ -14,11 +14,17 @@ internal class CliRouteCandidate(
     private val proof: EnvironmentProof?,
 ) {
     fun recheck(): Outcome<Unit> = environment.recheck(target, proof)
-    fun environmentFingerprint(): String? = proof?.fingerprint()
 
     fun bindWorkspace(repository: Repository?, remote: Boolean,
                       tree: Worktree?, owner: SessionId?): Outcome<CliWorkspaceBinding?> =
         environment.workspaceBinding(proof, repository, remote, tree, owner)
+
+    /** Строгий выбранный маршрут резервируется только с точной привязкой дерева. */
+    fun reservationFingerprint(workspace: CliWorkspaceBinding?): Outcome<String?> = when {
+        proof == null && workspace == null -> Outcome.success(null)
+        proof != null && workspace != null && workspace.isFor(proof) -> Outcome.success(workspace.fingerprint)
+        else -> wrongWorkspace()
+    }
 
     /** Единый барьер перед драйвером. Legacy не читает сведения о дереве. */
     fun recheckBeforeDriver(

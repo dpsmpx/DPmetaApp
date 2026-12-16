@@ -173,7 +173,7 @@ internal fun Orchestrator.launch(task: TaskId, planned: ExecutionTargetId, envir
             if (poll != null) DiagCode.CHAT_POLL_WAITING else bound.errors.first().code)
         is Outcome.Success -> bound.value
     }
-    val prepared = when (val admitted = TaskLaunchAdmission.prepareSelected(gate, session, slotExec, route, selected)) {
+    val prepared = when (val admitted = TaskLaunchAdmission.prepareSelected(gate, session, slotExec, route, selected, workspace)) {
         is Outcome.Failure -> {
             waiting(task, admitted.errors.first().message, if (poll != null) DiagCode.CHAT_POLL_WAITING else DiagCode.OPERATION_NOT_ALLOWED)
             return
@@ -266,7 +266,7 @@ internal fun Orchestrator.launch(task: TaskId, planned: ExecutionTargetId, envir
         if (route.downgraded) {
             taskNotify(task, "budget", NotificationCategory.WARNING, "Задача удешевлена", "подписка у предела: ${Words.taskClass(t.policy.taskClass.name)} — ${route.model ?: "модель аккаунта"}, усилие ${route.effort ?: "по умолчанию"}")
         }
-        when (val verified = prepared.recheckBeforeDriver(workspace, { taskWorktree(task) }, session, request.workDir)) {
+        when (val verified = prepared.recheckBeforeDriver({ taskWorktree(task) }, session, request.workDir)) {
             is Outcome.Failure -> {
                 failLaunch(task, session, verified.errors.first().code, countAttempt = false)
                 return waiting(task, verified.errors.first().message, verified.errors.first().code)

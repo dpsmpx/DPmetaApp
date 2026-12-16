@@ -11,6 +11,8 @@ import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.ids.Executor
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.git.Repository
+import com.dpsmpx.dpai.git.Worktree
 import com.dpsmpx.dpai.orchestrator.efficiency.RouteDecision
 import com.dpsmpx.dpai.execution.target.EnvironmentKind
 import com.dpsmpx.dpai.execution.target.EnvironmentObservation
@@ -68,11 +70,26 @@ class TaskLaunchAdmissionTest {
     private val observation = EnvironmentObservation(target, "guest", "generation-1", "ssh-1", "rules-1",
         EnvironmentKind.VM, setOf("proxy-only"), true, clock.now(), clock.now() + 1.minutes)
 
+    private val repository = Repository(ids.next(IdKinds.REPOSITORY), target, "/repo")
+    private val tree = Worktree(ids.next(IdKinds.WORKTREE), repository.id, "/work", "task/1")
+    private fun workspace() = WorkspaceObservation(target, observation.instance, observation.generation,
+        observation.bindingRevision, observation.rulesRevision, repository.id, tree.id, tree.path, tree.branch,
+        "mount-1", true, clock.now(), clock.now() + 1.minutes)
+
+    private fun prepare(gate: AiAdmission, route: RouteDecision, source: CliEnvironmentAdmission): Outcome<TaskLaunchAdmission.Prepared> {
+        val selection = CliRouteCandidates.select(listOf(target), source)
+        val candidate = selection.accepted.singleOrNull() ?: return checkNotNull(selection.firstFailure)
+        return when (val bound = candidate.bindWorkspace(repository, false, tree, null)) {
+            is Outcome.Failure -> bound
+            is Outcome.Success -> TaskLaunchAdmission.prepareSelected(gate, session, Executor.CLAUDE, route, candidate, bound.value)
+        }
+    }
+
     @Test fun legacyDoesNotConsultObservationAndKeepsExistingReservation() {
         val gate = configured()
         val source = CliEnvironmentAdmission(observation = { error("legacy must not consult source") })
         val prepared = assertIs<Outcome.Success<TaskLaunchAdmission.Prepared>>(
-            TaskLaunchAdmission.prepare(gate, session, target, Executor.CLAUDE, route("opus"), source)).value
+            prepare(gate, route("opus"), source)).value
         assertEquals(1, gate.active())
         assertIs<Outcome.Success<*>>(prepared.recheck())
         gate.abandonPreparation(session.value)
@@ -85,13 +102,13 @@ class TaskLaunchAdmissionTest {
         for (invalid in listOf(null, observation.copy(trustedHost = false), observation.copy(target = other),
             observation.copy(kind = EnvironmentKind.CONTAINER), observation.copy(confirmedCapabilities = emptySet()),
             observation.copy(expiresAt = clock.now()), observation.copy(observedAt = clock.now() + 1.minutes))) {
-            val source = CliEnvironmentAdmission({ required }, { invalid }, clock::now)
-            val result = TaskLaunchAdmission.prepare(gate, session, target, Executor.CLAUDE, route("opus"), source)
+            val source = CliEnvironmentAdmission({ required }, { invalid }, clock::now, { workspace() })
+            val result = prepare(gate, route("opus"), source)
             assertEquals(DiagCode.OPERATION_NOT_ALLOWED, result.errors.single().code)
             assertEquals(0, gate.active())
         }
-        val unavailable = CliEnvironmentAdmission({ EnvironmentRequirements.Unavailable }, { observation }, clock::now)
-        assertIs<Outcome.Failure>(TaskLaunchAdmission.prepare(gate, session, target, Executor.CLAUDE, route("opus"), unavailable))
+        val unavailable = CliEnvironmentAdmission({ EnvironmentRequirements.Unavailable }, { observation }, clock::now, { workspace() })
+        assertIs<Outcome.Failure>(prepare(gate, route("opus"), unavailable))
         assertEquals(0, gate.active())
     }
 
@@ -99,9 +116,9 @@ class TaskLaunchAdmissionTest {
         val gate = configured()
         var facts = observation
         var policy: EnvironmentRequirements = required
-        val source = CliEnvironmentAdmission({ policy }, { facts }, clock::now)
+        val source = CliEnvironmentAdmission({ policy }, { facts }, clock::now, { workspace() })
         val prepared = assertIs<Outcome.Success<TaskLaunchAdmission.Prepared>>(
-            TaskLaunchAdmission.prepare(gate, session, target, Executor.CLAUDE, route("opus"), source)).value
+            prepare(gate, route("opus"), source)).value
         assertIs<Outcome.Success<*>>(prepared.recheck())
         facts = observation.copy(generation = "generation-2")
         assertEquals(DiagCode.STATE_CONFLICT, prepared.recheck().errors.single().code)
@@ -119,14 +136,14 @@ class TaskLaunchAdmissionTest {
 
     @Test fun strictEvidenceDoesNotOverrideDeniedModelOrExistingReservation() {
         val gate = configured()
-        val source = CliEnvironmentAdmission({ required }, { observation }, clock::now)
-        val denied = TaskLaunchAdmission.prepare(gate, session, target, Executor.CLAUDE, route("other"), source)
+        val source = CliEnvironmentAdmission({ required }, { observation }, clock::now, { workspace() })
+        val denied = prepare(gate, route("other"), source)
         assertEquals(DiagCode.OPERATION_NOT_ALLOWED, denied.errors.single().code)
         assertEquals(0, gate.active())
         assertIs<Outcome.Success<*>>(gate.acquire("existing", AiModelRef.native(Executor.CLAUDE, "opus")))
         val before = gate.snapshot()
         assertEquals(listOf("existing"), before.pending.map { it.owner })
-        val busy = TaskLaunchAdmission.prepare(gate, session, target, Executor.CLAUDE, route("opus"), source)
+        val busy = prepare(gate, route("opus"), source)
         assertEquals(DiagCode.RUNNER_TURN_ACTIVE, busy.errors.single().code)
         assertEquals(1, gate.active())
         assertEquals(before.pending, gate.snapshot().pending)
@@ -135,9 +152,9 @@ class TaskLaunchAdmissionTest {
     @Test fun recheckRejectsLostCapabilityAndUntrustedObservation() {
         val gate = configured()
         var facts = observation
-        val source = CliEnvironmentAdmission({ required }, { facts }, clock::now)
+        val source = CliEnvironmentAdmission({ required }, { facts }, clock::now, { workspace() })
         val prepared = assertIs<Outcome.Success<TaskLaunchAdmission.Prepared>>(
-            TaskLaunchAdmission.prepare(gate, session, target, Executor.CLAUDE, route("opus"), source)).value
+            prepare(gate, route("opus"), source)).value
         facts = observation.copy(confirmedCapabilities = emptySet())
         assertIs<Outcome.Failure>(prepared.recheck())
         facts = observation.copy(trustedHost = false)
@@ -167,9 +184,9 @@ class TaskLaunchAdmissionTest {
         val gate = configured()
         var facts = observation
         val policy = required.copy(kinds = setOf(EnvironmentKind.VM, EnvironmentKind.CONTAINER))
-        val source = CliEnvironmentAdmission({ policy }, { facts }, clock::now)
+        val source = CliEnvironmentAdmission({ policy }, { facts }, clock::now, { workspace() })
         val prepared = assertIs<Outcome.Success<TaskLaunchAdmission.Prepared>>(
-            TaskLaunchAdmission.prepare(gate, session, target, Executor.CLAUDE, route("opus"), source)).value
+            prepare(gate, route("opus"), source)).value
         facts = observation.copy(kind = EnvironmentKind.CONTAINER)
         assertEquals(DiagCode.STATE_CONFLICT, prepared.recheck().errors.single().code)
         gate.abandonPreparation(session.value)
@@ -180,9 +197,9 @@ class TaskLaunchAdmissionTest {
         val gate = configured()
         var reads = 0
         val source = CliEnvironmentAdmission({ required }, {
-            if (++reads == 1) observation else observation.copy(bindingRevision = "ssh-2")
-        }, clock::now)
-        val result = TaskLaunchAdmission.prepare(gate, session, target, Executor.CLAUDE, route("opus"), source)
+            if (++reads <= 2) observation else observation.copy(bindingRevision = "ssh-2")
+        }, clock::now, { workspace() })
+        val result = prepare(gate, route("opus"), source)
         assertEquals(DiagCode.STATE_CONFLICT, result.errors.single().code)
         assertEquals(0, gate.active())
         assertEquals(emptyList(), gate.snapshot().pending)

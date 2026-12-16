@@ -101,7 +101,7 @@ internal fun Orchestrator.launchReview(task: TaskId, role: ReviewRole, attempt: 
         proposed.copy(model = allowed.model, fallbackModel = null, subagents = false)
     } else proposed
     val route = TaskLaunchAdmission.resolve(gate, reviewer, independent)
-    val prepared = when (val admitted = TaskLaunchAdmission.prepareSelected(gate, session, reviewer, route, selected)) {
+    val prepared = when (val admitted = TaskLaunchAdmission.prepareSelected(gate, session, reviewer, route, selected, workspace)) {
         is Outcome.Failure -> return waiting(task, "${Review.label(role)} ждёт: ${admitted.errors.first().message}", DiagCode.OPERATION_NOT_ALLOWED)
         is Outcome.Success -> admitted.value
     }
@@ -148,7 +148,7 @@ internal fun Orchestrator.launchReview(task: TaskId, role: ReviewRole, attempt: 
             commitSessions(listOf(SessionEvent.PromptPrepared(session, facts, clock.now())))
             agentDelivery(session, source?.content)
         }
-        when (val verified = prepared.recheckBeforeDriver(workspace, { taskWorktree(task) }, null, request.workDir)) {
+        when (val verified = prepared.recheckBeforeDriver({ taskWorktree(task) }, null, request.workDir)) {
             is Outcome.Failure -> return failReviewLaunch(task, role, attempt, session, verified.errors.first().message)
             is Outcome.Success -> Unit
         }
