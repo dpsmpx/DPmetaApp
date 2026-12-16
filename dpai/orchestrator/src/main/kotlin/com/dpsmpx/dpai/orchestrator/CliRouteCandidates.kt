@@ -1,7 +1,11 @@
 package com.dpsmpx.dpai.orchestrator
 
+import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.ExecutionTargetId
+import com.dpsmpx.dpai.core.ids.SessionId
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.git.Repository
+import com.dpsmpx.dpai.git.Worktree
 
 /** Результат предварительного выбора, не аренда и не разрешение на внешний эффект. */
 internal class CliRouteCandidate(
@@ -12,9 +16,26 @@ internal class CliRouteCandidate(
     fun recheck(): Outcome<Unit> = environment.recheck(target, proof)
     fun environmentFingerprint(): String? = proof?.fingerprint()
 
-    fun bindWorkspace(repository: com.dpsmpx.dpai.git.Repository?, remote: Boolean,
-                      tree: com.dpsmpx.dpai.git.Worktree?, owner: com.dpsmpx.dpai.core.ids.SessionId?): Outcome<CliWorkspaceBinding?> =
+    fun bindWorkspace(repository: Repository?, remote: Boolean,
+                      tree: Worktree?, owner: SessionId?): Outcome<CliWorkspaceBinding?> =
         environment.workspaceBinding(proof, repository, remote, tree, owner)
+
+    /** Единый барьер перед драйвером. Legacy не читает сведения о дереве. */
+    fun recheckBeforeDriver(
+        workspace: CliWorkspaceBinding?, current: () -> Worktree?, owner: SessionId?, workDir: String?,
+    ): Outcome<Unit> {
+        if (proof == null) {
+            if (workspace != null) return wrongWorkspace()
+            return recheck()
+        }
+        if (workspace == null || !workspace.isFor(proof)) return wrongWorkspace()
+        val tree = workspace.recheck(current(), owner, workDir)
+        if (tree is Outcome.Failure) return tree
+        return recheck()
+    }
+
+    private fun wrongWorkspace(): Outcome.Failure =
+        Outcome.failure(DiagCode.STATE_CONFLICT, "свидетельство рабочего дерева не относится к выбранному маршруту")
 }
 
 /** Фильтр заданного порядка targets: не добавляет другие targets и не резервирует слоты. */

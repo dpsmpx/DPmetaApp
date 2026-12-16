@@ -148,10 +148,7 @@ internal fun Orchestrator.launchReview(task: TaskId, role: ReviewRole, attempt: 
             commitSessions(listOf(SessionEvent.PromptPrepared(session, facts, clock.now())))
             agentDelivery(session, source?.content)
         }
-        val finalWorkspace = workspace?.recheck(taskWorktree(task), null, request.workDir)
-        if (finalWorkspace is Outcome.Failure)
-            return failReviewLaunch(task, role, attempt, session, finalWorkspace.errors.first().message)
-        when (val verified = prepared.recheck()) {
+        when (val verified = prepared.recheckBeforeDriver(workspace, { taskWorktree(task) }, null, request.workDir)) {
             is Outcome.Failure -> return failReviewLaunch(task, role, attempt, session, verified.errors.first().message)
             is Outcome.Success -> Unit
         }

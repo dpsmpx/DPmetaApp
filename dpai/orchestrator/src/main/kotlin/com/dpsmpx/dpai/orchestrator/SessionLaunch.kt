@@ -266,12 +266,7 @@ internal fun Orchestrator.launch(task: TaskId, planned: ExecutionTargetId, envir
         if (route.downgraded) {
             taskNotify(task, "budget", NotificationCategory.WARNING, "Задача удешевлена", "подписка у предела: ${Words.taskClass(t.policy.taskClass.name)} — ${route.model ?: "модель аккаунта"}, усилие ${route.effort ?: "по умолчанию"}")
         }
-        val finalWorkspace = workspace?.recheck(taskWorktree(task), session, request.workDir)
-        if (finalWorkspace is Outcome.Failure) {
-            failLaunch(task, session, finalWorkspace.errors.first().code, countAttempt = false)
-            return waiting(task, finalWorkspace.errors.first().message, finalWorkspace.errors.first().code)
-        }
-        when (val verified = prepared.recheck()) {
+        when (val verified = prepared.recheckBeforeDriver(workspace, { taskWorktree(task) }, session, request.workDir)) {
             is Outcome.Failure -> {
                 failLaunch(task, session, verified.errors.first().code, countAttempt = false)
                 return waiting(task, verified.errors.first().message, verified.errors.first().code)

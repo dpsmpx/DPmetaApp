@@ -7,12 +7,17 @@ import com.dpsmpx.dpai.core.ids.ExecutionTargetId
 import com.dpsmpx.dpai.core.ids.Executor
 import com.dpsmpx.dpai.core.ids.SessionId
 import com.dpsmpx.dpai.core.result.Outcome
+import com.dpsmpx.dpai.git.Worktree
 import com.dpsmpx.dpai.orchestrator.efficiency.RouteDecision
 
 /** Проверка и локальный атомарный резерв точного CLI-маршрута. */
 internal object TaskLaunchAdmission {
     internal class Prepared(private val candidate: CliRouteCandidate) {
         fun recheck(): Outcome<Unit> = candidate.recheck()
+
+        fun recheckBeforeDriver(
+            workspace: CliWorkspaceBinding?, current: () -> Worktree?, owner: SessionId?, workDir: String?,
+        ): Outcome<Unit> = candidate.recheckBeforeDriver(workspace, current, owner, workDir)
     }
 
     fun prepare(gate: AiAdmission, session: SessionId, target: ExecutionTargetId, executor: Executor, route: RouteDecision,

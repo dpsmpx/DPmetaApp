@@ -37,6 +37,8 @@ internal class CliWorkspaceBinding private constructor(
     private val observation: (WorktreeId) -> WorkspaceObservation?,
     private val now: () -> Timestamp,
 ) {
+    fun isFor(expected: EnvironmentProof): Boolean = proof == expected
+
     fun recheck(current: Worktree?, owner: SessionId?, workDir: String?): Outcome<Unit> {
         if (current == null || current.removed || current.copy(owner = tree.owner) != tree ||
             current.owner != owner || workDir != tree.path)

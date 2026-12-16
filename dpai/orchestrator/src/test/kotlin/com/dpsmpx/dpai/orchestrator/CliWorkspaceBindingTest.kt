@@ -128,6 +128,58 @@ class CliWorkspaceBindingTest {
         assertNotEquals(proof.fingerprint(), baseline)
     }
 
+    @Test fun finalLegacyCheckNeverReadsTreeButRejectsPolicyUpgrade() {
+        var policy: EnvironmentRequirements = EnvironmentRequirements.Legacy
+        val source = CliEnvironmentAdmission({ policy }, { observed }, clock::now)
+        val route = CliRouteCandidates.select(listOf(target), source).accepted.single()
+        assertIs<Outcome.Success<Unit>>(route.recheckBeforeDriver(null, { error("legacy tree read") }, null, null))
+        policy = required
+        assertEquals(DiagCode.STATE_CONFLICT,
+            route.recheckBeforeDriver(null, { error("legacy tree read") }, null, null).errors.single().code)
+    }
+
+    @Test fun finalCheckRequiresTreeEvidenceForTheExactSelectedEnvironment() {
+        val route = candidate { workspace }
+        val foreign = workspace.copy(generation = "generation-2")
+        val alternate = CliEnvironmentAdmission({ required }, { observed.copy(generation = foreign.generation) },
+            clock::now, { foreign })
+        val otherRoute = CliRouteCandidates.select(listOf(target), alternate).accepted.single()
+        val otherBinding = otherRoute.bindWorkspace(repository, false, tree, null).valueOrNull()!!
+        for (binding in listOf(null, otherBinding)) {
+            val result = route.recheckBeforeDriver(binding, { error("unbound tree read") }, null, tree.path)
+            assertEquals(DiagCode.STATE_CONFLICT, result.errors.single().code)
+        }
+    }
+
+    @Test fun finalCheckSharesOwnershipRulesForWorkAndReview() {
+        val route = candidate { workspace }
+        val binding = route.bindWorkspace(repository, false, tree, null).valueOrNull()!!
+        assertIs<Outcome.Success<Unit>>(route.recheckBeforeDriver(binding, { tree }, null, tree.path))
+        assertIs<Outcome.Success<Unit>>(route.recheckBeforeDriver(binding, { tree.copy(owner = session) }, session, tree.path))
+        assertIs<Outcome.Failure>(route.recheckBeforeDriver(binding, { tree.copy(owner = session) }, null, tree.path))
+        assertIs<Outcome.Failure>(route.recheckBeforeDriver(binding, { tree }, session, tree.path))
+        assertIs<Outcome.Failure>(route.recheckBeforeDriver(binding, { tree }, null, "/other"))
+    }
+
+    @Test fun finalCheckRejectsReplacedMountAndEnvironmentRevokedDuringWorkspaceRead() {
+        var facts = workspace
+        var live = observed
+        var revokeOnRead = false
+        val source = CliEnvironmentAdmission({ required }, { live }, clock::now, {
+            if (revokeOnRead) live = observed.copy(trustedHost = false)
+            facts
+        })
+        val route = CliRouteCandidates.select(listOf(target), source).accepted.single()
+        val binding = route.bindWorkspace(repository, false, tree, null).valueOrNull()!!
+        facts = workspace.copy(mountRevision = "mount-2")
+        assertEquals(DiagCode.STATE_CONFLICT,
+            route.recheckBeforeDriver(binding, { tree }, null, tree.path).errors.single().code)
+        facts = workspace
+        revokeOnRead = true
+        assertEquals(DiagCode.OPERATION_NOT_ALLOWED,
+            route.recheckBeforeDriver(binding, { tree }, null, tree.path).errors.single().code)
+    }
+
     @Test fun expiredOrRevokedWorkspaceEvidenceStopsBeforeLaunch() {
         var facts: WorkspaceObservation? = workspace
         val binding = assertIs<Outcome.Success<CliWorkspaceBinding?>>(candidate { facts }
