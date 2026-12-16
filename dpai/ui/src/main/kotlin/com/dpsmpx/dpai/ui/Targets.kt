@@ -3,12 +3,14 @@ package com.dpsmpx.dpai.ui
 import com.dpsmpx.dpai.accounts.Accounts
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.DiagnosticCollector
+import com.dpsmpx.dpai.core.hashing.Hashing
 import com.dpsmpx.dpai.core.ids.Executor
 import com.dpsmpx.dpai.core.ids.ExecutionTargetId
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.FormatHeader
 import com.dpsmpx.dpai.core.serialization.JsonArray
+import com.dpsmpx.dpai.core.serialization.JsonBool
 import com.dpsmpx.dpai.core.serialization.JsonFields
 import com.dpsmpx.dpai.core.serialization.JsonNumber
 import com.dpsmpx.dpai.core.serialization.JsonObject
@@ -74,6 +76,13 @@ data class TargetEntry(
             platform == TargetPlatform.WINDOWS -> TargetType.WINDOWS_REMOTE
             else -> TargetType.LINUX_SSH
         }
+
+    /** Адрес CLI для записи резерва и документа доверия; не менять схему старых резервов. */
+    fun runnerLocation(): String = Hashing.sha256(JsonObject.of(
+        "target" to JsonString(id.value), "inApp" to JsonBool(inApp),
+        "host" to JsonString(host), "port" to JsonNumber.of(port),
+        "user" to JsonString(user), "agent" to JsonString(agent), "platform" to JsonString(platform.name),
+    )).hex
 
     fun toTarget(knownHostsFile: String): ExecutionTarget =
         if (inApp) {

@@ -76,6 +76,21 @@ class TargetsTest {
     }
 
     @Test
+    fun runnerLocationKeepsExistingReservationFormatAndBindsRouteFields() {
+        val t = entry().valueOrNull()!!
+        val previous = com.dpsmpx.dpai.core.hashing.Hashing.sha256(
+            """{"agent":"/home/builder/dpai/bin/dpai","host":"127.0.0.1","inApp":false,"platform":"POSIX","port":8022,"target":"${t.id.value}","user":"builder"}""".toByteArray(),
+        ).hex
+        assertEquals(previous, t.runnerLocation())
+        assertEquals(previous, t.copy(label = "другая подпись", sessions = 2).runnerLocation())
+        for (moved in listOf(
+            t.copy(id = ids.next(IdKinds.TARGET)), t.copy(host = "build.lan"), t.copy(port = 8023),
+            t.copy(user = "other"), t.copy(agent = "/opt/dpai"), t.copy(platform = TargetPlatform.WINDOWS),
+            t.copy(inApp = true),
+        )) kotlin.test.assertNotEquals(previous, moved.runnerLocation())
+    }
+
+    @Test
     fun formRejectsOptionLikeHostAndBadPort() {
         assertEquals(DiagCode.VALUE_INVALID, (entry(host = "-oProxyCommand=x") as Outcome.Failure).diagnostics.first().code)
         assertTrue(entry(port = "0") is Outcome.Failure)
