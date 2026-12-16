@@ -6,20 +6,26 @@ import com.dpsmpx.dpai.accounts.AiModePolicy
 import com.dpsmpx.dpai.accounts.AiModelRef
 import com.dpsmpx.dpai.core.clock.ManualClock
 import com.dpsmpx.dpai.core.clock.RandomSource
+import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.hashing.Hashing
 import com.dpsmpx.dpai.core.ids.Executor
 import com.dpsmpx.dpai.core.ids.IdGenerator
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.ids.ProviderSessionId
+import com.dpsmpx.dpai.core.ids.SessionId
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.execution.agent.AgentClient
 import com.dpsmpx.dpai.execution.agent.MockAgentHost
 import com.dpsmpx.dpai.execution.claude.ClaudeCodeCliRunner
 import com.dpsmpx.dpai.execution.claude.ClaudeRequest
+import com.dpsmpx.dpai.execution.claude.ClaudeRunner
+import com.dpsmpx.dpai.execution.claude.RunnerState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 
 class AdmittedRunnerTest {
     private val clock = ManualClock()
@@ -200,6 +206,79 @@ class AdmittedRunnerTest {
         assertIs<Outcome.Failure>(oldRunner.cancel(session))
         assertIs<Outcome.Failure>(oldRunner.reconcile(session))
         assertEquals(saved, restored.snapshot())
+    }
+
+    private fun strictProof(session: SessionId) = RunnerWorkspaceAttestation(
+        session, target, Hashing.sha256(target.value).hex, "/work", "c".repeat(64), clock.now(), clock.now() + 1.minutes,
+    )
+
+    private fun strictRunner(
+        source: RunnerAttestationSource, admission: AiAdmission = gate,
+        delegate: ClaudeRunner = ClaudeCodeCliRunner(agent, { ProviderSessionId.newUuid(random) }),
+    ) = AdmittedRunner(delegate, agent, target, admission, Hashing.sha256(target.value).hex, source, clock)
+
+    @Test fun strictRunnerRequiresFreshProofMatchingSessionAddressAndRequestedDirectory() {
+        val session = ids.next(IdKinds.SESSION)
+        val proof = strictProof(session)
+        assertIs<Outcome.Success<Unit>>(gate.prepareNative(session.value, model, target, environmentFingerprint = proof.fingerprint))
+        val real = ClaudeCodeCliRunner(agent, { ProviderSessionId.newUuid(random) })
+        val spy = object : ClaudeRunner by real {
+            override fun inspect(session: SessionId): Outcome<RunnerState> = error("unverified inspect")
+        }
+        val invalid = listOf(null, proof.copy(session = ids.next(IdKinds.SESSION)), proof.copy(target = ids.next(IdKinds.TARGET)),
+            proof.copy(location = "b".repeat(64)), proof.copy(fingerprint = "d".repeat(64)),
+            proof.copy(observedAt = clock.now() + 1.minutes), proof.copy(expiresAt = clock.now()))
+        for (evidence in invalid) {
+            val r = strictRunner(RunnerAttestationSource { _, _, _ -> Outcome.success(evidence) }, delegate = spy)
+            assertIs<Outcome.Failure>(r.start(session, request.copy(workDir = proof.workDir)))
+        }
+        val r = strictRunner(RunnerAttestationSource { _, _, _ -> Outcome.success(proof) }, delegate = spy)
+        assertIs<Outcome.Failure>(r.start(session, request.copy(workDir = "/other")))
+        assertEquals(1, gate.active())
+        assertEquals(emptyList(), gate.snapshot().pending)
+    }
+
+    @Test fun strictRunnerPromotesAndRestoredRunnerOnlyReconcilesWithFreshProof() {
+        val session = ids.next(IdKinds.SESSION)
+        var proof = strictProof(session)
+        val source = RunnerAttestationSource { s, t, l ->
+            assertEquals(session, s)
+            assertEquals(target, t)
+            assertEquals(proof.location, l)
+            Outcome.success(proof)
+        }
+        assertIs<Outcome.Success<Unit>>(gate.prepareNative(session.value, model, target, environmentFingerprint = proof.fingerprint))
+        val started = assertIs<Outcome.Success<RunnerState>>(strictRunner(source).start(session, request.copy(workDir = proof.workDir))).value
+        assertEquals(proof.fingerprint, gate.snapshot().pending.single().environmentFingerprint)
+        val restored = AiAdmission()
+        restored.install(com.dpsmpx.dpai.accounts.AiRoutingState.read(gate.snapshot().json())) { Outcome.success(Unit) }
+        val adopted = strictRunner(source, restored)
+        clock.advance(1.minutes)
+        assertIs<Outcome.Failure>(adopted.adopt(session, started.provider, 0, true))
+        assertEquals(null, adopted.position(session))
+        assertEquals(1, restored.active())
+        proof = proof.copy(observedAt = clock.now(), expiresAt = clock.now() + 1.minutes)
+        assertIs<Outcome.Success<*>>(adopted.adopt(session, started.provider, 0, true))
+        host.exit(session, 0)
+        assertIs<Outcome.Success<Unit>>(adopted.reconcile(session))
+        assertEquals(0, restored.active())
+    }
+
+    @Test fun revocationDuringDurableWritePreventsLaunchWithoutDiscardingTheIntent() {
+        val session = ids.next(IdKinds.SESSION)
+        val proof = strictProof(session)
+        var revoked = false
+        val g = AiAdmission()
+        g.install(Outcome.success(gate.snapshot())) { restored ->
+            revoked = restored.pending.isNotEmpty()
+            Outcome.success(Unit)
+        }
+        val source = RunnerAttestationSource { _, _, _ -> Outcome.success(proof.takeUnless { revoked }) }
+        assertIs<Outcome.Success<Unit>>(g.prepareNative(session.value, model, target, environmentFingerprint = proof.fingerprint))
+        val result = strictRunner(source, g).start(session, request.copy(workDir = proof.workDir))
+        assertEquals(DiagCode.RECOVERY_START_UNCONFIRMED, result.errors.single().code)
+        assertEquals(null, host.spec(session))
+        assertEquals(proof.fingerprint, g.snapshot().pending.single().environmentFingerprint)
     }
 
     @Test fun recoveryCannotAdoptAnotherBackendEvenForStoppedTurn() {
