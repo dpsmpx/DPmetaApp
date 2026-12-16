@@ -25,13 +25,17 @@ internal data class ControllerChallenge(
     val nonce: String,
 )
 
+internal const val CONTROLLER_ATTESTATION_SCHEMA = "dpai.runner-workspace-attestation.v1"
+
 internal data class SignedControllerAttestation(
     val proof: RunnerWorkspaceAttestation,
     val nonce: String,
     val signature: ByteArray,
 ) {
-    fun signingBytes(): ByteArray = CanonicalJson.write(JsonObject.of(
-        "schema" to JsonString("dpai.runner-workspace-attestation.v1"),
+    fun signingBytes(): ByteArray = CanonicalJson.bytes(payload())
+
+    fun payload(): JsonObject = JsonObject.of(
+        "schema" to JsonString(CONTROLLER_ATTESTATION_SCHEMA),
         "session" to JsonString(proof.session.value),
         "target" to JsonString(proof.target.value),
         "location" to JsonString(proof.location),
@@ -40,7 +44,7 @@ internal data class SignedControllerAttestation(
         "observedAt" to JsonNumber.of(proof.observedAt.epochMillis),
         "expiresAt" to JsonNumber.of(proof.expiresAt.epochMillis),
         "nonce" to JsonString(nonce),
-    )).toByteArray(Charsets.UTF_8)
+    )
 }
 
 /**
@@ -78,16 +82,11 @@ internal class SignedRunnerAttestationSource(
     }
 
     private fun verified(reply: SignedControllerAttestation): Boolean = try {
-        val expected = AlgorithmParameters.getInstance("EC").apply { init(ECGenParameterSpec("secp256r1")) }
-            .getParameterSpec(ECParameterSpec::class.java)
-        val actual = pinnedKey.params
-        actual.curve == expected.curve && actual.generator == expected.generator &&
-            actual.order == expected.order && actual.cofactor == expected.cofactor &&
-            Signature.getInstance("SHA256withECDSA").run {
-                initVerify(pinnedKey)
-                update(reply.signingBytes())
-                verify(reply.signature)
-            }
+        isControllerP256Key(pinnedKey) && Signature.getInstance("SHA256withECDSA").run {
+            initVerify(pinnedKey)
+            update(reply.signingBytes())
+            verify(reply.signature)
+        }
     } catch (_: GeneralSecurityException) {
         false
     }
@@ -98,4 +97,12 @@ internal class SignedRunnerAttestationSource(
     private companion object {
         val HASH = Regex("[0-9a-f]{64}")
     }
+}
+
+internal fun isControllerP256Key(key: ECPublicKey): Boolean {
+    val expected = AlgorithmParameters.getInstance("EC").apply { init(ECGenParameterSpec("secp256r1")) }
+        .getParameterSpec(ECParameterSpec::class.java)
+    val actual = key.params ?: return false
+    return actual.curve == expected.curve && actual.generator == expected.generator &&
+        actual.order == expected.order && actual.cofactor == expected.cofactor
 }
