@@ -10,11 +10,15 @@ import com.dpsmpx.dpai.execution.target.EnvironmentKind
 import com.dpsmpx.dpai.execution.target.EnvironmentObservation
 import com.dpsmpx.dpai.git.Repository
 import com.dpsmpx.dpai.git.Worktree
+import java.io.ByteArrayInputStream
+import java.io.InputStream
 import java.net.URI
+import java.nio.file.Files
 import java.security.KeyPairGenerator
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -66,6 +70,66 @@ class HostRunnerAttestationTest {
         facts = facts.copy(workspace = workspace.copy(mountRevision = "new"))
         val second = assertIs<Outcome.Success<RunnerWorkspaceAttestation?>>(client.read(session, target, route)).value!!
         assertNotEquals(first.fingerprint, second.fingerprint)
+    }
+
+    @Test fun loopbackHttpsChecksTlsIdentityFramingAndSignedProof() {
+        val dir = Files.createTempDirectory("dpai-controller-tls")
+        try {
+            LoopbackControllerTls(dir).use { tls ->
+                val calls = AtomicInteger()
+                val host = HostRunnerAttestation(key.private, clock) { peer, request ->
+                    calls.incrementAndGet()
+                    if (peer == tls.allowedFingerprint && request.session == session) sample else null
+                }
+                val endpoint = HostRunnerHttpsEndpoint("/attest", host)
+                tls.start(endpoint)
+                val exchange = HttpsRunnerAttestationExchange(tls.url, clock) { tls.open(it) }
+                val client = SignedRunnerAttestationSource(key.public as ECPublicKey, exchange::exchange, clock)
+                assertEquals(tree.path, client.read(session, target, route).valueOrNull()?.workDir)
+                assertEquals(1, calls.get())
+                val allowedSession = tls.seenSession
+
+                val foreign = HttpsRunnerAttestationExchange(tls.url, clock) {
+                    tls.open(it, 1).apply { setRequestProperty("X-Client-Cert-SHA256", tls.allowedFingerprint) }
+                }
+                assertEquals(DiagCode.OPERATION_NOT_ALLOWED, foreign.exchange(challenge).errors.single().code)
+                assertEquals(2, calls.get())
+                val anonymous = HttpsRunnerAttestationExchange(tls.url, clock) {
+                    tls.open(it, 2).apply { setRequestProperty("X-Client-Cert-SHA256", tls.allowedFingerprint) }
+                }
+                assertEquals(DiagCode.NETWORK_UNREACHABLE, anonymous.exchange(challenge).errors.single().code)
+                assertEquals(2, calls.get())
+
+                val payload = challenge.wireBytes()
+                val headers = mapOf("Content-Type" to listOf("application/json"), "Content-Length" to listOf("${payload.size}"))
+                val unreadable = object : InputStream() {
+                    override fun read(): Int = error("rejected request body must not be read")
+                }
+                assertEquals(403, endpoint.answer(null, "POST", "/attest",
+                    headers + ("X-Client-Cert-SHA256" to listOf(tls.allowedFingerprint)), unreadable).status)
+                assertEquals(404, endpoint.answer(allowedSession, "POST", "/attest?a=b", headers, unreadable).status)
+                val wrongMethod = endpoint.answer(allowedSession, "GET", "/attest", headers, unreadable)
+                assertEquals(405, wrongMethod.status)
+                assertEquals("POST", wrongMethod.headers["Allow"])
+                assertEquals(415, endpoint.answer(allowedSession, "POST", "/attest",
+                    headers + ("Content-Encoding" to listOf("gzip")), unreadable).status)
+                assertEquals(400, endpoint.answer(allowedSession, "POST", "/attest",
+                    headers + ("Transfer-Encoding" to listOf("chunked")), unreadable).status)
+                assertEquals(400, endpoint.answer(allowedSession, "POST", "/attest",
+                    headers + ("content-length" to listOf("${payload.size}")), unreadable).status)
+                assertEquals(413, endpoint.answer(allowedSession, "POST", "/attest",
+                    headers + ("Content-Length" to listOf("2049")), unreadable).status)
+                for (bytes in listOf(payload + byteArrayOf(32), payload.copyOf(payload.size - 1), ByteArray(payload.size))) {
+                    val bad = endpoint.answer(allowedSession, "POST", "/attest", headers, ByteArrayInputStream(bytes))
+                    assertEquals(400, bad.status)
+                    assertEquals(null, bad.body)
+                    assertEquals("no-store", bad.headers["Cache-Control"])
+                }
+                assertEquals(2, calls.get())
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
     }
 
     @Test fun rejectsUnauthenticatedMalformedAndUnauthorizedRequests() {

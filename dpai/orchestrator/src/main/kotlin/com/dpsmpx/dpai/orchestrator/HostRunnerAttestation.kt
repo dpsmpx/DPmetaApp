@@ -18,6 +18,8 @@ import java.security.Signature
 import java.security.interfaces.ECKey
 import java.util.Base64
 
+internal const val MAX_CONTROLLER_REQUEST_BYTES = 2048
+
 /** Только доверенная запись хоста, полученная после проверки допуска вызывающего. */
 internal data class HostRunnerSnapshot(
     val session: SessionId,
@@ -89,7 +91,7 @@ internal class HostRunnerAttestation(
     }
 
     private fun parse(payload: ByteArray): ControllerChallenge? {
-        if (payload.size !in 1..MAX_REQUEST) return null
+        if (payload.size !in 1..MAX_CONTROLLER_REQUEST_BYTES) return null
         val text = payload.toString(Charsets.UTF_8)
         if (!text.toByteArray(Charsets.UTF_8).contentEquals(payload)) return null
         val json = (parser.parse(text).valueOrNull() as? JsonObject) ?: return null
@@ -111,9 +113,8 @@ internal class HostRunnerAttestation(
     private fun denied() = Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "контроллер не подтвердил допуск к маршруту CLI")
 
     private companion object {
-        const val MAX_REQUEST = 2048
         val hash = Regex("[0-9a-f]{64}")
-        val parser = JsonParser(JsonParser.Limits(maxChars = MAX_REQUEST, maxDepth = 1))
+        val parser = JsonParser(JsonParser.Limits(maxChars = MAX_CONTROLLER_REQUEST_BYTES, maxDepth = 1))
         val fields = setOf("schema", "session", "target", "location", "nonce")
     }
 }
