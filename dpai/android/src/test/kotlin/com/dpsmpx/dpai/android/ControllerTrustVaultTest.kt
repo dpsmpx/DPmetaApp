@@ -58,6 +58,28 @@ class ControllerTrustVaultTest {
         assertEquals(listOf(true, false, false), keyCalls)
     }
 
+    @Test fun reviewUsesSnapshotEvenWhenInputChangesAfterPreview() {
+        val input = document()
+        val digest = Hashing.sha256(input).hex
+        val review = assertIs<Outcome.Success<ControllerTrustReview>>(ControllerTrustReview.prepare(first, route, input)).value
+        assertEquals("https://controller.example/attest", review.endpoint)
+        assertEquals(Hashing.sha256(Base64.getUrlDecoder().decode(spki)).hex, review.fingerprint)
+        input.fill(0)
+        val vault = openVault()
+        assertIs<Outcome.Success<Unit>>(review.save(vault, first, route, digest.uppercase()))
+        assertIs<Outcome.Success<*>>(vault.load(first, route))
+    }
+
+    @Test fun reviewRejectsWrongRouteOrIndependentlySuppliedDigest() {
+        assertIs<Outcome.Failure>(ControllerTrustReview.prepare(first, moved, document()))
+        val doc = document()
+        val review = assertIs<Outcome.Success<ControllerTrustReview>>(ControllerTrustReview.prepare(first, route, doc)).value
+        val vault = openVault()
+        assertEquals(DiagCode.VALUE_INVALID, review.save(vault, first, route, moved).errors.single().code)
+        assertEquals(DiagCode.STATE_CONFLICT, review.save(vault, first, moved, Hashing.sha256(doc).hex).errors.single().code)
+        assertEquals(emptyList(), keyCalls)
+    }
+
     @Test fun absentOrLostKeyDoesNotGenerateReplacementOnRead() {
         val vault = openVault()
         assertEquals(DiagCode.ENTITY_NOT_FOUND, vault.load(first, route).errors.single().code)

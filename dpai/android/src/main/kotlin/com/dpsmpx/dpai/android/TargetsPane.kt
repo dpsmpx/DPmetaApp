@@ -194,6 +194,7 @@ private fun TargetCard(
     val context = androidx.compose.ui.platform.LocalContext.current
     var settings by rememberSaveable(t.id.value) { mutableStateOf(false) }
     var sharedVerify by remember { mutableStateOf(false) }
+    var runnerTrust by remember { mutableStateOf(false) }
     var buildChecking by remember { mutableStateOf(false) }
     var terminalMenu by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
@@ -283,6 +284,7 @@ private fun TargetCard(
                 )
                 if (settings) {
                     if (!t.inApp) TextButton(onClick = { sharedVerify = true }) { Text("Общие инструменты DP-Verify…") }
+                    if (!t.inApp && posix) TextButton(onClick = { runnerTrust = true }) { Text("Доверие контроллеру CLI…") }
                     if (t.configDir != null) {
                         TargetSwitches(model, t)
                         UsageAutoSwitch(model, t)
@@ -294,6 +296,7 @@ private fun TargetCard(
         }
     }
     if (sharedVerify) RemoteSharedVerifyDialog(controller, t) { sharedVerify = false }
+    if (runnerTrust) ControllerTrustDialog(controller, t) { runnerTrust = false }
 }
 
 /** Строка входа в «Linux в приложении» (AI:A-3): среда — своим экраном. */

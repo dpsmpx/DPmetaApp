@@ -56,7 +56,9 @@ class NioVfs(private val root: Path) : Vfs {
             if (!a.isRegularFile || a.size() > maxBytes) throw IOException("необычный или слишком большой файл")
             val buf = ByteBuffer.allocate(maxBytes + 1)
             FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { ch ->
-                while (buf.hasRemaining() && ch.read(buf) > 0) Unit
+                while (buf.hasRemaining()) {
+                    if (ch.read(buf) <= 0) break
+                }
             }
             if (buf.position() > maxBytes) throw IOException("файл вырос сверх предела при чтении")
             buf.array().copyOf(buf.position())

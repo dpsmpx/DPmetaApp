@@ -203,10 +203,17 @@ class Controller(
         if (target.type != com.dpsmpx.dpai.execution.target.TargetType.LINUX_SSH) isolatedRouteUnsupported()
         else runnerTrustVault?.load(target.id, target.runnerLocation()) ?: runnerTrustUnavailable()
 
-    /** Контур подтверждения передаёт SHA-256 именно просмотренного документа. */
-    internal fun storeVerifiedRunnerTrust(target: TargetEntry, document: ByteArray, confirmedDigest: String): Outcome<Unit> =
-        if (target.type != com.dpsmpx.dpai.execution.target.TargetType.LINUX_SSH) isolatedRouteUnsupported()
-        else runnerTrustVault?.storeVerified(target.id, target.runnerLocation(), document, confirmedDigest) ?: runnerTrustUnavailable()
+    /** Проверяем актуальный target ещё раз, уже после подтверждения в диалоге. */
+    @Synchronized
+    internal fun storeReviewedRunnerTrust(
+        target: TargetEntry, review: ControllerTrustReview, confirmedDigest: String,
+    ): Outcome<Unit> {
+        val current = targets().firstOrNull { it.id == target.id }
+            ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "цель подключения больше не существует")
+        if (current.type != com.dpsmpx.dpai.execution.target.TargetType.LINUX_SSH) return isolatedRouteUnsupported()
+        val vault = runnerTrustVault ?: return runnerTrustUnavailable()
+        return review.save(vault, current.id, current.runnerLocation(), confirmedDigest)
+    }
 
     private fun isolatedRouteUnsupported() =
         Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "для подтверждения контроллера нужен внешний Linux SSH target")

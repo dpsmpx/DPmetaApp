@@ -3,6 +3,7 @@ package com.dpsmpx.dpai.orchestrator
 import com.dpsmpx.dpai.accounts.AiAdmission
 import com.dpsmpx.dpai.core.clock.Clock
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
+import com.dpsmpx.dpai.core.hashing.Hashing
 import com.dpsmpx.dpai.core.ids.ExecutionTargetId
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.result.Outcome
@@ -22,6 +23,8 @@ class RunnerControllerTrust private constructor(
     private val target: ExecutionTargetId,
     private val location: String,
     private val config: RunnerControllerConfig,
+    val controllerEndpoint: String,
+    val publicKeyFingerprint: String,
 ) {
     fun matchesRoute(target: ExecutionTargetId, location: String): Boolean =
         target == this.target && location == this.location
@@ -70,7 +73,7 @@ class RunnerControllerTrust private constructor(
             }
             if (Base64.getUrlEncoder().withoutPadding().encodeToString(key) != encoded) return invalid()
             val config = RunnerControllerConfig.parse(endpoint, key).valueOrNull() ?: return invalid()
-            return Outcome.success(RunnerControllerTrust(target, location, config))
+            return Outcome.success(RunnerControllerTrust(target, location, config, endpoint, Hashing.sha256(key).hex))
         }
 
         private fun invalid(): Outcome.Failure =
