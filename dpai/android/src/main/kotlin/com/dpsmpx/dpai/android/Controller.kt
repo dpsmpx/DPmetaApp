@@ -190,7 +190,30 @@ object KeystoreKey {
  * `dpai.app-targets` через `DocumentStore` (атомарная замена, D-24).
  * Вызовы сети — с фонового потока.
  */
-class Controller(private val root: File, val version: String?, workspaceCopyRoot: File = File(root, "workspace-changes")) {
+class Controller(
+    private val root: File,
+    val version: String?,
+    workspaceCopyRoot: File = File(root, "workspace-changes"),
+    noBackupRoot: File? = null,
+) {
+    private val runnerTrustVault = noBackupRoot?.let { ControllerTrustVault(it.toPath(), KeyWrap::controllerTrustKey) }
+
+    /** Маршрут должен потребовать строгого запуска до обращения к этому хранилищу. */
+    internal fun strictRunnerTrust(target: TargetEntry): Outcome<com.dpsmpx.dpai.orchestrator.RunnerControllerTrust> =
+        if (target.type != com.dpsmpx.dpai.execution.target.TargetType.LINUX_SSH) isolatedRouteUnsupported()
+        else runnerTrustVault?.load(target.id, target.runnerLocation()) ?: runnerTrustUnavailable()
+
+    /** Контур подтверждения передаёт SHA-256 именно просмотренного документа. */
+    internal fun storeVerifiedRunnerTrust(target: TargetEntry, document: ByteArray, confirmedDigest: String): Outcome<Unit> =
+        if (target.type != com.dpsmpx.dpai.execution.target.TargetType.LINUX_SSH) isolatedRouteUnsupported()
+        else runnerTrustVault?.storeVerified(target.id, target.runnerLocation(), document, confirmedDigest) ?: runnerTrustUnavailable()
+
+    private fun isolatedRouteUnsupported() =
+        Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "для подтверждения контроллера нужен внешний Linux SSH target")
+
+    private fun runnerTrustUnavailable() =
+        Outcome.failure(DiagCode.STORAGE_UNAVAILABLE, "нет отдельного Android-хранилища доверия контроллеру CLI")
+
     private val vfs = NioVfs(root.toPath())
     private val docs = DocumentStore(vfs, "docs")
     val workspaceChanges = com.dpsmpx.dpai.ui.WorkspaceChangeStore(
@@ -601,12 +624,12 @@ class Controller(private val root: File, val version: String?, workspaceCopyRoot
          * `doctor` сверяет версию агента. Кто бы ни создал контроллер первым (экран, служба после
          * перезапуска, терминал), версия та же — и в приложении DPmetaApp, где у APK своя версия.
          */
-        private var workspaceCopyDir: File? = null
-        fun install(context: Context) { workspaceCopyDir = File(context.applicationContext.noBackupFilesDir, "workspace-changes") }
+        private var noBackupRoot: File? = null
+        fun install(context: Context) { noBackupRoot = context.applicationContext.noBackupFilesDir }
 
         fun get(filesDir: File): Controller = instance ?: synchronized(this) {
             instance ?: Controller(File(filesDir, "controller"), BuildConfig.DPAI_VERSION,
-                workspaceCopyDir ?: File(filesDir, "workspace-changes")).also { instance = it }
+                File(noBackupRoot ?: filesDir, "workspace-changes"), noBackupRoot).also { instance = it }
         }
     }
 }

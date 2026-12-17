@@ -23,6 +23,9 @@ class RunnerControllerTrust private constructor(
     private val location: String,
     private val config: RunnerControllerConfig,
 ) {
+    fun matchesRoute(target: ExecutionTargetId, location: String): Boolean =
+        target == this.target && location == this.location
+
     /**
      * Для строгого маршрута. Ошибка привязки — отказ; нельзя повторять
      * запуск через старый конструктор AdmittedRunner без свидетельства.
@@ -35,7 +38,7 @@ class RunnerControllerTrust private constructor(
         admission: AiAdmission,
         clock: Clock,
     ): Outcome<AdmittedRunner> {
-        if (target != this.target || location != this.location) {
+        if (!matchesRoute(target, location)) {
             return Outcome.failure(DiagCode.STATE_CONFLICT, "конфигурация контроллера закреплена за другим маршрутом CLI")
         }
         return Outcome.success(AdmittedRunner(delegate, agent, target, admission, location, config.source(clock), clock))

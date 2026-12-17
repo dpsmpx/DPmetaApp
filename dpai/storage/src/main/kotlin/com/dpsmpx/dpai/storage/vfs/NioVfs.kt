@@ -47,6 +47,40 @@ class NioVfs(private val root: Path) : Vfs {
         null
     }
 
+    /** Ограниченное чтение обычного файла без перехода по ссылке. */
+    fun readRegularBounded(path: String, maxBytes: Int): ByteArray? {
+        require(maxBytes in 1 until Int.MAX_VALUE)
+        val file = p(path)
+        return try {
+            val a = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            if (!a.isRegularFile || a.size() > maxBytes) throw IOException("необычный или слишком большой файл")
+            val buf = ByteBuffer.allocate(maxBytes + 1)
+            FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { ch ->
+                while (buf.hasRemaining() && ch.read(buf) > 0) Unit
+            }
+            if (buf.position() > maxBytes) throw IOException("файл вырос сверх предела при чтении")
+            buf.array().copyOf(buf.position())
+        } catch (_: NoSuchFileException) {
+            null
+        }
+    }
+
+    /** Новое содержимое публикуется только после записи и синхронизации временного файла. */
+    fun replaceDurably(path: String, bytes: ByteArray) {
+        val file = p(path)
+        val tmp = Files.createTempFile(file.parent, ".replace-", ".tmp")
+        try {
+            FileChannel.open(tmp, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use {
+                writeFully(it, bytes)
+                it.force(true)
+            }
+            Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            syncDirectory(file.parent)
+        } finally {
+            runCatching { Files.deleteIfExists(tmp) }
+        }
+    }
+
     override fun readRange(path: String, offset: Long, length: Int): ByteArray? {
         require(offset >= 0 && length >= 0) { "часть файла — с неотрицательного места" }
         val ch = try {
@@ -136,9 +170,11 @@ class NioVfs(private val root: Path) : Vfs {
         Files.deleteIfExists(p(path))
     }
 
-    override fun fsyncDir(dir: String) {
+    override fun fsyncDir(dir: String) = syncDirectory(p(dir))
+
+    private fun syncDirectory(dir: Path) {
         try {
-            FileChannel.open(p(dir), StandardOpenOption.READ).use { it.force(true) }
+            FileChannel.open(dir, StandardOpenOption.READ).use { it.force(true) }
         } catch (_: IOException) {
             // Не все ОС позволяют fsync каталога; переименование остаётся атомарным.
         }

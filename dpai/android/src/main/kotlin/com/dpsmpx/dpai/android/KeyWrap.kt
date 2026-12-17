@@ -46,6 +46,14 @@ internal object KeyWrap {
         }.generateKey()
     }
 
+    /** Другой домен Keystore; чтение не создаёт ключ взамен потерянного. */
+    @Synchronized
+    fun controllerTrustKey(create: Boolean): SecretKey? = if (create) {
+        key(ControllerTrustVault.ALIAS, userAuth = false)
+    } else {
+        (store().getEntry(ControllerTrustVault.ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
+    }
+
     /** Зашифровать [plain] и записать файлом [name]; исходные байты затираются. */
     @Synchronized
     fun write(base: java.io.File, alias: String, userAuth: Boolean, name: String, plain: ByteArray): Outcome<Unit> = try {
