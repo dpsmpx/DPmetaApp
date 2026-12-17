@@ -5,7 +5,6 @@ import com.dpsmpx.dpai.core.clock.Timestamp
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.ids.IdKinds
 import com.dpsmpx.dpai.core.result.Outcome
-import com.dpsmpx.dpai.core.serialization.CanonicalJson
 import com.dpsmpx.dpai.core.serialization.JsonNumber
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonParser
@@ -63,13 +62,7 @@ internal class HttpsRunnerAttestationExchange(
     private val open: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
 ) {
     fun exchange(challenge: ControllerChallenge): Outcome<SignedControllerAttestation> {
-        val request = CanonicalJson.bytes(JsonObject.of(
-            "schema" to JsonString("dpai.runner-workspace-challenge.v1"),
-            "session" to JsonString(challenge.session.value),
-            "target" to JsonString(challenge.target.value),
-            "location" to JsonString(challenge.location),
-            "nonce" to JsonString(challenge.nonce),
-        ))
+        val request = challenge.wireBytes()
         val started = clock.monotonicNanos()
         return try {
             val connection = open(endpoint)

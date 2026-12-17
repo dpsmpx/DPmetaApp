@@ -142,7 +142,7 @@ class HttpsRunnerAttestationTest {
         initialize(ECGenParameterSpec(curve))
     }.generateKeyPair()
 
-    private class Fixture(
+    internal class Fixture(
         endpoint: URL,
         private val status: Int = 200,
         private val mediaType: String = "application/json; charset=utf-8",

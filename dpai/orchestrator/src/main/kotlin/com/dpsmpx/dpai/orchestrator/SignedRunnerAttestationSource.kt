@@ -13,6 +13,7 @@ import com.dpsmpx.dpai.core.serialization.JsonString
 import java.security.AlgorithmParameters
 import java.security.GeneralSecurityException
 import java.security.Signature
+import java.security.interfaces.ECKey
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECParameterSpec
@@ -23,8 +24,15 @@ internal data class ControllerChallenge(
     val target: ExecutionTargetId,
     val location: String,
     val nonce: String,
-)
+) {
+    fun wireBytes(): ByteArray = CanonicalJson.bytes(JsonObject.of(
+        "schema" to JsonString(CONTROLLER_CHALLENGE_SCHEMA),
+        "session" to JsonString(session.value), "target" to JsonString(target.value),
+        "location" to JsonString(location), "nonce" to JsonString(nonce),
+    ))
+}
 
+internal const val CONTROLLER_CHALLENGE_SCHEMA = "dpai.runner-workspace-challenge.v1"
 internal const val CONTROLLER_ATTESTATION_SCHEMA = "dpai.runner-workspace-attestation.v1"
 
 internal data class SignedControllerAttestation(
@@ -33,6 +41,9 @@ internal data class SignedControllerAttestation(
     val signature: ByteArray,
 ) {
     fun signingBytes(): ByteArray = CanonicalJson.bytes(payload())
+
+    fun wireBytes(): ByteArray = CanonicalJson.bytes(JsonObject(payload().fields +
+        ("signature" to JsonString(Base64.getUrlEncoder().withoutPadding().encodeToString(signature)))))
 
     fun payload(): JsonObject = JsonObject.of(
         "schema" to JsonString(CONTROLLER_ATTESTATION_SCHEMA),
@@ -99,7 +110,7 @@ internal class SignedRunnerAttestationSource(
     }
 }
 
-internal fun isControllerP256Key(key: ECPublicKey): Boolean {
+internal fun isControllerP256Key(key: ECKey): Boolean {
     val expected = AlgorithmParameters.getInstance("EC").apply { init(ECGenParameterSpec("secp256r1")) }
         .getParameterSpec(ECParameterSpec::class.java)
     val actual = key.params ?: return false
