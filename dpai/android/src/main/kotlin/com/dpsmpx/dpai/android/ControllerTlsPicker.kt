@@ -3,9 +3,9 @@ package com.dpsmpx.dpai.android
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.net.Uri
 import android.security.KeyChain
 import android.security.KeyChainAliasCallback
+import androidx.core.net.toUri
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
 
@@ -20,7 +20,7 @@ internal fun chooseControllerCertificate(
     return try {
         KeyChain.choosePrivateKeyAlias(
             activity, KeyChainAliasCallback { alias -> onAlias(alias) }, arrayOf("EC", "RSA"),
-            null, Uri.parse(selection.trust.controllerEndpoint), null,
+            null, selection.trust.controllerEndpoint.toUri(), null,
         )
         Outcome.success(Unit)
     } catch (_: RuntimeException) {
