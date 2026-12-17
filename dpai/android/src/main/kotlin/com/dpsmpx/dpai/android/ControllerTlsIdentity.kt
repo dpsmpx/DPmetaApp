@@ -9,7 +9,7 @@ import com.dpsmpx.dpai.core.hashing.Hashing
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.orchestrator.RunnerControllerClientIdentity
 import com.dpsmpx.dpai.orchestrator.RunnerControllerTrust
-import java.security.cert.CertificateEncodingException
+import java.security.cert.CertificateException
 
 /** Вызов только с фонового потока и только с alias, который уже выбрал оператор. */
 internal fun loadControllerTlsIdentity(
@@ -24,11 +24,13 @@ internal fun loadControllerTlsIdentity(
         val chain = KeyChain.getCertificateChain(app, approvedAlias) ?: return controllerIdentityUnavailable()
         val leaf = chain.firstOrNull() ?: return controllerIdentityUnavailable()
         if (Hashing.sha256(leaf.encoded).hex != expected) return controllerIdentityUnavailable()
+        leaf.checkValidity()
         val key = KeyChain.getPrivateKey(app, approvedAlias) ?: return controllerIdentityUnavailable()
+        if (key.algorithm !in setOf("EC", "RSA") || key.algorithm != leaf.publicKey.algorithm) return controllerIdentityUnavailable()
         Outcome.success(RunnerControllerClientIdentity(key, chain))
     } catch (_: KeyChainException) {
         controllerIdentityUnavailable()
-    } catch (_: CertificateEncodingException) {
+    } catch (_: CertificateException) {
         controllerIdentityUnavailable()
     } catch (_: SecurityException) {
         controllerIdentityUnavailable()

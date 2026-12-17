@@ -215,6 +215,38 @@ class Controller(
         return review.save(vault, current.id, current.runnerLocation(), confirmedDigest)
     }
 
+    @Synchronized
+    internal fun runnerTlsSelection(target: TargetEntry): Outcome<ControllerTlsSelection> {
+        val current = targets().firstOrNull { it.id == target.id }
+            ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "цель подключения больше не существует")
+        if (current.type != com.dpsmpx.dpai.execution.target.TargetType.LINUX_SSH) return isolatedRouteUnsupported()
+        if (current.runnerLocation() != target.runnerLocation())
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "маршрут CLI изменился; откройте настройки заново")
+        return runnerTrustVault?.loadTlsSelection(current.id, current.runnerLocation()) ?: runnerTrustUnavailable()
+    }
+
+    internal fun saveRunnerTlsSelection(
+        context: android.content.Context, target: TargetEntry, expected: ControllerTlsSelection, alias: String?,
+    ): Outcome<Unit> {
+        if (alias != null) {
+            val identity = loadControllerTlsIdentity(context, expected.trust, alias)
+            if (identity is Outcome.Failure) return identity
+        }
+        // KeyChain может ждать другой процесс; не держим блокировку Controller.
+        return storeRunnerTlsSelection(target, expected, alias)
+    }
+
+    @Synchronized
+    private fun storeRunnerTlsSelection(target: TargetEntry, expected: ControllerTlsSelection, alias: String?): Outcome<Unit> {
+        val current = targets().firstOrNull { it.id == target.id }
+            ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "цель подключения больше не существует")
+        if (current.type != com.dpsmpx.dpai.execution.target.TargetType.LINUX_SSH) return isolatedRouteUnsupported()
+        if (!expected.trust.matchesRoute(current.id, current.runnerLocation()))
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "маршрут CLI изменился; откройте настройки заново")
+        val vault = runnerTrustVault ?: return runnerTrustUnavailable()
+        return vault.saveTlsSelection(current.id, current.runnerLocation(), expected, alias)
+    }
+
     private fun isolatedRouteUnsupported() =
         Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "для подтверждения контроллера нужен внешний Linux SSH target")
 
