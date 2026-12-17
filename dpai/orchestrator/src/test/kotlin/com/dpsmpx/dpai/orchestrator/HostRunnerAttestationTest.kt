@@ -132,6 +132,47 @@ class HostRunnerAttestationTest {
         }
     }
 
+    @Test fun productionClientContextRequiresBothPinnedCertificatesAndPlatformTrust() {
+        val dir = Files.createTempDirectory("dpai-pinned-controller")
+        try {
+            LoopbackControllerTls(dir).use { tls ->
+                val calls = AtomicInteger()
+                val host = HostRunnerAttestation(key.private, clock) { peer, _ ->
+                    calls.incrementAndGet()
+                    if (peer == tls.allowedFingerprint) sample else null
+                }
+                tls.start(HostRunnerHttpsEndpoint("/attest", host))
+                val config = RunnerControllerConfig.parse(tls.url.toExternalForm(), key.public.encoded).valueOrNull()!!
+                val pins = ControllerTlsPins(tls.serverFingerprint, tls.allowedFingerprint)
+                val rightClient = tls.identity(registered = true)
+                var trustLookups = 0
+                val platform = {
+                    trustLookups++
+                    tls.serverTrust(trusted = true)
+                }
+                assertIs<Outcome.Failure>(pins.socketFactory(null, platform))
+                assertIs<Outcome.Failure>(pins.socketFactory(tls.identity(registered = false), platform))
+                assertEquals(0, trustLookups)
+                assertEquals(0, calls.get())
+
+                val wrongPin = pins.copy(serverLeaf = "f".repeat(64)).socketFactory(rightClient, platform).valueOrNull()!!
+                val wrongTrust = pins.socketFactory(rightClient) { tls.serverTrust(trusted = false) }.valueOrNull()!!
+                for (factory in listOf(wrongPin, wrongTrust)) {
+                    val result = config.source(clock, factory).read(session, target, route)
+                    assertEquals(DiagCode.NETWORK_UNREACHABLE, result.errors.single().code)
+                }
+                assertEquals(0, calls.get())
+
+                val factory = pins.socketFactory(rightClient, platform).valueOrNull()!!
+                val proof = config.source(clock, factory).read(session, target, route).valueOrNull()!!
+                assertEquals(tree.path, proof.workDir)
+                assertEquals(1, calls.get())
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
     @Test fun rejectsUnauthenticatedMalformedAndUnauthorizedRequests() {
         val calls = mutableListOf<String>()
         val host = HostRunnerAttestation(key.private, clock) { peer, _ -> calls += peer; null }

@@ -70,6 +70,25 @@ class ControllerTrustVaultTest {
         assertIs<Outcome.Success<*>>(vault.load(first, route))
     }
 
+    @Test fun mutualTlsPinsArePreviewedAndSurviveStorageTogether() {
+        val serverPin = "c".repeat(64)
+        val clientPin = "d".repeat(64)
+        val doc = CanonicalJson.bytes(JsonObject.of(
+            "schema" to JsonString("dpai.runner-controller-trust.v2"), "target" to JsonString(first.value),
+            "location" to JsonString(route), "endpoint" to JsonString("https://controller.example/attest"),
+            "publicKeySpki" to JsonString(spki), "tlsServerCertSha256" to JsonString(serverPin),
+            "tlsClientCertSha256" to JsonString(clientPin),
+        ))
+        val review = assertIs<Outcome.Success<ControllerTrustReview>>(ControllerTrustReview.prepare(first, route, doc)).value
+        assertEquals(serverPin, review.tlsServerFingerprint)
+        assertEquals(clientPin, review.tlsClientFingerprint)
+        val vault = openVault()
+        assertIs<Outcome.Success<Unit>>(review.save(vault, first, route, Hashing.sha256(doc).hex))
+        val persisted = openVault().load(first, route).valueOrNull()!!
+        assertEquals(serverPin, persisted.tlsServerFingerprint)
+        assertEquals(clientPin, persisted.tlsClientFingerprint)
+    }
+
     @Test fun reviewRejectsWrongRouteOrIndependentlySuppliedDigest() {
         assertIs<Outcome.Failure>(ControllerTrustReview.prepare(first, moved, document()))
         val doc = document()

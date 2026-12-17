@@ -57,6 +57,8 @@ internal fun ControllerTrustDialog(controller: Controller, target: TargetEntry, 
                 } else {
                     Text("Адрес контроллера: ${shown.endpoint}")
                     Text("Отпечаток ключа SHA-256: ${shown.fingerprint}")
+                    shown.tlsServerFingerprint?.let { Text("Сертификат HTTPS-сервера SHA-256: $it") }
+                    shown.tlsClientFingerprint?.let { Text("Клиентский сертификат SHA-256: $it") }
                     Text("Введите SHA-256 всего документа (64 шестнадцатеричных знака), полученный от оператора отдельно от самого документа.")
                     OutlinedTextField(digest, { if (it.length <= 64) { digest = it; problem = null } },
                         enabled = !saving, label = { Text("Подтверждённый SHA-256 документа") }, singleLine = true)

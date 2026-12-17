@@ -12,6 +12,8 @@ internal class ControllerTrustReview private constructor(
 ) {
     val endpoint: String get() = trust.controllerEndpoint
     val fingerprint: String get() = trust.publicKeyFingerprint
+    val tlsServerFingerprint: String? get() = trust.tlsServerFingerprint
+    val tlsClientFingerprint: String? get() = trust.tlsClientFingerprint
 
     fun save(
         vault: ControllerTrustVault, target: ExecutionTargetId, location: String, independentDigest: String,

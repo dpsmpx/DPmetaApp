@@ -88,5 +88,31 @@ class RunnerControllerTrustTest {
         for (bytes in malformed) assertIs<Outcome.Failure>(RunnerControllerTrust.parse(bytes))
     }
 
+    @Test fun v2RequiresTwoDistinctPinsAndDoesNotBindWithoutIdentity() {
+        val serverPin = "c".repeat(64)
+        val clientPin = "d".repeat(64)
+        val fields = settings.fields + mapOf(
+            "schema" to JsonString("dpai.runner-controller-trust.v2"),
+            "tlsServerCertSha256" to JsonString(serverPin),
+            "tlsClientCertSha256" to JsonString(clientPin),
+        )
+        fun parse(fields: Map<String, com.dpsmpx.dpai.core.serialization.JsonValue>) =
+            RunnerControllerTrust.parse(CanonicalJson.bytes(JsonObject(fields)))
+        val trust = assertIs<Outcome.Success<RunnerControllerTrust>>(parse(fields)).value
+        assertEquals(serverPin, trust.tlsServerFingerprint)
+        assertEquals(clientPin, trust.tlsClientFingerprint)
+        val agent = AgentClient(MockAgentHost(clock, ids), listOf("dpai"), null, "тест")
+        val cli = ClaudeCodeCliRunner(agent, { ProviderSessionId.newUuid(random) })
+        assertEquals(DiagCode.OPERATION_NOT_ALLOWED, trust.bind(cli, agent, target, location, AiAdmission(), clock).errors.single().code)
+        assertEquals(DiagCode.STATE_CONFLICT,
+            trust.bind(cli, agent, target, "f".repeat(64), AiAdmission(), clock).errors.single().code)
+        for (invalid in listOf(
+            fields - "tlsClientCertSha256",
+            fields + ("tlsClientCertSha256" to JsonString(clientPin.uppercase())),
+            fields + ("tlsClientCertSha256" to JsonString(serverPin)),
+            fields + ("schema" to JsonString("dpai.runner-controller-trust.v1")),
+        )) assertIs<Outcome.Failure>(parse(invalid))
+    }
+
     private fun encode(bytes: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 }

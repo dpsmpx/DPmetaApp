@@ -15,12 +15,15 @@ import java.net.URL
 import java.nio.file.Path
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.PrivateKey
 import java.security.cert.Certificate
+import java.security.cert.X509Certificate
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSession
 import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509ExtendedTrustManager
 import kotlin.io.path.inputStream
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -35,8 +38,23 @@ internal class LoopbackControllerTls(dir: Path) : AutoCloseable {
     private val clients = listOf(allowed, denied, null).map { context(it, listOf(cert(listener))) }
     private val server = HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 0)
 
-    val allowedFingerprint: String =
-        MessageDigest.getInstance("SHA-256").digest(cert(allowed).encoded).joinToString("") { "%02x".format(it) }
+    val allowedFingerprint: String = fingerprint(cert(allowed))
+    val serverFingerprint: String = fingerprint(cert(listener))
+
+    fun identity(registered: Boolean): RunnerControllerClientIdentity {
+        val store = if (registered) allowed else denied
+        return RunnerControllerClientIdentity(
+            store.getKey("tls", password()) as PrivateKey, arrayOf(cert(store) as X509Certificate),
+        )
+    }
+
+    fun serverTrust(trusted: Boolean): X509ExtendedTrustManager =
+        trustFactory(listOf(cert(if (trusted) listener else denied))).trustManagers
+            .filterIsInstance<X509ExtendedTrustManager>().single()
+
+    private fun fingerprint(certificate: Certificate): String =
+        MessageDigest.getInstance("SHA-256").digest(certificate.encoded).joinToString("") { "%02x".format(it) }
+
     val url: URL = URI("https://127.0.0.1:${server.address.port}/attest").toURL()
     @Volatile var seenSession: SSLSession? = null
         private set
@@ -98,12 +116,15 @@ internal class LoopbackControllerTls(dir: Path) : AutoCloseable {
         val keys = store?.let {
             KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(it, password()) }.keyManagers
         }
+        return SSLContext.getInstance("TLS").apply { init(keys, trustFactory(trusted).trustManagers, null) }
+    }
+
+    private fun trustFactory(trusted: List<Certificate>): TrustManagerFactory {
         val trustStore = KeyStore.getInstance("PKCS12").apply {
             load(null, null)
             trusted.forEachIndexed { index, certificate -> setCertificateEntry("trust-$index", certificate) }
         }
-        val trusts = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(trustStore) }
-        return SSLContext.getInstance("TLS").apply { init(keys, trusts.trustManagers, null) }
+        return TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(trustStore) }
     }
 
     private fun password() = TEST_PASSWORD.toCharArray()

@@ -20,14 +20,21 @@ import java.security.interfaces.ECPublicKey
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLSocketFactory
 
 /** Настройка поступает от доверенного контура, никогда из адреса SSH или ответа гостя. */
 internal class RunnerControllerConfig private constructor(
     private val endpoint: URL,
     private val key: ECPublicKey,
 ) {
-    fun source(clock: Clock): RunnerAttestationSource =
-        SignedRunnerAttestationSource(key, HttpsRunnerAttestationExchange(endpoint, clock)::exchange, clock)
+    fun source(clock: Clock, clientTls: SSLSocketFactory? = null): RunnerAttestationSource {
+        val exchange = HttpsRunnerAttestationExchange(endpoint, clock) { url ->
+            (url.openConnection() as HttpsURLConnection).also { connection ->
+                if (clientTls != null) connection.sslSocketFactory = clientTls
+            }
+        }
+        return SignedRunnerAttestationSource(key, exchange::exchange, clock)
+    }
 
     companion object {
         fun parse(endpoint: String, publicKeySpki: ByteArray): Outcome<RunnerControllerConfig> {
