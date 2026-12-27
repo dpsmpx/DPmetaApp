@@ -414,7 +414,7 @@ class ReviewFlowTest {
         val caps = com.dpsmpx.dpai.accounts.ModelCapabilities(com.dpsmpx.dpai.accounts.ModelCapabilities.binding(p),
             roles = setOf(com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER),
             tools = com.dpsmpx.dpai.core.measure.Measure.observed(setOf("list_files", "read_file", "write_file", "replace_text", "delete_file")),
-            contextTokens = com.dpsmpx.dpai.core.measure.Measure.observed(32000L),
+            contextTokens = com.dpsmpx.dpai.core.measure.Measure.observed(256_000L),
             code = com.dpsmpx.dpai.core.measure.Measure.observed(true), reasoning = com.dpsmpx.dpai.core.measure.Measure.observed(true),
             maximumComplexity = com.dpsmpx.dpai.core.measure.Measure.observed(4L),
             availability = com.dpsmpx.dpai.core.measure.Measure.observed(com.dpsmpx.dpai.accounts.ModelAvailability.AVAILABLE))
@@ -568,7 +568,7 @@ class ReviewFlowTest {
             return base.copy(capabilities = com.dpsmpx.dpai.accounts.ModelCapabilities(
                 com.dpsmpx.dpai.accounts.ModelCapabilities.binding(base), roles = setOf(role),
                 tools = com.dpsmpx.dpai.core.measure.Measure.observed(setOf("list_files", "read_file", "write_file", "replace_text", "delete_file")),
-                contextTokens = com.dpsmpx.dpai.core.measure.Measure.observed(32_000L),
+                contextTokens = com.dpsmpx.dpai.core.measure.Measure.observed(256_000L),
                 code = com.dpsmpx.dpai.core.measure.Measure.observed(true), reasoning = com.dpsmpx.dpai.core.measure.Measure.observed(true),
                 maximumComplexity = com.dpsmpx.dpai.core.measure.Measure.observed(5L),
                 availability = com.dpsmpx.dpai.core.measure.Measure.observed(com.dpsmpx.dpai.accounts.ModelAvailability.AVAILABLE),
@@ -679,7 +679,7 @@ class ReviewFlowTest {
         val caps = com.dpsmpx.dpai.accounts.ModelCapabilities(com.dpsmpx.dpai.accounts.ModelCapabilities.binding(p),
             roles = setOf(com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER),
             tools = com.dpsmpx.dpai.core.measure.Measure.observed(setOf("list_files", "read_file", "write_file", "replace_text", "delete_file")),
-            contextTokens = com.dpsmpx.dpai.core.measure.Measure.observed(32000L),
+            contextTokens = com.dpsmpx.dpai.core.measure.Measure.observed(256_000L),
             code = com.dpsmpx.dpai.core.measure.Measure.observed(true), reasoning = com.dpsmpx.dpai.core.measure.Measure.observed(true),
             maximumComplexity = com.dpsmpx.dpai.core.measure.Measure.observed(4L),
             availability = com.dpsmpx.dpai.core.measure.Measure.observed(com.dpsmpx.dpai.accounts.ModelAvailability.AVAILABLE))
@@ -742,7 +742,7 @@ class ReviewFlowTest {
         val caps = com.dpsmpx.dpai.accounts.ModelCapabilities(com.dpsmpx.dpai.accounts.ModelCapabilities.binding(p),
             roles = setOf(com.dpsmpx.dpai.accounts.ModelRole.IMPLEMENTER),
             tools = com.dpsmpx.dpai.core.measure.Measure.observed(setOf("list_files", "read_file", "write_file", "replace_text", "delete_file")),
-            contextTokens = com.dpsmpx.dpai.core.measure.Measure.observed(32000L),
+            contextTokens = com.dpsmpx.dpai.core.measure.Measure.observed(256_000L),
             code = com.dpsmpx.dpai.core.measure.Measure.observed(true), reasoning = com.dpsmpx.dpai.core.measure.Measure.observed(true),
             maximumComplexity = com.dpsmpx.dpai.core.measure.Measure.observed(4L),
             availability = com.dpsmpx.dpai.core.measure.Measure.observed(com.dpsmpx.dpai.accounts.ModelAvailability.AVAILABLE))

@@ -76,9 +76,10 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
         val usage = ToolRoundUsage(request.onToolRoundUsage, request.onRequestUsage)
         var newRound = false
         val repeated = FailedToolRounds(request.failedToolRoundLimit)
+        val sent = SentResults { values -> toolResults(values) }
         while (true) {
             if (cancel.cancelled) return Outcome.failure(DiagCode.CANCELLED_BY_USER, "ответ прерван", subject)
-            val t = when (val r = turn(request, JsonArray(messages), tools, cancel) { piece ->
+            val say: (String) -> Unit = { piece ->
                 // Текст следующего запроса хода — с новой строки, а не вплотную к прежнему.
                 if (newRound && text.isNotEmpty() && !text.endsWith("\n")) {
                     text.append("\n\n")
@@ -87,7 +88,10 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
                 newRound = false
                 text.append(piece)
                 onText(piece)
-            }) {
+            }
+            var answer = turn(request, JsonArray(messages), tools, cancel, say)
+            while (answer.overBudget() && sent.shrink(messages)) answer = turn(request, JsonArray(messages), tools, cancel, say)
+            val t = when (val r = answer) {
                 is Outcome.Failure -> return r
                 is Outcome.Success -> r.value
             }
@@ -119,19 +123,22 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
                 ToolCall(id, name, parsed ?: JsonObject.of()) to result.excerpt(MAX_TOOL_RESULT)
             }
             repeated.check(results)?.let { return it }
-            val blocks = budgetResults(results, MAX_TOOL_RESULT, request.inputBudget).map { (call, result) ->
-                JsonObject(
-                    linkedMapOf<String, JsonValue>(
-                        "type" to jstr("tool_result"),
-                        "tool_use_id" to jstr(call.id),
-                        "content" to jstr(result.text.ifEmpty { "(пусто)" }),
-                    ).also { if (result.isError) it["is_error"] = JsonBool(true) },
-                )
-            }
+            val bounded = budgetResults(results, MAX_TOOL_RESULT, request.inputBudget)
+            if (sent.circles(bounded)) return ToolLoop.circles()
             messages += message(ChatRole.ASSISTANT, JsonArray(t.blocks.mapNotNull { it.echo() }))
-            messages += message(ChatRole.USER, JsonArray(blocks))
+            sent.add(messages, bounded)
         }
     }
+
+    private fun toolResults(values: List<Pair<ToolCall, ToolResult>>) = message(ChatRole.USER, JsonArray(values.map { (call, result) ->
+        JsonObject(
+            linkedMapOf<String, JsonValue>(
+                "type" to jstr("tool_result"),
+                "tool_use_id" to jstr(call.id),
+                "content" to jstr(result.text.ifEmpty { "(пусто)" }),
+            ).also { if (result.isError) it["is_error"] = JsonBool(true) },
+        )
+    }))
 
     private fun message(role: ChatRole, content: JsonValue) =
         JsonObject.of("role" to jstr(if (role == ChatRole.USER) "user" else "assistant"), "content" to content)

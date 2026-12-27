@@ -342,8 +342,8 @@
     <string name="context_roots">Доступные пути, по одному на строку</string>
     <string name="context_pinned">Всегда предлагать в контекст: пути файлов</string>
     <string name="context_rules">Дополнительные обязательные правила: пути файлов</string>
-    <string name="context_chars">Бюджет символов: 1000–1000000</string>
-    <string name="context_tokens">Бюджет токенов (оценка): 500–250000</string>
+    <string name="context_chars">Бюджет символов (от 1000)</string>
+    <string name="context_tokens">Бюджет токенов (оценка, от 500)</string>
     <string name="context_history">Прошлых реплик: 0–100</string>
     <string name="context_expansion">Разрешить расширение внутри области</string>
     <string name="context_save">Сохранить профиль контекста</string>

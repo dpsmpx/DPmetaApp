@@ -351,8 +351,8 @@
     <string name="context_roots">Readable paths, one per line</string>
     <string name="context_pinned">Always propose these file paths</string>
     <string name="context_rules">Additional required rule file paths</string>
-    <string name="context_chars">Character budget: 1000–1000000</string>
-    <string name="context_tokens">Estimated token budget: 500–250000</string>
+    <string name="context_chars">Character budget (at least 1000)</string>
+    <string name="context_tokens">Estimated token budget (at least 500)</string>
     <string name="context_history">Previous messages: 0–100</string>
     <string name="context_expansion">Allow expansion within scope</string>
     <string name="context_save">Save context profile</string>

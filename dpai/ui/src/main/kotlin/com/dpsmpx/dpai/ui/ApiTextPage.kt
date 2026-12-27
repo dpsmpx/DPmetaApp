@@ -15,7 +15,7 @@ import com.dpsmpx.dpai.files.TextFile
 /** Общие страницы исходника/отчёта: полный hash, целый JSON и пары UTF-16 (D-214, D-217). */
 object ApiTextPage {
     fun read(tree: FileTree, path: String, offset: Long, maxBytes: Long = TextFile.MAX_EDIT_BYTES,
-        expectedSha256: String? = null, redact: Boolean = false): Outcome<JsonObject> {
+        expectedSha256: String? = null, redact: Boolean = false, pageChars: Int = 18_000): Outcome<JsonObject> {
         val raw = when (val r = tree.read(path, maxBytes)) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
         val original = when (val r = TextFile.decode(raw, maxBytes)) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
         val hash = Hashing.sha256(raw).hex
@@ -26,7 +26,7 @@ object ApiTextPage {
         if (offset !in 0..content.length.toLong()) return Outcome.failure(DiagCode.VALUE_INVALID, "смещение выходит за границы текста")
         var from = offset.toInt()
         if (from > 0 && from < content.length && content[from].isLowSurrogate() && content[from - 1].isHighSurrogate()) from--
-        var end = minOf(from + 18_000, content.length)
+        var end = minOf(from + pageChars, content.length)
         while (true) {
             if (end < content.length && end > from && content[end - 1].isHighSurrogate()) end--
             val result = JsonObject(mapOf("sha256" to JsonString(hash), "offset" to JsonNumber.of(from), "nextOffset" to JsonNumber.of(end),

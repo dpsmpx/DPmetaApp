@@ -203,13 +203,26 @@ internal object ApiProjectRuntime {
             val requiredMessages = listOfNotNull(firstGoal?.takeIf { it != text && contextProfile.historyMessages > 0 }, text)
             val service = CanonicalJson.write(JsonObject.of("system" to JsonString(baseSystem), "tools" to toolArray,
                 "messages" to JsonArray(requiredMessages.map(::JsonString))))
-            val packetChars = contextProfile.maxChars - service.length - 2000
-            val packetTokens = contextProfile.maxTokens - com.dpsmpx.dpai.contexts.TokenEstimate.of(service) - 1000 - visualTokens
-            if (packetChars < 1000 || packetTokens < 500) return Outcome.failure(DiagCode.CONTEXT_BUDGET_EXCEEDED,
-                if (visualTokens > 0) "запрос с вложениями и обязательный контекст не помещаются в бюджет проекта. Уменьшите вложения или увеличьте бюджет контекста"
-                else "обязательные инструкции, схемы и запрос человека превышают бюджет контекста")
-            val budget = com.dpsmpx.dpai.contexts.ContextPolicy(maxChars = packetChars, maxTokens = packetTokens)
-            val packet = when (val r = contextPacket(objective, emptyList(), budget = budget)) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
+            // D-230: стартовый пакет и история не занимают место, нужное циклу инструментов.
+            var reserveChars = maxOf(2000, contextProfile.maxChars / 4)
+            var reserveTokens = maxOf(1000L, contextProfile.maxTokens / 4)
+            fun startPacket(): Outcome<com.dpsmpx.dpai.contexts.ContextPacket> {
+                val packetChars = contextProfile.maxChars - service.length - reserveChars
+                val packetTokens = contextProfile.maxTokens - com.dpsmpx.dpai.contexts.TokenEstimate.of(service) - reserveTokens - visualTokens
+                if (packetChars < 1000 || packetTokens < 500) return Outcome.failure(DiagCode.CONTEXT_BUDGET_EXCEEDED,
+                    if (visualTokens > 0) "запрос с вложениями и обязательный контекст не помещаются в бюджет проекта. Уменьшите вложения или увеличьте бюджет контекста"
+                    else "обязательные инструкции, схемы и запрос человека превышают бюджет контекста")
+                val budget = com.dpsmpx.dpai.contexts.ContextPolicy(maxChars = packetChars, maxTokens = packetTokens)
+                return contextPacket(objective, emptyList(), budget = budget, autoSelect = false)
+            }
+            var assembled = startPacket()
+            if (assembled is Outcome.Failure && assembled.errors.any { it.code == DiagCode.CONTEXT_BUDGET_EXCEEDED }) {
+                // Обязательные правила не усекаются: им отдаётся и резерв, кроме прежнего малого запаса.
+                reserveChars = 2000
+                reserveTokens = 1000
+                assembled = startPacket()
+            }
+            val packet = when (val r = assembled) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
             observed.putAll(packet.stamps)
             val oldPaths = conversation.entries.filter { it.contextScope == contextScope }.takeLast(contextProfile.historyMessages + 1)
                 .flatMap { it.contextSources.keys }.distinct().filter { contextProfile.canRead(it) && com.dpsmpx.dpai.ui.DevelopmentTools.safePath(it) }.take(256)
@@ -223,8 +236,8 @@ internal object ApiProjectRuntime {
             val system = baseSystem + "\n" + packet.render()
             val wireSystem = CanonicalJson.write(JsonString(system))
             val history = when (val r = conversation.projectContext(contextScope, hashes, !settings.explicit, contextProfile.historyMessages,
-                contextProfile.maxChars - wireSystem.length - toolText.length - 2000,
-                contextProfile.maxTokens - com.dpsmpx.dpai.contexts.TokenEstimate.of(wireSystem + toolText) - 1000 - visualTokens, contextCommit)) {
+                contextProfile.maxChars - wireSystem.length - toolText.length - reserveChars,
+                contextProfile.maxTokens - com.dpsmpx.dpai.contexts.TokenEstimate.of(wireSystem + toolText) - reserveTokens - visualTokens, contextCommit)) {
                 is Outcome.Failure -> return r; is Outcome.Success -> r.value
             }
             val prompt = system + "\nИстория: исключено реплик (область, устаревание, бюджет или промежуточные данные): ${history.omitted}. При необходимости спроси человека о пропущенном."
@@ -232,7 +245,8 @@ internal object ApiProjectRuntime {
             packet.selection.included.forEach { sent[it.key] = it.hash.hex }
             return Outcome.success(history.messages to prompt)
         }
-        private fun contextPacket(text: String, paths: List<String>, reason: String? = null, acceptance: String? = null, related: String? = null, fromModel: Boolean = false, budget: com.dpsmpx.dpai.contexts.ContextPolicy? = null): Outcome<com.dpsmpx.dpai.contexts.ContextPacket> {
+        private fun contextPacket(text: String, paths: List<String>, reason: String? = null, acceptance: String? = null, related: String? = null, fromModel: Boolean = false, budget: com.dpsmpx.dpai.contexts.ContextPolicy? = null,
+            autoSelect: Boolean = true): Outcome<com.dpsmpx.dpai.contexts.ContextPacket> {
             val head = contextHead()
             val history = if (contextProfile.restricted) "История общих команд недоступна в ограниченной области; укажите разрешённый файл отчёта." else
                 model.manualHistory(project).valueOrNull()?.takeLast(4)?.let { CanonicalJson.write(com.dpsmpx.dpai.ui.DevelopmentDiagnostics.history(it)) }
@@ -240,7 +254,7 @@ internal object ApiProjectRuntime {
             val packet = when (val r = workspace.packet(text, paths, reason,
                 acceptance ?: "Критерии приёмки явно не указаны; исходный запрос человека сохранён целиком.",
                 related ?: "Связанные задачи не указаны.", history, head,
-                if (fromModel) com.dpsmpx.dpai.security.Origin.MODEL else com.dpsmpx.dpai.security.Origin.USER, budget)) { is Outcome.Failure -> return r; is Outcome.Success -> r }
+                if (fromModel) com.dpsmpx.dpai.security.Origin.MODEL else com.dpsmpx.dpai.security.Origin.USER, budget, autoSelect)) { is Outcome.Failure -> return r; is Outcome.Success -> r }
             val hashes = when (val r = workspace.hashes(packet.value.stamps.keys)) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
             val currentHead = contextHead()
             if (!packet.value.fresh(binding, hashes, currentHead)) return Outcome.failure(DiagCode.STATE_CONFLICT, "файлы изменились при сборке пакета контекста")
@@ -261,7 +275,8 @@ internal object ApiProjectRuntime {
         override fun close() { (rawTree as? AutoCloseable)?.close() }
         private val files = ApiProjectFiles(tree,
             { path, sha, text -> model.workspaceChange(project, location) { if (current() is Outcome.Failure || !contextProfile.allowed(path)) Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "область контекста изменилась или путь вне области") else it.write(project.project.value, location.key, tree, path, sha, text) } },
-            { path, sha -> model.workspaceChange(project, location) { if (current() is Outcome.Failure || !contextProfile.allowed(path)) Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "область контекста изменилась или путь вне области") else it.delete(project.project.value, location.key, tree, path, sha) } })
+            { path, sha -> model.workspaceChange(project, location) { if (current() is Outcome.Failure || !contextProfile.allowed(path)) Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "область контекста изменилась или путь вне области") else it.delete(project.project.value, location.key, tree, path, sha) } },
+            pageChars = (contextProfile.maxChars / 8).coerceIn(4_000, 18_000))
         val tools: List<ToolSpec> = (ApiProjectFiles.tools().map { ToolSpec(it.first, it.second, it.third) } + ToolSpec("run_profile",
             "Запустить CHECK или BUILD выбранного проекта через штатные профили; получить настоящий итог и вывод. Не публикует и не выполняет произвольный shell.",
             JsonObject.of("type" to JsonString("object"), "properties" to JsonObject.of("kind" to JsonObject.of("type" to JsonString("string"), "enum" to JsonArray(listOf(JsonString("CHECK"), JsonString("BUILD"))))), "required" to JsonArray(listOf(JsonString("kind"))))) +
@@ -707,7 +722,9 @@ internal object ApiProjectRuntime {
                         val step = (proof?.get("steps") as? JsonArray)?.items?.singleOrNull() as? JsonObject
                         (step?.get("exitCode") as? JsonNumber)?.toLongExact()
                     } else null
-                    ToolResult(result.value, failed, exitCode)
+                    val wholeContext = call.name in com.dpsmpx.dpai.ui.ContextTools.aliases || call.name == "run_automation" &&
+                        (call.input["id"] as? JsonString)?.value?.startsWith("context.") == true
+                    ToolResult(result.value, failed, exitCode, keep = wholeContext)
                 }
             }
         }

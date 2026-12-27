@@ -45,8 +45,8 @@ internal fun ContextSettingsSection(project: ProjectEntry, running: Boolean, onC
     var roots by remember { mutableStateOf(".") }
     var pinned by remember { mutableStateOf("") }
     var rules by remember { mutableStateOf("AGENTS.md\nCLAUDE.md") }
-    var chars by remember { mutableStateOf("64000") }
-    var tokens by remember { mutableStateOf("16000") }
+    var chars by remember { mutableStateOf(ContextProfile.DEFAULT_MAX_CHARS.toString()) }
+    var tokens by remember { mutableStateOf(ContextProfile.DEFAULT_MAX_TOKENS.toString()) }
     var history by remember { mutableStateOf("20") }
     var expansion by remember { mutableStateOf(true) }
     fun assign(s: ContextSettings) {
@@ -80,12 +80,12 @@ internal fun ContextSettingsSection(project: ProjectEntry, running: Boolean, onC
                 label = { Text(stringResource(R.string.context_roots)) }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(pinned, { pinned = it.take(32_000) }, enabled = !busy, label = { Text(stringResource(R.string.context_pinned)) }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(rules, { rules = it.take(16_000) }, enabled = !busy, label = { Text(stringResource(R.string.context_rules)) }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(chars, { chars = it.take(7) }, enabled = !busy, label = { Text(stringResource(R.string.context_chars)) })
-            OutlinedTextField(tokens, { tokens = it.take(6) }, enabled = !busy, label = { Text(stringResource(R.string.context_tokens)) })
+            OutlinedTextField(chars, { chars = it }, enabled = !busy, label = { Text(stringResource(R.string.context_chars)) })
+            OutlinedTextField(tokens, { tokens = it }, enabled = !busy, label = { Text(stringResource(R.string.context_tokens)) })
             OutlinedTextField(history, { history = it.take(3) }, enabled = !busy, label = { Text(stringResource(R.string.context_history)) })
             FilterChip(selected = expansion, onClick = { expansion = !expansion }, enabled = !busy, label = { Text(stringResource(R.string.context_expansion)) })
             TextButton(enabled = saved != null && !busy && !running, onClick = {
-                val profile = try { ContextProfile(mode, lines(roots), lines(pinned), lines(rules), chars.toInt(), tokens.toLong(), expansion, history.toInt()) }
+                val profile = try { ContextProfile(mode, lines(roots), lines(pinned), lines(rules), chars.trim().toInt(), tokens.trim().toLong(), expansion, history.toInt()) }
                     catch (_: IllegalArgumentException) { problem = context.getString(R.string.context_invalid); return@TextButton }
                 busy = true
                 scope.launch {

@@ -18,8 +18,8 @@ data class ContextProfile(
     val roots: List<String> = listOf("."),
     val pinned: List<String> = emptyList(),
     val constraints: List<String> = listOf("AGENTS.md", "CLAUDE.md"),
-    val maxChars: Int = 64_000,
-    val maxTokens: Long = 16_000,
+    val maxChars: Int = DEFAULT_MAX_CHARS,
+    val maxTokens: Long = DEFAULT_MAX_TOKENS,
     val allowExpansion: Boolean = true,
     val historyMessages: Int = 20,
 ) {
@@ -27,7 +27,7 @@ data class ContextProfile(
         require(roots.size <= 64 && roots.distinct().size == roots.size && roots.all { it == "." || path(it) })
         require(pinned.size <= 100 && pinned.distinct().size == pinned.size && pinned.all(::path))
         require(constraints.size <= 16 && constraints.distinct().size == constraints.size && constraints.all(::path))
-        require(maxChars in 1000..1_000_000 && maxTokens in 500..250_000 && historyMessages in 0..100)
+        require(maxChars >= 1000 && maxTokens >= 500 && historyMessages in 0..100)
         require(mode !in setOf(ContextMode.MINIMAL, ContextMode.SCOPED) || roots.isNotEmpty() && "." !in roots)
         require(mode !in setOf(ContextMode.PROJECT_WIDE, ContextMode.FULL_ACCESS) || roots == listOf("."))
         require(rulePaths().size <= 100) { "слишком много родительских правил; сократите область" }
@@ -67,6 +67,10 @@ data class ContextProfile(
         "historyMessages" to json(historyMessages))
 
     companion object {
+        // D-231: запас символов согласован с бюджетом токенов; оба лимита настраивает человек.
+        const val DEFAULT_MAX_CHARS = 512_000
+        const val DEFAULT_MAX_TOKENS = 128_000L
+
         /** Канонический проектный путь; адаптер дополнительно применяет FileNames и фильтр секретов. */
         fun path(value: String): Boolean = value.length in 1..1000 && value.split('/').all { segment ->
             segment.isNotEmpty() && segment !in setOf(".", "..") && segment.none { it.isISOControl() || it in "\\:" } &&
@@ -78,7 +82,7 @@ data class ContextProfile(
             require(o["format"] == json("dpai.context-profile") && o["version"] == json(1))
             fun text(key: String) = (o[key] as JsonString).value
             fun paths(key: String) = (o[key] as JsonArray).items.also { require(it.size <= 100) }.map { (it as JsonString).value }
-            val chars = (o["maxChars"] as JsonNumber).toLongExact()!!.also { require(it in 1000..1_000_000) }.toInt()
+            val chars = (o["maxChars"] as JsonNumber).toLongExact()!!.also { require(it in 1000..Int.MAX_VALUE.toLong()) }.toInt()
             val history = (o["historyMessages"] as JsonNumber).toLongExact()!!.also { require(it in 0..100) }.toInt()
             Outcome.success(ContextProfile(ContextMode.valueOf(text("mode")), paths("roots"), paths("pinned"), paths("constraints"), chars,
                 (o["maxTokens"] as JsonNumber).toLongExact()!!, (o["allowExpansion"] as JsonBool).value, history))

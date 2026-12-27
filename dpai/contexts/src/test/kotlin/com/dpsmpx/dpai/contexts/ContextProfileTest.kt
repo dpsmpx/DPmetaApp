@@ -32,7 +32,7 @@ class ContextProfileTest {
     @Test fun packetV1CorpusFixesTheStructuredWireContract() {
         val raw = javaClass.getResource("/context-packet/minimal-v1.json")!!.readText()
         val expected = com.dpsmpx.dpai.core.serialization.JsonParser().parse(raw).valueOrNull()
-        val p = ContextProfile()
+        val p = ContextProfile(maxChars = 64_000, maxTokens = 16_000)
         val source = ContextSource("request:objective", SourceLevel.TASK, project, Sensitivity.INTERNAL, Origin.USER, "цель")
         assertEquals(expected, ContextPacket.build(binding(p), p, listOf(source), emptyList()).valueOrNull()!!.json())
     }
@@ -54,10 +54,35 @@ class ContextProfileTest {
         val good = ContextProfile().json()
         assertEquals(ContextProfile(), ContextProfile.read(good).valueOrNull())
         val mutations = listOf(good.fields + ("version" to json(2)), good.fields + ("future" to json(true)),
-            good.fields + ("maxTokens" to json(499)), good.fields + ("maxChars" to json(1_000_001)),
+            good.fields + ("maxTokens" to json(499)), good.fields + ("maxChars" to json(Int.MAX_VALUE.toLong() + 1)),
+            good.fields + ("maxChars" to json(999)), good.fields + ("maxTokens" to json(-1)),
             good.fields + ("mode" to json("SCOPED")))
         mutations.forEach { assertIs<Outcome.Failure>(ContextProfile.read(JsonObject(it))) }
         for (p in listOf("../x", "/root/x", "src/../x", "a\\b", "a:b", "a//b", "a\nb", "я".repeat(128))) assertFalse(ContextProfile.path(p), p)
+    }
+
+    @Test fun defaultAndCustomBudgetsSurviveSerializationAndPolicy() {
+        val defaults = ContextProfile()
+        assertEquals(128_000L, defaults.maxTokens)
+        assertEquals(512_000, defaults.maxChars)
+        for (profile in listOf(defaults, ContextProfile(maxChars = 64_000, maxTokens = 16_000),
+            ContextProfile(maxChars = 4_000_000, maxTokens = 1_000_000),
+            ContextProfile(maxChars = Int.MAX_VALUE, maxTokens = Long.MAX_VALUE))) {
+            assertEquals(profile, ContextProfile.read(profile.json()).valueOrNull())
+            assertEquals(profile.maxChars, profile.policy().maxChars)
+            assertEquals(profile.maxTokens, profile.policy().maxTokens)
+            val packet = ContextPacket.build(binding(profile), profile, listOf(source("code", "x")), emptyList())
+            assertTrue(packet.isSuccess)
+        }
+    }
+
+    @Test fun budgetBeyondOldLimitIncludesLargerSources() {
+        val profile = ContextProfile(maxChars = 2_000_000, maxTokens = 800_000)
+        val large = source("large", "x".repeat(900_000))
+        val packet = ContextPacket.build(binding(profile), profile, listOf(large), emptyList()).valueOrNull()!!
+        assertEquals(large.content, packet.selection.included.single().content)
+        val small = ContextProfile(maxChars = 64_000, maxTokens = 16_000)
+        assertTrue(ContextPacket.build(binding(small), small, listOf(large), emptyList()).valueOrNull()!!.selection.included.isEmpty())
     }
 
     @Test fun packetIncludesOriginDeduplicatesAndRejectsStaleHashesMissingFilesAndOwners() {

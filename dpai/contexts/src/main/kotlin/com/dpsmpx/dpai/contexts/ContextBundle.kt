@@ -162,8 +162,8 @@ data class ContextPolicy(
     val dedupe: Boolean = false,
 ) {
     init {
-        require(maxChars in 1_000..10_000_000) { "maxChars — 1000…10000000" }
-        require(maxTokens == null || maxTokens in 500..10_000_000) { "maxTokens — 500…10000000" }
+        require(maxChars >= 1_000) { "maxChars — не меньше 1000" }
+        require(maxTokens == null || maxTokens >= 500) { "maxTokens — не меньше 500" }
         require(priority.size == SourceLevel.entries.size && priority.toSet() == SourceLevel.entries.toSet()) { "priority — каждый уровень ровно один раз" }
     }
 

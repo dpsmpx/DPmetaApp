@@ -113,7 +113,20 @@ class ContextWorkspaceTest {
             val obj = com.dpsmpx.dpai.core.serialization.JsonParser().parse(raw).valueOrNull() as JsonObject
             assertTrue(documents.write("profile", obj).isSuccess)
             assertEquals(name == "project-v1", store.load().isSuccess, name)
+            if (name == "project-v1") assertEquals(16_000L, store.load().valueOrNull()!!.profile.maxTokens)
         }
+    }
+
+    @Test fun newDefaultsAndLargeCustomBudgetsPersistWithoutChangingAccess() {
+        val store = ContextStore(NioVfs(dir.resolve("private")), "target:root")
+        val defaults = store.load().valueOrNull()!!
+        assertEquals(128_000L, defaults.profile.maxTokens)
+        assertEquals(512_000, defaults.profile.maxChars)
+        val custom = ContextProfile(ContextMode.SCOPED, listOf("src"), maxChars = 8_000_000, maxTokens = 2_000_000)
+        assertTrue(store.save(custom, null).isSuccess)
+        val restored = store.load().valueOrNull()!!
+        assertEquals(custom, restored.profile)
+        assertFalse(restored.profile.allowed("outside/file"))
     }
 
     @Test fun settingsUseCasBindingAndNeverRecoverAnOlderPermissionImplicitly() {

@@ -59,7 +59,9 @@ class ContextWorkspace(private val source: FileTree, val profile: ContextProfile
     fun packet(objective: String, paths: List<String> = emptyList(), reason: String? = null,
         acceptance: String = "Критерии не указаны; уточнить до изменения поведения.",
         related: String = "Связанные задачи не указаны.", evidence: String = "Свежие проверки и известные ошибки не представлены.",
-        commit: String? = null, requestOrigin: Origin = Origin.USER, budget: com.dpsmpx.dpai.contexts.ContextPolicy? = null): Outcome<ContextPacket> {
+        commit: String? = null, requestOrigin: Origin = Origin.USER, budget: com.dpsmpx.dpai.contexts.ContextPolicy? = null,
+        /** Вкладывать ли файлы, подобранные по тексту цели; старт чата их не вкладывает (D-230). */
+        autoSelect: Boolean = true): Outcome<ContextPacket> {
         if (objective.isBlank() || objective.length > 200_000 || paths.size > 20 || paths.distinct().size != paths.size ||
             paths.any { !profile.canRead(it) || !DevelopmentTools.safePath(it) }) return invalid()
         if (reason != null && (!profile.allowExpansion || reason.isBlank() || reason.length > 1000))
@@ -70,7 +72,7 @@ class ContextWorkspace(private val source: FileTree, val profile: ContextProfile
         progress("scan", 0)
         val survey = ProjectSurvey(tree, ::stop) { progress("scan", it) }
         val scanned = when (val r = survey.scan()) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
-        val relevant = ((survey.relevant(scanned, objective)["matches"] as? JsonArray)?.items.orEmpty()).mapNotNull {
+        val relevant = if (!autoSelect) emptyList() else ((survey.relevant(scanned, objective)["matches"] as? JsonArray)?.items.orEmpty()).mapNotNull {
             ((it as? JsonObject)?.get("path") as? JsonString)?.value
         }
         val selected = (profile.pinned + paths + if (profile.mode == ContextMode.MINIMAL) profile.roots else relevant.take(6)).distinct()

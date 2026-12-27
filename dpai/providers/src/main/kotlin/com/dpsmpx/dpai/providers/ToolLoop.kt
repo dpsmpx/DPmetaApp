@@ -25,9 +25,13 @@ internal object ToolLoop {
         val text = StringBuilder()
         val usage = ToolRoundUsage(onUsage, onRequestUsage)
         val repeated = FailedToolRounds(failedRoundLimit)
+        val sent = SentResults(results)
         while (true) {
             if (cancel.cancelled) return cancelled()
-            val round = when (val r = turn(messages)) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
+            var reply = turn(messages)
+            // Бюджет проверяется до отправки: сжатый запрос можно повторить без лишнего расхода (D-230).
+            while (reply.overBudget() && sent.shrink(messages)) reply = turn(messages)
+            val round = when (val r = reply) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
             usage.record(ChatUsage.of(round.input, round.output, round.cacheRead))
             if (cancel.cancelled) return cancelled()
             if (round.text.isNotEmpty()) {
@@ -48,19 +52,27 @@ internal object ToolLoop {
                 call to result.excerpt(MAX_RESULT)
             }
             repeated.check(values)?.let { return it }
+            val bounded = budgetResults(values, MAX_RESULT, inputBudget)
+            if (sent.circles(bounded)) return circles()
             messages += round.echo
-            messages += results(budgetResults(values, MAX_RESULT, inputBudget))
+            sent.add(messages, bounded)
         }
     }
+
+    fun circles() = Outcome.failure(DiagCode.LOOP_DETECTED,
+        "модель по кругу запрашивает то, что не помещается в бюджет контекста; увеличьте бюджет или сузьте задачу")
 
     private fun cancelled() = Outcome.failure(DiagCode.CANCELLED_BY_USER, "ход API прерван")
 
     fun schema(tool: ToolSpec) = JsonObject.of("name" to jstr(tool.name), "description" to jstr(tool.description), "parameters" to tool.inputSchema)
 }
 
+internal fun Outcome<*>.overBudget(): Boolean =
+    this is Outcome.Failure && errors.any { it.code == DiagCode.CONTEXT_BUDGET_EXCEEDED }
+
 /** Сокращаем только копию для провайдера. Полный вывод не записывается в историю. */
 internal fun ToolResult.excerpt(limit: Int): ToolResult {
-    if (text.length <= limit) return this
+    if (keep || text.length <= limit) return this
     val fingerprint = if (isError) " #${com.dpsmpx.dpai.core.hashing.Hashing.sha256(text).hex.take(16)}" else ""
     val marker = "\n[… неполный вывод$fingerprint, середина пропущена. Не повторяй действие ради вывода …]\n"
     val room = limit - marker.length
@@ -69,19 +81,24 @@ internal fun ToolResult.excerpt(limit: Int): ToolResult {
     var start = text.length - (room - end)
     if (text[end - 1].isHighSurrogate()) end--
     if (text[start].isLowSurrogate()) start++
-    return copy(text = text.take(end) + marker + text.substring(start))
+    // Не выдаём хеш целого файла вместе с усечённым результатом (D-230).
+    return copy(text = (text.take(end) + marker + text.substring(start)).replace(FILE_DIGEST, "[хеш скрыт]"))
 }
+
+private val FILE_DIGEST = Regex("[a-f0-9]{64}")
 
 /** В пределах раунда короткие ответы оставляем целиком, остаток делим между длинными. */
 internal fun budgetResults(values: List<Pair<ToolCall, ToolResult>>, limit: Int,
                            budget: ContextInputBudget?): List<Pair<ToolCall, ToolResult>> {
     var remaining = if (budget == null) limit else minOf(limit, budget.maxChars / 2)
-    if (values.sumOf { it.second.text.length } <= remaining) return values
+    if (values.sumOf { it.second.text.length.toLong() } <= remaining.toLong()) return values
+    // Обязательные пакеты не сокращаются даже при первом ограничении результата.
+    remaining = (remaining.toLong() - values.filter { it.second.keep }.sumOf { it.second.text.length.toLong() }).coerceAtLeast(0).toInt()
     val output = values.toMutableList()
-    val order = values.indices.sortedBy { values[it].second.text.length }
+    val order = values.indices.filterNot { values[it].second.keep }.sortedBy { values[it].second.text.length }
     for ((rank, index) in order.withIndex()) {
         val (call, result) = values[index]
-        val part = result.excerpt(remaining / (values.size - rank))
+        val part = result.excerpt(remaining / (order.size - rank))
         output[index] = call to part
         remaining -= part.text.length
     }

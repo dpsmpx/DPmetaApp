@@ -17,7 +17,8 @@ import com.dpsmpx.dpai.files.TextFile
 
 /** Проектные инструменты API без сети и Android (D-214). Записи инъецируются общей защитой проекта. */
 class ApiProjectFiles(source: FileTree,
-    private val write: (String, String?, String) -> Outcome<Unit>, private val delete: (String, String) -> Outcome<Unit>) {
+    private val write: (String, String?, String) -> Outcome<Unit>, private val delete: (String, String) -> Outcome<Unit>,
+    private val pageChars: Int = 18_000) {
     private val tree = object : FileTree by source {
         override fun list(dir: String) = when (val r = source.list(dir)) {
             is Outcome.Failure -> r
@@ -45,7 +46,7 @@ class ApiProjectFiles(source: FileTree,
             "read_file" -> {
                 if (path.isEmpty()) return invalid()
                 val offset = (input["offset"] as? JsonNumber)?.toLongExact() ?: 0
-                when (val r = ApiTextPage.read(tree, path, offset)) { is Outcome.Failure -> r; is Outcome.Success -> encoded(r.value) }
+                when (val r = ApiTextPage.read(tree, path, offset, pageChars = pageChars)) { is Outcome.Failure -> r; is Outcome.Success -> encoded(r.value) }
             }
             "write_file" -> {
                 if (path.isEmpty()) return invalid()

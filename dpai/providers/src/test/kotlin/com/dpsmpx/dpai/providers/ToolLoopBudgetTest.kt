@@ -4,6 +4,7 @@ import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.serialization.JsonObject
 import com.dpsmpx.dpai.core.serialization.JsonString
+import com.dpsmpx.dpai.core.serialization.JsonValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -96,5 +97,64 @@ class ToolLoopBudgetTest {
         assertEquals(0, requests)
         assertEquals(true, request.copy(inputBudget = null).checkContext(body).isSuccess)
         assertEquals(1, requests)
+    }
+
+    private fun budgeted(limit: Int, rounds: Int, result: (Int) -> ToolResult, sizes: MutableList<Int>,
+                         messages: MutableList<JsonValue> = mutableListOf(), input: (Int) -> String = { it.toString() }): Outcome<ChatReply> {
+        var sent = 0
+        var executed = 0
+        return ToolLoop.run(messages, listOf(ToolSpec("check", "check", JsonObject.of())), Cancel(), {},
+            turn = { history ->
+                val size = history.sumOf { (it as JsonString).value.length }
+                if (size > limit) Outcome.failure(DiagCode.CONTEXT_BUDGET_EXCEEDED, "over") else {
+                    sizes += size
+                    val number = sent++
+                    Outcome.success(ToolLoop.Round("", StopKind.END, null, null, null, JsonString(""),
+                        listOf(ToolCall("call-$number", "check", JsonObject.of("n" to JsonString(input(number))))), number < rounds))
+                }
+            },
+            results = { values -> JsonString(values.joinToString("") { it.second.text }) },
+            execute = { result(executed++) })
+    }
+
+    @Test
+    fun overflowRemovesOldResultsThenShortensTheLatestInsteadOfStopping() {
+        val sizes = mutableListOf<Int>()
+        val messages = mutableListOf<JsonValue>()
+        val digest = "a1".repeat(32)
+        val answer = budgeted(3000, 3, { ToolResult("sha256=$digest " + "x".repeat(5000)) }, sizes, messages)
+        assertTrue(answer.isSuccess)
+        assertEquals(4, sizes.size)
+        assertTrue(sizes.all { it <= 3000 })
+        val texts = messages.map { (it as JsonString).value }
+        assertTrue(texts.any { "Итог убран из запроса" in it })
+        assertTrue("неполный вывод" in texts.last())
+        assertTrue(texts.none { digest in it })
+    }
+
+    @Test
+    fun initialRoundBudgetKeepsRulesAndHidesDigestFromPartialOutput() {
+        val digest = "a1".repeat(32)
+        val rules = ToolResult("rule ".repeat(1000), keep = true)
+        val file = ToolResult("sha256=$digest " + "x".repeat(10000))
+        val pairs = listOf(ToolCall("rules", "check", JsonObject.of()) to rules,
+            ToolCall("file", "check", JsonObject.of()) to file)
+        val bounded = budgetResults(pairs, 32768, ContextInputBudget(12_000, 6_000))
+        assertEquals(rules, bounded.first().second)
+        assertTrue("неполный вывод" in bounded.last().second.text)
+        assertTrue(digest !in bounded.last().second.text)
+        assertEquals(rules, rules.excerpt(32))
+    }
+
+    @Test
+    fun keptContextIsNeverShortened() {
+        val answer = budgeted(3000, 1, { ToolResult("rules ".repeat(1000), keep = true) }, mutableListOf())
+        assertEquals(DiagCode.CONTEXT_BUDGET_EXCEEDED, answer.errors.single().code)
+    }
+
+    @Test
+    fun rereadingRemovedResultsForeverStops() {
+        val answer = budgeted(1500, 100, { ToolResult("y".repeat(1000)) }, mutableListOf(), input = { "same" })
+        assertEquals(DiagCode.LOOP_DETECTED, answer.errors.single().code)
     }
 }

@@ -64,7 +64,9 @@ data class ToolSpec(val name: String, val description: String, val inputSchema: 
 data class ToolCall(val id: String, val name: String, val input: JsonObject)
 
 /** Итог инструмента — текст для модели; [isError] — инструмент не выполнен, текст — причина. */
-data class ToolResult(val text: String, val isError: Boolean = false, val exitCode: Long? = null)
+data class ToolResult(val text: String, val isError: Boolean = false, val exitCode: Long? = null,
+    /** Пакет обязательного контекста: при нехватке бюджета не сворачивается (D-230). */
+    val keep: Boolean = false)
 
 /**
  * Провайдер, умеющий ходить с инструментами (D-118): модель просит данные, приложение
