@@ -165,7 +165,7 @@ internal fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile
         choosingAccess = false
         when {
             pending != null || queueUnreadable -> note = "Сначала верните сообщение из очереди в черновик"
-            attachments.reading || attachments.files.any { it.projectRevision != null } ->
+            attachments.reading || attachments.hasProjectFiles ->
                 note = "Перед сменой проекта завершите чтение и уберите из черновика файлы прежнего проекта"
             else -> pickingTarget = true
         }

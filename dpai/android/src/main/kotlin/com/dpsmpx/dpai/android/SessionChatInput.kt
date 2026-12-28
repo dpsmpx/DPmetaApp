@@ -53,12 +53,29 @@ internal fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: andro
     val restored by Drafts.chatRestored.collectAsState()
     var text by remember(draftKey, restored) { mutableStateOf(Drafts.get(draftKey).orEmpty()) }
     val app = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    var contextProject by remember(screen.session) { mutableStateOf<com.dpsmpx.dpai.ui.ProjectEntry?>(null) }
+    var choosingContext by remember(screen.session) { mutableStateOf(false) }
+    val source = contextProject
     val attachments = rememberChatAttachments(screen.session.value, com.dpsmpx.dpai.notifications.UserRequest.MAX_TEXT,
-        screen.task?.let { task -> { ChatProjectFiles.session(app, model, screen.session, task) } }, allowProjectReferences = true,
+        screen.task?.let { task -> {
+            if (source == null) ChatProjectFiles.session(app, model, screen.session, task)
+            else ChatProjectFiles.api(app, source.project).then { place ->
+                if (place.project == source) Outcome.success(place)
+                else Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.STATE_CONFLICT, "проект изменился, выберите заново")
+            }
+        } }, allowProjectReferences = true, snapshotOnly = source != null,
         session = screen, agentModel = model,
         copyDevice = screen.task?.let { task -> { place, file, existing, cancelled ->
             place.importDevice(app, model, screen.session, task, file, existing, cancelled)
         } })
+    if (choosingContext) {
+        val controller = Controller.get(app.filesDir)
+        ChatTargetPicker(controller, source ?: controller.projects().projects.firstOrNull { it.project == screen.project },
+            onPick = { project ->
+                choosingContext = false
+                if (!attachments.hasProjectFiles && !attachments.reading) contextProject = project.takeUnless { it.project == screen.project }
+            }, onDismiss = { choosingContext = false }, registeredOnly = true)
+    }
     var modelName by remember(screen.session) { mutableStateOf("") }
     var effort by remember(screen.session) { mutableStateOf("") }
     var params by remember(screen.session) { mutableStateOf(false) }
@@ -250,6 +267,8 @@ internal fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: andro
         )
     }
     Column {
+        if (source != null) TextButton(enabled = !busy && !attachments.reading && !attachments.hasProjectFiles,
+            onClick = { contextProject = null }) { Text("Только снимки из ${source.root} · вернуть проект задачи") }
         (attachments.error ?: status)?.let { DiagnosticText(it, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
         com.dpsmpx.dpai.chatui.ChatComposer(
             voiceKey = draftKey,
@@ -269,6 +288,8 @@ internal fun ChatInput(screen: SessionScreen, model: DemoModel, maxHeight: andro
                     if (screen.task != null) TextButton(enabled = !busy, onClick = { showQueueArchives = true }) {
                         Text(stringResource(R.string.cli_queue_archives))
                     }
+                    if (screen.task != null) TextButton(enabled = !busy && !attachments.reading && !attachments.hasProjectFiles,
+                        onClick = { choosingContext = true }) { Text("Проект для вложений") }
                     val tunable = com.dpsmpx.dpai.ui.ExecutorOptions.models(screen.executor).isNotEmpty() || com.dpsmpx.dpai.ui.ExecutorOptions.efforts(screen.executor).isNotEmpty()
                     if (tunable) TextButton(onClick = { params = true }) { Text("Модель и усилие") }
                     if (fresh) TextButton(enabled = !busy && !attachments.reading && !screen.queueUnavailable, onClick = { submit(true) }) { Text("Свежая сессия") }

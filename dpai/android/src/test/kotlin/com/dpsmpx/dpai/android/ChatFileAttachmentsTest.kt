@@ -87,6 +87,16 @@ class ChatFileAttachmentsTest {
         val draft = ChatFileAttachments(2000)
         val pdf = com.dpsmpx.dpai.providers.ChatPdf.fromBytes("report.pdf", 1, "%PDF-1.7".toByteArray()).valueOrNull()!!
         draft.addPdf(Outcome.success(pdf.fromProject(place.revision)))
+        assertTrue(draft.hasProjectFiles)
+        val snapshot = ChatFileAttachments(2000)
+        snapshot.snapshotOnly = true
+        snapshot.resolve = { Outcome.success(place) }
+        snapshot.add(Outcome.success(ChatFileAttachments.Entry("readme", "текст", place.revision)))
+        val submission = snapshot.cliSubmission("прочитай") { _, _ -> error("нет ссылок") }.valueOrNull()!!
+        assertEquals(null, submission.binding)
+        assertTrue(submission.text.contains("текст"))
+        snapshot.add(Outcome.success(cliFileReference(place, "app.kt", 30)))
+        assertIs<Outcome.Failure>(snapshot.cliSubmission("тест") { _, _ -> error("запрещено") })
         assertIs<Outcome.Success<*>>(draft.message("") { Outcome.success(place) })
         assertIs<Outcome.Failure>(draft.message("") { Outcome.success(place.copy(location = location.copy(path = "/root/other"))) })
         val restricted = place.copy(profile = ContextProfile(mode = ContextMode.MINIMAL, roots = listOf("src")))

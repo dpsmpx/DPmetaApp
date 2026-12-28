@@ -64,6 +64,9 @@ internal class ChatFileAttachments(private val limit: Int) {
     var pdfs by mutableStateOf<List<ChatPdf>>(emptyList())
         private set
     var error by mutableStateOf<String?>(null)
+    val hasProjectFiles: Boolean get() = files.any { it.projectRevision != null } ||
+        images.any { it.projectRevision != null } || pdfs.any { it.projectRevision != null }
+    var snapshotOnly = false
     var reading by mutableStateOf(false)
     var pick: () -> Unit = {}
     var resolve: (() -> Outcome<ChatProjectFiles>)? = null
@@ -76,6 +79,8 @@ internal class ChatFileAttachments(private val limit: Int) {
     /** Ссылки передаются отдельно от текста: очередь и handoff сохраняют привязку, не абсолютные пути. */
     fun cliSubmission(text: String, verify: (ChatProjectFiles, List<Entry>) -> Outcome<Unit>): Outcome<CliSubmission> {
         val references = files.filter(Entry::reference)
+        if (snapshotOnly && references.isNotEmpty())
+            return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "для другого проекта можно приложить только снимки файлов")
         val checked = buildMessage(text, resolve, verify, includeReferences = false)
         return checked.then { message ->
             if (references.isEmpty()) Outcome.success(CliSubmission(message, null))
@@ -203,12 +208,13 @@ internal fun chatQuestion(text: String, images: List<ChatImage>, pdfs: List<Chat
 @Composable
 internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: (() -> Outcome<ChatProjectFiles>)? = null,
                                     imageTypes: Set<String> = emptySet(), allowPdf: Boolean = false,
-                                    allowProjectReferences: Boolean = false,
+                                    allowProjectReferences: Boolean = false, snapshotOnly: Boolean = false,
                                     agentModel: DemoModel? = null,
                                     session: com.dpsmpx.dpai.ui.SessionScreen? = null,
                                     copyDevice: ((ChatProjectFiles, CliImportFile, List<ChatFileAttachments.Entry>, () -> Boolean) -> Outcome<ChatFileAttachments.Entry>)? = null): ChatFileAttachments {
     val state = remember(key, limit) { ChatFileAttachments(limit) }
     state.resolve = resolveProject
+    state.snapshotOnly = snapshotOnly
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val maxFiles = pluralStringResource(R.plurals.chat_attachment_max_files, ChatAttachments.MAX_FILES, ChatAttachments.MAX_FILES)
@@ -277,16 +283,16 @@ internal fun rememberChatAttachments(key: String, limit: Int, resolveProject: ((
     }
     state.pick = { if (resolveProject == null && imageTypes.isEmpty() && !allowPdf) device() else chooseSource = true }
     if (chooseSource) ChatAttachmentSource(
-        onAgent = resolveProject?.let { { chooseSource = false; chooseAgent = true } },
+        onAgent = resolveProject?.takeUnless { snapshotOnly }?.let { { chooseSource = false; chooseAgent = true } },
         onProject = resolveProject?.let { { chooseSource = false; chooseProject = true } },
         onDevice = { chooseSource = false; device() },
         onDismiss = { chooseSource = false },
         onImage = if (imageTypes.isNotEmpty()) ({ chooseSource = false; launcher.launch(pickerTypes.toTypedArray()) }) else null,
         onPdf = if (allowPdf) ({ chooseSource = false; launcher.launch(arrayOf(ChatPdf.MEDIA_TYPE)) }) else null,
-        onCopyDevice = copyDevice?.let { { chooseSource = false; pickImport() } },
+        onCopyDevice = copyDevice?.takeUnless { snapshotOnly }?.let { { chooseSource = false; pickImport() } },
     )
     if (chooseAgent) AgentBookDialog(state, agentModel, key, session) { chooseAgent = false }
-    if (chooseProject) ChatProjectPicker(state, allowProjectReferences, reader, maxFiles, onClose = { chooseProject = false })
+    if (chooseProject) ChatProjectPicker(state, allowProjectReferences && !snapshotOnly, reader, maxFiles, onClose = { chooseProject = false })
     return state
 }
 
@@ -455,7 +461,12 @@ private fun ChatProjectPicker(state: ChatFileAttachments, allowReferences: Boole
                                     val picked = if (asReferences) projectFileReference(target, tree, path).map { ChatSnapshot.Text(it) }
                                         else reader.readProject(tree, path, revision)
                                     withContext(Dispatchers.Main) {
-                                        state.accept(picked, maxFiles)?.let { errors += "$path: $it" }
+                                        val named = if (state.snapshotOnly) picked.map { item ->
+                                            if (item is ChatSnapshot.Text) ChatSnapshot.Text(item.value.copy(
+                                                name = "Снимок другого проекта ${FileNames.name(target.root.trimEnd('/'))}/${item.value.name}"))
+                                            else item
+                                        } else picked
+                                        state.accept(named, maxFiles)?.let { errors += "$path: $it" }
                                     }
                                 }
                                 Outcome.success(errors)

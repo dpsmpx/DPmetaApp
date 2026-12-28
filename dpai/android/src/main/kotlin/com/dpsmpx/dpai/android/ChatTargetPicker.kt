@@ -31,7 +31,8 @@ import com.dpsmpx.dpai.ui.ProjectEntry
 
 /** Подключение к проекту прямо из чата (D-219): существующий target или штатные мастера создания. */
 @Composable
-internal fun ChatTargetPicker(controller: Controller, selected: ProjectEntry?, onPick: (ProjectEntry) -> Unit, onDismiss: () -> Unit) {
+internal fun ChatTargetPicker(controller: Controller, selected: ProjectEntry?, onPick: (ProjectEntry) -> Unit, onDismiss: () -> Unit,
+                              registeredOnly: Boolean = false) {
     var targets by remember { mutableStateOf(controller.targets()) }
     var projects by remember { mutableStateOf(controller.projects().projects) }
     var target by remember { mutableStateOf<com.dpsmpx.dpai.core.ids.ExecutionTargetId?>(null) }
@@ -41,7 +42,7 @@ internal fun ChatTargetPicker(controller: Controller, selected: ProjectEntry?, o
     var clones by remember { mutableStateOf<List<ApiProjectRuntime.Choice>>(emptyList()) }
     var note by remember { mutableStateOf<String?>(null) }
     var preparing by remember { mutableStateOf(false) }
-    LaunchedEffect(projects, targets) {
+    if (!registeredOnly) LaunchedEffect(projects, targets) {
         when (val r = withContext(Dispatchers.IO) { ApiProjectRuntime.choices(context) }) {
             is Outcome.Success -> clones = r.value.filter { it.project == null }
             is Outcome.Failure -> note = r.diagnostics.first().message
@@ -69,7 +70,8 @@ internal fun ChatTargetPicker(controller: Controller, selected: ProjectEntry?, o
             title = { Text("Проект и target чата") },
             text = {
                 Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("История остаётся в чате. Полный доступ на новый проект не переносится.", style = MaterialTheme.typography.bodySmall)
+                    Text(if (registeredOnly) "Выберите источник снимков для скрепки. Команды останутся в проекте задачи."
+                        else "История остаётся в чате. Полный доступ на новый проект не переносится.", style = MaterialTheme.typography.bodySmall)
                     OutlinedTextField(query, { query = it }, singleLine = true, enabled = !preparing,
                         label = { Text("Название, путь или ветка") }, modifier = Modifier.fillMaxWidth())
                     fun matches(root: String, branch: String) = root.contains(query.trim(), true) || branch.contains(query.trim(), true)
@@ -97,16 +99,17 @@ internal fun ChatTargetPicker(controller: Controller, selected: ProjectEntry?, o
                     for (t in targets.sortedByDescending { it.id == selected?.target }) {
                         val group = rows.filter { it.target == t.id }
                         if (group.isEmpty() && query.isNotBlank()) continue
-                        FilterChip(selected = chosen?.id == t.id, enabled = !preparing, onClick = { target = t.id },
+                        if (registeredOnly) Text(t.label, style = MaterialTheme.typography.titleSmall)
+                        else FilterChip(selected = chosen?.id == t.id, enabled = !preparing, onClick = { target = t.id },
                             label = { Text(t.label + if (t.inApp) " · Linux" else " · SSH") })
                         for (project in group) ProjectChoice(project.root, project.integrationBranch,
                             selected?.project == project.project, !preparing) { onPick(project) }
-                        if (chosen?.id == t.id) TextButton(enabled = !preparing, onClick = { newProject = true }) { Text("Новый проект на ${t.label}") }
+                        if (!registeredOnly && chosen?.id == t.id) TextButton(enabled = !preparing, onClick = { newProject = true }) { Text("Новый проект на ${t.label}") }
                     }
                     note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
             },
-            confirmButton = { TextButton(enabled = !preparing, onClick = { newTarget = true }) { Text("Новый target") } },
+            confirmButton = { if (!registeredOnly) TextButton(enabled = !preparing, onClick = { newTarget = true }) { Text("Новый target") } },
             dismissButton = { TextButton(enabled = !preparing, onClick = onDismiss) { Text("Закрыть") } },
         )
     }
