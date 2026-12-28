@@ -1,7 +1,13 @@
 #!/bin/bash
 if [[ "${GITHUB_ACTIONS:-}" == true && "${1:-}" == full ]]; then
-    docker run --rm alpine:3.24 sh -ec '
-      for arch in aarch64 x86_64; do
+    mkdir -p "$RUNNER_TEMP/armkeys"
+    arm=$(docker create --platform linux/arm64 alpine:3.24)
+    docker cp "$arm:/etc/apk/keys/." "$RUNNER_TEMP/armkeys/"
+    docker rm "$arm"
+    docker run --rm -v "$RUNNER_TEMP/armkeys:/armkeys:ro" alpine:3.24 sh -ec '
+      cp /armkeys/*.pub /etc/apk/keys/
+      ls /etc/apk/keys/
+      for arch in x86_64 aarch64; do
         mkdir "/tmp/$arch"; cd "/tmp/$arch"
         apk --arch "$arch" --no-cache fetch talloc-dev talloc-static musl-dev linux-headers bsd-compat-headers
         echo "Signed index $arch"
