@@ -4,7 +4,7 @@ if [[ "${GITHUB_ACTIONS:-}" == true && "${1:-}" == full ]]; then
     arm=$(docker create --platform linux/arm64 alpine:3.24)
     docker cp "$arm:/etc/apk/keys/." "$RUNNER_TEMP/armkeys/"
     docker rm "$arm"
-    docker run --rm -v "$RUNNER_TEMP/armkeys:/armkeys:ro" alpine:3.24 sh -ec '
+    docker run --platform linux/amd64 --pull=always --rm -v "$RUNNER_TEMP/armkeys:/armkeys:ro" alpine:3.24 sh -ec '
       cp /armkeys/*.pub /etc/apk/keys/
       ls /etc/apk/keys/
       for arch in x86_64 aarch64; do
