@@ -92,9 +92,9 @@ class ChatFileAttachmentsTest {
         snapshot.snapshotOnly = true
         snapshot.resolve = { Outcome.success(place) }
         snapshot.add(Outcome.success(ChatFileAttachments.Entry("readme", "текст", place.revision)))
-        val submission = snapshot.cliSubmission("прочитай") { _, _ -> error("нет ссылок") }.valueOrNull()!!
-        assertEquals(null, submission.binding)
-        assertTrue(submission.text.contains("текст"))
+        val snapshotSubmission = snapshot.cliSubmission("прочитай") { _, _ -> error("нет ссылок") }.valueOrNull()!!
+        assertEquals(null, snapshotSubmission.binding)
+        assertTrue(snapshotSubmission.text.contains("текст"))
         snapshot.add(Outcome.success(cliFileReference(place, "app.kt", 30)))
         assertIs<Outcome.Failure>(snapshot.cliSubmission("тест") { _, _ -> error("запрещено") })
         assertIs<Outcome.Success<*>>(draft.message("") { Outcome.success(place) })
