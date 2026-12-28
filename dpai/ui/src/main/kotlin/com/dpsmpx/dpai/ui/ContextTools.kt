@@ -21,12 +21,12 @@ import com.dpsmpx.dpai.execution.target.TargetPlatform
 object ContextTools {
     private fun field(name: String, title: String, required: Boolean = false, size: Int = 1000) =
         AutomationParameter(name, title, emptyList(), text = true, required = required, maxLength = size)
-    private val objective = field("objective", "Цель задачи", true, 16_000)
-    private val paths = field("paths", "Пути как JSON-массив", size = 20_000)
+    private val objective = field("objective", "Цель задачи", true, AutomationParameter.limit("context.task", "objective"))
+    private val paths = field("paths", "Пути как JSON-массив", size = AutomationParameter.limit("context.task", "paths"))
     private val symbol = listOf(field("path", "Сохранённый файл", true), field("sha256", "SHA-256 файла", true, 64),
         field("line", "Строка с 1", size = 8), field("column", "Столбец UTF-16 с 1", size = 8))
     private val definitions = listOf(
-        Triple("task", "Контекст задачи", listOf(objective, paths, field("acceptance", "Критерии приёмки", size = 8000), field("related", "Связанные задачи", size = 4000))),
+        Triple("task", "Контекст задачи", listOf(objective, paths, field("acceptance", "Критерии приёмки", size = AutomationParameter.limit("context.task", "acceptance")), field("related", "Связанные задачи", size = 4000))),
         Triple("symbol", "Контекст символа", symbol),
         Triple("interfaces", "Связанные определения LSP", symbol),
         Triple("constraints", "Правила и ограничения архитектуры", listOf(paths)),

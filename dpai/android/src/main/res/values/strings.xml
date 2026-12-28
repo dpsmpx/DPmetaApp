@@ -232,6 +232,8 @@
     <string name="chat_full_access_cancel">Отмена</string>
     <string name="chat_full_access_failed">Не удалось включить режим: проект или target изменился либо запись недоступна.</string>
     <string name="chat_project_access">Проект и доступ</string>
+    <string name="chat_attach_project">Подключить проект</string>
+    <string name="chat_switch_project">Сменить проект</string>
     <string name="chat_project_access_summary">Проект и доступ · %1$s</string>
     <string name="chat_access_text">Только чат</string>
     <string name="chat_access_read">Чтение файлов</string>

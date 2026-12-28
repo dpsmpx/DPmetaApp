@@ -66,7 +66,7 @@ object AutomationApi {
             if (o.fields.keys != setOf("name", "value")) return invalid()
             val name = (o["name"] as? JsonString)?.value ?: return invalid()
             val text = o["value"] as? JsonString ?: return invalid()
-            if (name in values || name.length > 64 || text.value.length > 4096) return invalid()
+            if (name in values || name.length > 64 || text.value.length > AutomationParameter.limit(id, name)) return invalid()
             values[name] = text
         }
         return Outcome.success(Call(id, revision, JsonObject(values)))

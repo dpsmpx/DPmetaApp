@@ -39,6 +39,7 @@ import com.dpsmpx.dpai.ui.EnvironmentAutomations
 import com.dpsmpx.dpai.ui.ProjectProfileDefaults
 import com.dpsmpx.dpai.ui.ProjectNeeds
 import com.dpsmpx.dpai.ui.EnvironmentPlan
+import com.dpsmpx.dpai.ui.ProjectCommand
 import com.dpsmpx.dpai.ui.AutomationPlan
 import com.dpsmpx.dpai.ui.DependencyAutomations
 import com.dpsmpx.dpai.ui.ToolchainDoctor
@@ -61,7 +62,7 @@ import kotlin.time.Duration.Companion.seconds
 /** Связь API-чата с существующей файловой системой и защитой проекта, без второго планировщика (D-214). */
 internal object ApiProjectRuntime {
     internal fun isCommand(call: ToolCall): Boolean =
-        call.name == "run_automation" && (call.input["id"] as? JsonString)?.value == "environment.command"
+        call.name == ProjectCommand.TOOL || call.name == "run_automation" && (call.input["id"] as? JsonString)?.value == ProjectCommand.ID
 
     val changed = kotlinx.coroutines.flow.MutableStateFlow(0)
     data class Choice(val key: String, val title: String, val root: String, val branch: String, val project: ProjectId? = null)
@@ -277,10 +278,11 @@ internal object ApiProjectRuntime {
             { path, sha, text -> model.workspaceChange(project, location) { if (current() is Outcome.Failure || !contextProfile.allowed(path)) Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "область контекста изменилась или путь вне области") else it.write(project.project.value, location.key, tree, path, sha, text) } },
             { path, sha -> model.workspaceChange(project, location) { if (current() is Outcome.Failure || !contextProfile.allowed(path)) Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "область контекста изменилась или путь вне области") else it.delete(project.project.value, location.key, tree, path, sha) } },
             pageChars = (contextProfile.maxChars / 8).coerceIn(4_000, 18_000))
+        private val shellAllowed = inApp && chatAccess?.commands == true && !restrictedTool(ProjectCommand.ID)
         val tools: List<ToolSpec> = (ApiProjectFiles.tools().map { ToolSpec(it.first, it.second, it.third) } + ToolSpec("run_profile",
             "Запустить CHECK или BUILD выбранного проекта через штатные профили; получить настоящий итог и вывод. Не публикует и не выполняет произвольный shell.",
             JsonObject.of("type" to JsonString("object"), "properties" to JsonObject.of("kind" to JsonObject.of("type" to JsonString("string"), "enum" to JsonArray(listOf(JsonString("CHECK"), JsonString("BUILD"))))), "required" to JsonArray(listOf(JsonString("kind"))))) +
-            (com.dpsmpx.dpai.ui.ContextTools.tools() + AutomationApi.tools() + com.dpsmpx.dpai.automation.WorkflowApi.tools()).map { ToolSpec(it.first, it.second, it.third) })
+            (listOfNotNull(ProjectCommand.tool().takeIf { shellAllowed }) + com.dpsmpx.dpai.ui.ContextTools.tools() + AutomationApi.tools() + com.dpsmpx.dpai.automation.WorkflowApi.tools()).map { ToolSpec(it.first, it.second, it.third) })
             .filter { chatAccess?.tool(it.name) != false }
 
         data class Snapshot(val catalog: AutomationCatalog, val profiles: Map<ManualProfileKind, ManualProfile?>,
@@ -394,7 +396,28 @@ internal object ApiProjectRuntime {
                 "context.symbol", "context.interfaces" -> if (contextProfile.restricted) Outcome.failure(DiagCode.UNSUPPORTED, "LSP может вернуть данные за пределами области; откройте файл через read_file")
                     else development("development.symbol", values + ("operation" to if (id == "context.symbol") "symbols" else "definition"), cancel, catalog)
                 "context.history" -> if (contextProfile.restricted) Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "сообщения Git могут содержать данные вне области")
-                    else { incompleteEvidence = true; model.contextGitHistory(project, location) }
+                    else {
+                        incompleteEvidence = true
+                        if (chatAccess == ApiChatAccess.CONFIRM || chatAccess == ApiChatAccess.AUTOMATIC) {
+                            val entry = catalog.byId(id) ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "история Git недоступна")
+                            val args = when (val r = com.dpsmpx.dpai.git.GitCommands(com.dpsmpx.dpai.security.ApprovalLedger())
+                                .argv(com.dpsmpx.dpai.git.GitOp.LOG, location.path, now = Clock.SYSTEM.now())) {
+                                is Outcome.Failure -> return r
+                                is Outcome.Success -> r.value
+                            }
+                            val plan = AutomationPlan(id, entry.title, ActionLevel.REVERSIBLE,
+                                ManualProfile(ManualProfileKind.CHECK, listOf(com.dpsmpx.dpai.ui.ManualStep(entry.title, args, 20))),
+                                snapshot = false, scope = AutomationPlan.Scope.PROJECT)
+                            val grant = when (val r = approval(plan, entry.revision, cancel)) {
+                                is Outcome.Failure -> return r
+                                is Outcome.Success -> r.value ?: return Outcome.failure(DiagCode.APPROVAL_REQUIRED, "подтвердите чтение истории Git")
+                            }
+                            (grant.consume(plan.proposal(project, entry.revision)) as? Outcome.Failure)?.let { return it }
+                            (current() as? Outcome.Failure)?.let { return it }
+                            if (cancel.cancelled) return Outcome.failure(DiagCode.CANCELLED_BY_USER, "чтение истории отменено")
+                        }
+                        model.contextGitHistory(project, location)
+                    }
                 "context.evidence" -> if (contextProfile.restricted) Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "история команд может содержать данные вне области; укажите разрешённый отчёт")
                     else development("development.history", emptyMap(), cancel, catalog)
                 else -> {
@@ -592,6 +615,13 @@ internal object ApiProjectRuntime {
                 "projectNeeds" to JsonString(Redactor.STANDARD.redact(ProjectNeeds.text(check)).take(6000))))
         }
 
+        private fun invokeCurrent(id: String, parameters: JsonObject, cancel: Cancel): Outcome<String> {
+            val snapshot = when (val r = catalog()) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
+            val entry = snapshot.catalog.byId(id)
+                ?: return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "инструмент недоступен в текущем проекте и режиме", id)
+            return invokeAutomation(id, entry.revision, parameters, cancel).mapJson()
+        }
+
         fun system(): String = buildString {
             val fullAccessEnabled = approvalOwner?.let { ModelsStore.fullAccessFor(it, project, targetSnapshot) } == true
             append("Ты работаешь над выбранным проектом ${project.root}, ветка ${project.integrationBranch}. Используй только выданные инструменты. ")
@@ -606,7 +636,8 @@ internal object ApiProjectRuntime {
                 ApiChatAccess.AUTOMATIC -> "Без подтверждения доступны только встроенные пробы версий Git и Python. Остальные команды требуют подтверждения.\n"
                 ApiChatAccess.FULL -> "Делегирование проверяет штатный брокер.\n"
             })
-            if (chatAccess?.commands != false) {
+            if (shellAllowed) append("У тебя есть инструмент run_command в корне проекта. Для локального состояния используй argv=[\"git\",\"status\",\"-sb\"]; get_change_history показывает только локальную историю. Удалённые данные проверяй отдельной командой при наличии сети и авторизации. Не запрашивай секреты.\n")
+            if (chatAccess?.commands != false && inApp && !contextProfile.restricted) {
                 append("Окружение: environment.inspect читает только базу пакетов; declaredNeedsSatisfied не означает, что инструменты запускаются. runtimeStatus=UNKNOWN и jvmStatus=NOT_PROBED — это отсутствие проверки, а не успех. Перед Gradle/Android-сборкой вызови environment.probe для java/jdk; для других стеков — project или all. Настрой окружение через environment.apk.add/fix/repair, environment.android_sdk или environment.command. ")
                 append(if (fullAccessEnabled) "Человек включил полный доступ для этого чата: штатный брокер пропускает разрешённые действия без повторных окон, пока режим не отозван; модель не может включать его сама. Лицензия SDK остаётся отдельным действием человека. " else "Изменения ждут подтверждения человека прямо в приложении; не отправляй его вручную вводить команды. ")
                 append("Не повторяй отклонённый план.\n")
@@ -643,15 +674,13 @@ internal object ApiProjectRuntime {
             val result = when (call.name) {
                 in com.dpsmpx.dpai.ui.ContextTools.aliases -> when (val request = com.dpsmpx.dpai.ui.ContextTools.request(call.name, call.input)) {
                     is Outcome.Failure -> request
-                    is Outcome.Success -> when (val snap = catalog()) {
-                        is Outcome.Failure -> snap
-                        is Outcome.Success -> {
-                            val id = request.value.first
-                            val values = JsonObject(request.value.second.mapValues { JsonString(it.value) })
-                            invokeAutomation(id, snap.value.catalog.byId(id)!!.revision, values, cancel).mapJson()
-                        }
-                    }
+                    is Outcome.Success -> invokeCurrent(request.value.first, JsonObject(request.value.second.mapValues { JsonString(it.value) }), cancel)
                 }
+                ProjectCommand.TOOL -> if (!shellAllowed) Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "для команды нужен Linux приложения и доступ к командам всего проекта")
+                    else when (val request = ProjectCommand.parameters(call.input)) {
+                        is Outcome.Failure -> request
+                        is Outcome.Success -> invokeCurrent(ProjectCommand.ID, request.value, cancel)
+                    }
                 "list_workflows" -> {
                     when (val r = AutomationWorkflows.store(context, project.project).list()) {
                         is Outcome.Failure -> r.mapJson()
@@ -685,13 +714,7 @@ internal object ApiProjectRuntime {
                 "run_profile" -> {
                     val kind = (call.input["kind"] as? JsonString)?.value
                     if (call.input.fields.keys != setOf("kind") || kind !in setOf("CHECK", "BUILD")) Outcome.failure(DiagCode.VALUE_INVALID, "профиль — CHECK или BUILD")
-                    else when (val snapshot = catalog()) {
-                        is Outcome.Failure -> snapshot
-                        is Outcome.Success -> {
-                            val id = "manual.${kind!!.lowercase()}"
-                            invokeAutomation(id, snapshot.value.catalog.byId(id)!!.revision, JsonObject.of(), cancel).mapJson()
-                        }
-                    }
+                    else invokeCurrent("manual.${kind!!.lowercase()}", JsonObject.of(), cancel)
                 }
                 else -> model.workspaceAccess(project, location, write = false) { files.run(call.name, call.input) }
             }
@@ -715,7 +738,9 @@ internal object ApiProjectRuntime {
                     }
                     val details = com.dpsmpx.dpai.core.serialization.JsonParser().parse(result.value).valueOrNull() as? JsonObject
                     val status = details?.get("status")
-                    val failed = (call.name in setOf("run_automation", "run_profile") && status == JsonString("FAILED")) ||
+                    val automation = call.name in setOf("run_automation", "run_profile", ProjectCommand.TOOL) ||
+                        call.name in com.dpsmpx.dpai.ui.ContextTools.aliases
+                    val failed = (automation && status == JsonString("FAILED")) ||
                         (call.name == "run_workflow" && status != JsonString("PASSED"))
                     val exitCode = if (isCommand(call)) {
                         val proof = details?.get("evidence") as? JsonObject ?: details?.get("data") as? JsonObject

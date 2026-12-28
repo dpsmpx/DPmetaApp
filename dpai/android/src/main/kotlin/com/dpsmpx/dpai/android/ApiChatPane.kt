@@ -83,10 +83,10 @@ internal fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile
     val fullAccessScope = ModelsStore.chatFullAccessScope(c.id)
     LaunchedEffect(c.project, fullAccessScope) { access = ModelsStore.chatAccess(c.id) }
     if (pickingTarget) ChatTargetPicker(controller, projectForAccess, onPick = { project ->
-        note = ModelsStore.connectProject(c.id, project.project)
+        note = ModelsStore.connectProject(c.id, project)
+        pickingTarget = false
         if (note == null) {
             access = ModelsStore.chatAccess(c.id)
-            pickingTarget = false
             choosingAccess = true
         }
     }, onDismiss = { pickingTarget = false })
@@ -136,7 +136,7 @@ internal fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile
                                             com.dpsmpx.dpai.providers.ChatHandoff.prompt(c)
                                         when (val form = com.dpsmpx.dpai.ui.NewTaskForm.command(title, objective, key, executor = executor)) {
                                             is Outcome.Failure -> form
-                                            is Outcome.Success -> model.addTask(form.value.copy(earlierChatTokens = c.tokens))
+                                            is Outcome.Success -> model.addTask(form.value.copy(earlierChatTokens = c.tokens), projectForAccess)
                                         }
                                     }
                                 }
@@ -161,6 +161,15 @@ internal fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile
     val attachments = rememberChatAttachments(c.id.value, com.dpsmpx.dpai.providers.ChatBook.MAX_TEXT,
         c.project?.let { id -> { ChatProjectFiles.api(context.applicationContext, id) } }, imageTypes = imageTypes, allowPdf = allowPdf, agentModel = model.takeIf { live == null && pending == null && !queueUnreadable })
     var sending by remember(c.id.value) { mutableStateOf(false) }
+    fun pickProject() {
+        choosingAccess = false
+        when {
+            pending != null || queueUnreadable -> note = "Сначала верните сообщение из очереди в черновик"
+            attachments.reading || attachments.files.any { it.projectRevision != null } ->
+                note = "Перед сменой проекта завершите чтение и уберите из черновика файлы прежнего проекта"
+            else -> pickingTarget = true
+        }
+    }
     val list = rememberLazyListState()
     val count = c.entries.size + if (live != null) 1 else 0
     val accessFailed = stringResource(R.string.chat_access_failed)
@@ -168,7 +177,7 @@ internal fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile
         canChange = live == null && !sending,
         canChoosePolicy = fullAccessScope != null,
         canGrant = p != null && selectedModel == null,
-        onChooseProject = { choosingAccess = false; pickingTarget = true },
+        onChooseProject = { pickProject() },
         onChoose = { chosen ->
             if (chosen == ApiChatAccess.FULL) {
                 typedFullAccess = ""
@@ -225,11 +234,14 @@ internal fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile
     )
     Column(Modifier.fillMaxSize()) {
         com.dpsmpx.dpai.chatui.ChatHeader(
-            title = c.title.ifBlank { "Новый чат" }, subtitle = p?.let { listOfNotNull(it.name, currentModel?.takeIf(String::isNotBlank), effort).joinToString(" · ") } ?: "профиль удалён", onBack = onBack,
+            title = c.title.ifBlank { "Новый чат" }, subtitle = p?.let { listOfNotNull(fullAccessName, it.name, currentModel?.takeIf(String::isNotBlank), effort).joinToString(" · ") } ?: "профиль удалён", onBack = onBack,
             conversation = c.id.value,
             controls = { close ->
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = { close(); choosingAccess = true }) {
+                    TextButton(enabled = live == null && !sending, onClick = { close(); pickProject() }) {
+                        Text(stringResource(if (c.project == null) R.string.chat_attach_project else R.string.chat_switch_project))
+                    }
+                    if (c.project != null) TextButton(onClick = { close(); choosingAccess = true }) {
                         Text(stringResource(R.string.chat_project_access_summary, stringResource(access.label())))
                     }
                     TextButton(enabled = live == null, onClick = { close(); choosingExecutor = true }) { Text("Исполнитель / контекст") }
@@ -237,7 +249,6 @@ internal fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile
                         Text(androidx.compose.ui.res.stringResource(R.string.chat_model_effort))
                     }
                 }
-                if (c.project == null) TextButton(onClick = { close(); ApiQuickStartRequests.request(profile = c.profile.value) }) { Text("Быстрая настройка API-проекта") }
                 if (c.project != null) FlowRow(Modifier.fillMaxWidth()) {
                     if (live != null && access.files) TextButton(onClick = {
                         close()

@@ -46,6 +46,8 @@ internal fun CliExecutorPicker(screen: SessionScreen, model: DemoModel, controll
     val profiles by ModelsStore.profiles.collectAsState()
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
+    var pickingProject by remember { mutableStateOf(false) }
+    var destination by remember { mutableStateOf<com.dpsmpx.dpai.ui.ProjectEntry?>(null) }
     var addingProfile by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -62,12 +64,22 @@ internal fun CliExecutorPicker(screen: SessionScreen, model: DemoModel, controll
         busy = true
         scope.launch {
             val chat = withContext(Dispatchers.IO) {
-                ModelsStore.importCliChat(profile.id, screen.project, screen.title ?: "Чат из CLI", messages, screen.executor.title, screen.chatTokens)
+                ModelsStore.importCliChat(profile.id, destination?.project ?: screen.project, screen.title ?: "Чат из CLI", messages, screen.executor.title, screen.chatTokens)
             }
             busy = false
             if (chat == null) note = "Не удалось сохранить переданный контекст"
             else onApiChat(chat.id.value)
         }
+    }
+
+    if (pickingProject) {
+        ChatTargetPicker(controller, destination ?: controller.projects().projects.firstOrNull { it.project == screen.project },
+            onPick = { project ->
+                destination = project.takeUnless { it.project == screen.project }
+                pickingProject = false
+                note = null
+            }, onDismiss = { pickingProject = false })
+        return
     }
 
     if (addingProfile) {
@@ -80,9 +92,43 @@ internal fun CliExecutorPicker(screen: SessionScreen, model: DemoModel, controll
         title = { Text("Исполнитель и контекст") },
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("CLI-исполнители продолжают эту задачу через штатный handoff. При выборе API будет создан отдельный разговор с историей, которую следующий провайдер получит только после вашего сообщения. Ключи и разрешения не передаются.", style = MaterialTheme.typography.bodySmall)
+                val selected = destination
+                TextButton(enabled = !busy, onClick = { pickingProject = true }) { Text(stringResource(R.string.chat_switch_project)) }
+                if (selected == null) {
+                    Text("CLI продолжит текущую задачу. Для другого проекта выберите его выше.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(selected.root + " · " + selected.integrationBranch, style = MaterialTheme.typography.titleSmall)
+                    Text("Кнопка «Новая задача» передаст до 32 последних реплик выбранному исполнителю. Исходная сессия останется в своём проекте.", style = MaterialTheme.typography.bodySmall)
+                }
+                Text("При выборе API создаётся чат с историей. Ключи и разрешения не передаются.", style = MaterialTheme.typography.bodySmall)
                 for (executor in Executor.entries) {
-                    TextButton(enabled = !busy && screen.task != null && executor in enabled, onClick = {
+                    if (selected != null) {
+                        val available = model.slotsOf(selected.target).any { !it.disabled && it.executor == executor }
+                        TextButton(enabled = !busy && available && screen.task != null, onClick = {
+                            busy = true
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    val key = IdGenerator(Clock.SYSTEM, RandomSource.secure()).next(IdKinds.OPERATION).value
+                                    val title = screen.title.orEmpty().ifBlank { "Продолжение чата" }.take(60)
+                                    val objective = "Продолжи работу в выбранном пользователем проекте. Сверь пути заново.\n" +
+                                        com.dpsmpx.dpai.providers.ChatHandoff.format(messages)
+                                    val form = com.dpsmpx.dpai.ui.NewTaskForm.command(title, objective, key, executor = executor)
+                                    when (form) {
+                                        is Outcome.Failure -> form
+                                        is Outcome.Success -> when (val choice = model.selectProject(selected.project)) {
+                                            is Outcome.Failure -> choice
+                                            is Outcome.Success -> model.addTask(form.value.copy(earlierChatTokens = screen.chatTokens), selected)
+                                        }
+                                    }
+                                }
+                                busy = false
+                                when (result) {
+                                    is Outcome.Failure -> note = result.diagnostics.first().message
+                                    is Outcome.Success -> { destination = null; note = "Задача создана в ${selected.root}. Откройте её в списке задач." }
+                                }
+                            }
+                        }) { Text("Новая задача · ${executor.title}" + if (available) "" else " · нет слота") }
+                    } else TextButton(enabled = !busy && screen.task != null && executor in enabled, onClick = {
                         val task = screen.task ?: return@TextButton
                         busy = true
                         scope.launch {

@@ -29,6 +29,16 @@ enum class AutomationInvocation { DIRECT, OPEN_UI }
 /** В первом пакете параметры — только варианты, уже заданные пользователем в профиле. */
 data class AutomationParameter(val name: String, val title: String, val choices: List<String>, val defaultValue: String? = null,
     val text: Boolean = false, val required: Boolean = false, val maxLength: Int = 4096) {
+    companion object {
+        // Увеличенные поля D-224 относятся только к пакетам контекста.
+        fun limit(id: String, name: String): Int = when {
+            name == "paths" && id in setOf("context.task", "context.constraints", "context.expand") -> 20_000
+            name == "objective" && id in setOf("context.task", "context.expand") -> 16_000
+            name == "acceptance" && id == "context.task" -> 8000
+            else -> 4096
+        }
+    }
+
     fun accepts(value: String): Boolean = value.length <= maxLength && '\u0000' !in value &&
         (if (text) !required || value.isNotBlank() else value in choices)
 }
@@ -149,7 +159,7 @@ class AutomationCatalog private constructor(val entries: List<AutomationDefiniti
                     e.platforms.isEmpty() || e.dependencies.size > 100 || e.parameters.size > 32 ||
                     e.parameters.map { it.name }.toSet().size != e.parameters.size ||
                     e.parameters.any { !PARAM.matches(it.name) || (it.choices.isEmpty() && !it.text) || (it.text && it.choices.isNotEmpty()) ||
-                        it.maxLength !in 1..4096 || it.choices.size > 100 || it.defaultValue?.let { v -> !it.accepts(v) } == true || it.choices.any { v -> !it.accepts(v) } } ||
+                        it.maxLength !in 1..AutomationParameter.limit(e.id, it.name) || it.choices.size > 100 || it.defaultValue?.let { v -> !it.accepts(v) } == true || it.choices.any { v -> !it.accepts(v) } } ||
                     e.timeoutSeconds?.let { it < 1 } == true || e.verification.isBlank() || e.triggers.isEmpty()) {
                     return Outcome.failure(DiagCode.VALUE_INVALID, "неверное описание автоматизации", e.id)
                 }

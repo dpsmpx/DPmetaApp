@@ -35,6 +35,16 @@ class ApiChatAccessTest {
         assertTrue(ApiChatAccess.FULL.tool("get_symbol_context"))
     }
 
+    @Test fun shellAndGitHistoryUseTheSameCommandGateAndResetOnRebinding() {
+        for (mode in ApiChatAccess.entries) {
+            assertEquals(mode.commands, mode.tool("run_command"))
+            assertEquals(mode.commands, mode.automation("environment.command"))
+            assertEquals(mode.commands, mode.tool("get_change_history"))
+            assertEquals(mode.commands, mode.automation("context.history"))
+            assertEquals(if (mode.commands) ApiChatAccess.CONFIRM else mode, mode.afterProjectChange())
+        }
+    }
+
     @Test fun onlyRevocationCanInterruptAndCannotTargetAnotherTurn() {
         val active = com.dpsmpx.dpai.providers.Cancel()
         for (mode in ApiChatAccess.entries) {

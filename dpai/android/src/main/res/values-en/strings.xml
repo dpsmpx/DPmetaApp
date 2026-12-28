@@ -243,6 +243,8 @@
     <string name="chat_full_access_cancel">Cancel</string>
     <string name="chat_full_access_failed">Full access could not be enabled: the project or target changed, or storage failed.</string>
     <string name="chat_project_access">Project and access</string>
+    <string name="chat_attach_project">Connect project</string>
+    <string name="chat_switch_project">Switch project</string>
     <string name="chat_project_access_summary">Project and access · %1$s</string>
     <string name="chat_access_text">Chat only</string>
     <string name="chat_access_read">Read files</string>

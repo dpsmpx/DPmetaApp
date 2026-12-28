@@ -331,17 +331,19 @@ object ModelsStore {
 
     /** Чат можно подключить к любому уже созданному проекту его target; выбора модели недостаточно для смены прав. */
     @Synchronized
-    fun connectProject(chat: CorrelationId, project: com.dpsmpx.dpai.core.ids.ProjectId): String? {
+    fun connectProject(chat: CorrelationId, linked: ProjectEntry): String? {
         val previous = chatFlow.value.firstOrNull { it.id == chat } ?: return "разговор не найден"
         if (chat in runningFlow.value) return "дождитесь ответа или остановите ход"
         val controller = Controller.get(app.filesDir)
-        val linked = controller.projects().projects.firstOrNull { it.project == project } ?: return "проект удалён"
-        if (controller.targets().none { it.id == linked.target }) return "target проекта удалён"
-        if (previous.project == project) return null
-        revokeChatFullAccess(chat)
-        if (chatFullAccess(chat)) return "сначала отключите полный доступ"
-        fullAccessPreferences().edit { remove("${chat.value}:mode") }
-        return if (writeChats(chatFlow.value.filter { it.id != chat } + previous.copy(project = project))) null else "привязка проекта не сохранена"
+        if (linked !in controller.projects().projects) return "проект изменён или удалён, выберите заново"
+        val target = controller.targets().firstOrNull { it.id == linked.target } ?: return "target проекта удалён"
+        if (previous.project == linked.project) return null
+        if (chat in sealedScheduled || chat in scheduledFlow.value) return "сначала верните сообщение из очереди в черновик"
+        // Сначала отзываем грант. При сбое записи истории другой scope оставит старый проект в режиме текста.
+        val next = if (previous.project == null) ApiChatAccess.CONFIRM else chatAccess(chat).afterProjectChange()
+        if (!saveMode(chat, next, accessScope(linked, target))) return "не удалось сохранить режим доступа"
+        val updated = previous.copy(project = linked.project)
+        return if (writeChats(chatFlow.value.filter { it.id != chat } + updated, required = chat)) null else "привязка проекта не сохранена"
     }
 
     /** Смена API-профиля продолжает тот же разговор и его контекст; пользовательский грант не переносится. */

@@ -17,12 +17,14 @@ internal enum class ApiChatAccess(val key: String, val commands: Boolean = false
     fun canApply(active: Cancel?, stop: Cancel?) =
         this != FULL && active === stop && (active == null || this == TEXT)
 
+    fun afterProjectChange() = if (commands) CONFIRM else this
+
     fun scope(base: String): String = Hashing.sha256("api-chat-access:$key:$base").hex
 
     fun tool(name: String): Boolean = files && when (name) {
         "list_files", "read_file", "find_text", "list_automations", "describe_automation", "run_automation" -> true
         in edits -> this != READ
-        "run_profile", "list_workflows", "run_workflow" -> commands
+        "run_command", "run_profile", "list_workflows", "run_workflow" -> commands
         else -> ContextTools.aliases[name]?.let { automation("context.$it") } ?: false
     }
 
@@ -39,7 +41,7 @@ internal enum class ApiChatAccess(val key: String, val commands: Boolean = false
             "development.history", "development.diagnostics", "development.tests", "development.quality",
             "development.measurements", "development.artifact", "development.compile_database",
             "development.android_manifest", "development.cpp_dependencies", "development.duplicates")
-        private val managedCommands = setOf("manual.build", "manual.check", "manual.dependencies",
+        private val managedCommands = setOf("context.history", "manual.build", "manual.check", "manual.dependencies",
             "verification.fast", "verification.normal", "verification.full", DependencyAutomations.RUN,
             "environment.probe", "environment.command", "environment.android_sdk", "manual.run") +
             EnvironmentPlan.packageActions.map { "environment.apk.${it.name.lowercase()}" }

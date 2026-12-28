@@ -61,6 +61,19 @@ class ApiChatRecordsTest {
 
     private fun store(vfs: Vfs = NioVfs(dir), cipher: DraftCipher = this.cipher) = ApiChatRecords(DocumentStore(vfs, "docs"), cipher)
 
+    @Test fun attachAndSwitchKeepTheConversationAndPersistTheNewProject() {
+        val original = chat.copy(project = null)
+        val next = ids.next(IdKinds.PROJECT)
+        for (project in listOf(chat.project, next)) {
+            val changed = original.copy(project = project)
+            assertIs<Outcome.Success<*>>(store().write(listOf(changed), emptyMap(), required = original.id))
+            val reopened = store().read().valueOrNull()!!.chats.single()
+            assertEquals(original.id, reopened.id)
+            assertEquals(project, reopened.project)
+            assertEquals(original.entries, reopened.entries)
+        }
+    }
+
     @Test fun sameProfileAndModelAcrossChatsShareOnlyTheirOwnPollCounts() {
         val poll = ChatPoll(ids.next(IdKinds.OPERATION), PollQuestion("Which?", listOf("A", "B"), true),
             profile.id, "ab".repeat(32), null)

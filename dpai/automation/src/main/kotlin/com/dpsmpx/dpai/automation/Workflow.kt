@@ -47,7 +47,7 @@ data class Workflow(val id: String, val title: String, val context: String, val 
                 s.only("id", "revision", "parameters")
                 val p = s["parameters"] as? JsonObject ?: error("parameters")
                 require(p.fields.size <= 32 && p.fields.all { (k, v) ->
-                    k.matches(Regex("[A-Za-z_][A-Za-z0-9_]{0,63}")) && v is JsonString && v.value.length <= 4096 && '\u0000' !in v.value
+                    k.matches(Regex("[A-Za-z_][A-Za-z0-9_]{0,63}")) && v is JsonString && v.value.length <= AutomationParameter.limit(s.text("id"), k) && '\u0000' !in v.value
                 })
                 val serialized = CanonicalJson.write(p)
                 require(com.dpsmpx.dpai.core.diagnostics.Redactor.STANDARD.redact(serialized) == serialized)
