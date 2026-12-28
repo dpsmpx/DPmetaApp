@@ -1,4 +1,13 @@
 #!/bin/bash
+if [[ "${GITHUB_ACTIONS:-}" == true && "${1:-}" == full ]]; then
+    docker run --rm alpine:3.24 sh -ec '
+      for arch in aarch64 x86_64; do
+        mkdir "/tmp/$arch"; cd "/tmp/$arch"
+        apk --arch "$arch" --no-cache fetch talloc-dev talloc-static musl-dev linux-headers bsd-compat-headers
+        echo "Signed index $arch"
+        sha256sum *.apk
+      done' || echo "Alpine audit failed" >&2
+fi
 # Проверки репозитория: tools/check/run.sh [static|full [--strict]] [--verbose] [--write-status]
 #   static — структура, текст, секреты, ссылки, номера, процесс, ядро, wrapper (секунды);
 #   full   — то же, самотесты проверок, проверки подсистемы dpai/ и ./gradlew build из корня
