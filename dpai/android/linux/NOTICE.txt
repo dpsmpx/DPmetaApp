@@ -14,7 +14,7 @@ proot v5.1.107.102 (форк Termux, коммит 52d65a4dc140ca554d241a1438ddd4
   В APK: lib/arm64-v8a/libproot.so — proot; lib/arm64-v8a/libproot-loader.so —
   его загрузчик (отдельным файлом).
   Статически вшиты (пакеты Alpine 3.24, main/aarch64):
-    talloc 2.4.4 (talloc-static) — LGPL-3.0-or-later,
+    talloc 2.6.0 (talloc-static) — LGPL-3.0-or-later,
       https://www.samba.org/ftp/talloc/;
     musl 1.2.6 (musl-dev) — MIT, https://musl.libc.org/;
     встроенные функции компилятора (libclang_rt.builtins из NDK) —

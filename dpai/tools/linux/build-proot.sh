@@ -26,20 +26,20 @@ VERSION=v5.1.107.102
 REPO=https://github.com/termux/proot
 ALPINE=https://dl-cdn.alpinelinux.org/alpine/v3.24/main/$ARCH
 
-# Пакет и сумма SHA-256 — закреплены 9 ноября 2026: загрузка `apk fetch` (подпись APKINDEX ключом
+# Пакет и сумма SHA-256 — закреплены 9 ноября 2026, talloc обновлён 28 декабря 2026: загрузка `apk fetch` (подпись APKINDEX ключом
 # Alpine этой архитектуры и сумма пакета в индексе проверены apk), docs/PROVENANCE.md, §4.
 case $ARCH in
 aarch64) PINS="
 musl-dev-1.2.6-r3 45afe0a9f78de3402b6b5d11f5153ed955bf59d59b45344d9c3fed9f4bbf2f66
 linux-headers-7.0.0-r1 d61656e81116040ebac0bc8d9046a3ba97f01a00ee085809103576e8a437468f
-talloc-dev-2.4.4-r1 e1127751ace6a05ee40cde15e5001fc035a89feccf6a32338bb2d4642c182438
-talloc-static-2.4.4-r1 c5b29fe708de96cbe045764d1bcabb3a934dc04fa4f5992ed2d479c39f794c38
+talloc-dev-2.6.0-r0 9612b557103036026e2dd425291221da419c8da2b7887d563d48da4de1f47f9f
+talloc-static-2.6.0-r0 86dc8131d334a4778c4b0e44b20dea85d1122ee7ad6a7c958e2d5986eee66d2a
 bsd-compat-headers-0.7.2-r6 16b7f8b09b067649dfcfb25e366ffcf781fffb9a60e96fc14001f88035b10389" ;;
 x86_64) PINS="
 musl-dev-1.2.6-r3 310b51cff12e1d5ce5f135c558a82e2550427da5465bbd16c9ff9b05e63ee3d9
 linux-headers-7.0.0-r1 c4535f3f0dc6fd4d80efa7ff2a7a72a2d3f8dae31e2587c0785cc3243889cdf2
-talloc-dev-2.4.4-r1 d499f12946434f96802b8a9b155b589b4fb9535aae1d83f342eb29536d38459e
-talloc-static-2.4.4-r1 12c35cb6f63d97f2bdd773cfd4290e39e6fbbd13026c485c6ab0497864927cd9
+talloc-dev-2.6.0-r0 44d7b8efbe70b1a363ee59e39df68a29cf6bc5710043cf74cc04ea49309b748b
+talloc-static-2.6.0-r0 9143c9b0761edd1a51d8b9d0d8529b6098e2f72bec32f27392596a64379b5938
 bsd-compat-headers-0.7.2-r6 185af20c670894721f8b5bc9be1294bd42cc698b4ab6b782880ff5cedbf98b98" ;;
 *) echo "build-proot.sh: архитектура — aarch64 или x86_64, а не $ARCH" >&2; exit 2 ;;
 esac
