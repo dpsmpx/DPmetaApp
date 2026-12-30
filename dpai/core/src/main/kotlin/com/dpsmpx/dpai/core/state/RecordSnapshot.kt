@@ -1,6 +1,5 @@
 package com.dpsmpx.dpai.core.state
 
-import java.util.AbstractMap.SimpleImmutableEntry
 import java.util.Collections
 
 /**
@@ -58,8 +57,15 @@ private class RecordSnapshot<K : Any, V : Any>(
             override fun hasNext() = source.hasNext()
             override fun next(): Map.Entry<K, V> {
                 val (key, index) = source.next()
-                return SimpleImmutableEntry(key, values[index])
+                return RecordEntry(key, values[index])
             }
         }
     }
+}
+
+/** Равенство и хеш по контракту Map.Entry, в том числе с записями других реализаций. */
+private class RecordEntry<K : Any, V : Any>(override val key: K, override val value: V) : Map.Entry<K, V> {
+    override fun equals(other: Any?) = other is Map.Entry<*, *> && key == other.key && value == other.value
+    override fun hashCode() = key.hashCode() xor value.hashCode()
+    override fun toString() = "$key=$value"
 }
