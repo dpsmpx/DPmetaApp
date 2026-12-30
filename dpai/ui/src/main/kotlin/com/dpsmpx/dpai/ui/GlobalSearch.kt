@@ -5,6 +5,7 @@ import com.dpsmpx.dpai.accounts.AccountsState
 import com.dpsmpx.dpai.contexts.ContextBundle
 import com.dpsmpx.dpai.contexts.Handoff
 import com.dpsmpx.dpai.core.clock.Timestamp
+import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.Diagnostic
 import com.dpsmpx.dpai.core.diagnostics.Redactor
 import com.dpsmpx.dpai.core.events.EventEnvelope
@@ -109,6 +110,9 @@ object GlobalSearch {
         // регистра каждого знака: на 30 тыс. задач и сессий — 85 мс против 15 (замер `GlobalSearchTest`, 18 октября 2026).
         val needle = q.lowercase()
         fun m(s: String?) = s != null && s.lowercase().contains(needle)
+        // D-08 и ProviderSessionId допускают только ASCII. Проверяем уже
+        // нормализованный запрос: например, знак Кельвина превращается в k.
+        val canMatchId = needle.all { it.code < 128 }
         fun add(kind: Kind, found: List<Hit>) {
             // Новые первыми; без времени — в порядке нахождения, после датированных.
             val sorted = found.sortedWith(compareByDescending<Hit> { it.at?.epochMillis ?: Long.MIN_VALUE })
@@ -118,10 +122,13 @@ object GlobalSearch {
         val tasks = source.tasks.tasks
         fun taskTitle(t: TaskId?) = t?.let { tasks[it]?.title ?: it.value } ?: "—"
 
-        add(Kind.TASK, tasks.values.filter { t -> m(t.id.value) || m(t.title) || m(t.objective) || t.scope.orEmpty().any(::m) }
+        add(Kind.TASK, tasks.values.filter { t -> (canMatchId && m(t.id.value)) || m(t.title) || m(t.objective) || t.scope.orEmpty().any(::m) }
             .map { Hit(Kind.TASK, it.title, "${Words.task(it.state.name)} · ${it.id.value}" + if (it.archived) " · в архиве" else "", DeepLink.of(DeepLink.Kind.TASK, it.id), it.updatedAt) })
 
-        add(Kind.SESSION, source.sessions.sessions.values.filter { s -> m(s.id.value) || m(s.provider?.value) || m(s.apiModel?.model) || m(s.configDir) || m(s.task.value) || m(s.target.value) }
+        add(Kind.SESSION, source.sessions.sessions.values.filter { s ->
+            (canMatchId && (m(s.id.value) || m(s.provider?.value) || m(s.task.value) || m(s.target.value))) ||
+                m(s.apiModel?.model) || m(s.configDir)
+        }
             .map { Hit(Kind.SESSION, taskTitle(it.task), "${Words.session(it.state.name)} · ход ${it.turn} · ${it.id.value}", DeepLink.of(DeepLink.Kind.SESSION, it.id), it.updatedAt) })
 
         add(Kind.SUBSCRIPTION, source.accounts.subscriptions.values.filter { s -> m(s.id.value) || m(s.label) || m(s.plan) }
@@ -236,13 +243,17 @@ object GlobalSearch {
         for (d in source.problems.orEmpty().asReversed()) {
             if (m(d.code.name) || m(d.message) || m(d.subject)) out += Hit(Kind.DIAGNOSTIC, Words.reason(d.code.name), Redactor.STANDARD.redact(listOfNotNull(d.message, d.subject).joinToString(" · ")), subjectLink(d.subject))
         }
+        // Разные сессии часто сообщают одну причину. Результат сравнения
+        // действует только для этого запроса, ссылки у каждой записи свои.
+        val matched = HashMap<DiagCode, Boolean>()
+        fun matches(code: DiagCode) = matched.getOrPut(code) { m(code.name) || m(Words.reason(code.name)) }
         for (t in source.tasks.tasks.values) {
             val r = t.lastReason ?: continue
-            if (m(r.name) || m(Words.reason(r.name))) out += Hit(Kind.DIAGNOSTIC, Words.reason(r.name), "причина задачи · ${t.title}", DeepLink.of(DeepLink.Kind.TASK, t.id), t.updatedAt)
+            if (matches(r)) out += Hit(Kind.DIAGNOSTIC, Words.reason(r.name), "причина задачи · ${t.title}", DeepLink.of(DeepLink.Kind.TASK, t.id), t.updatedAt)
         }
         for (s in source.sessions.sessions.values) {
             val r = s.lastReason ?: continue
-            if (m(r.name) || m(Words.reason(r.name))) out += Hit(Kind.DIAGNOSTIC, Words.reason(r.name), "причина сессии · ${title(s.task)}", DeepLink.of(DeepLink.Kind.SESSION, s.id), s.updatedAt)
+            if (matches(r)) out += Hit(Kind.DIAGNOSTIC, Words.reason(r.name), "причина сессии · ${title(s.task)}", DeepLink.of(DeepLink.Kind.SESSION, s.id), s.updatedAt)
         }
         return out
     }

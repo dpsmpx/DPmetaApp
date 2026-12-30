@@ -131,6 +131,27 @@ class GlobalSearchTest {
     }
 
     @Test
+    fun normalizedIdSearchAndUnicodeDirectoriesRemainVisible() {
+        val changed = session.copy(configDir = "/дом/Профиль")
+        val src = source().copy(sessions = SessionsState(mapOf(changed.id to changed)))
+        assertEquals(setOf(GlobalSearch.Kind.SESSION), find("пРОФИЛЬ", src).hits.map { it.kind }.toSet())
+        val byId = find(task.id.value.uppercase().replace("TSK_", "TSK_"), src).hits.map { it.kind }
+        assertTrue(GlobalSearch.Kind.TASK in byId && GlobalSearch.Kind.SESSION in byId)
+    }
+
+    @Test
+    fun repeatedReasonKeepsEachLinkAndCannotLeakBetweenQueries() {
+        val other = session.copy(id = ids.next(IdKinds.SESSION))
+        val src = source().copy(sessions = SessionsState(listOf(session, other).associateBy { it.id }))
+        for (query in listOf("сеть недоступна", "network_unreachable", "нет совпадения", "СЕТЬ НЕДОСТУПНА")) {
+            val hits = find(query, src).hits.filter { it.kind == GlobalSearch.Kind.DIAGNOSTIC }
+            val links = if (query == "нет совпадения") emptyList() else
+                listOf(session, other).map { DeepLink.of(DeepLink.Kind.SESSION, it.id) }
+            assertEquals(links, hits.map { it.link })
+        }
+    }
+
+    @Test
     fun eventsShowTextAroundTheMatchRedacted() {
         val hit = find("unresolved").hits.single { it.kind == GlobalSearch.Kind.EVENT }
         assertEquals(DeepLink.of(DeepLink.Kind.SESSION, session.id), hit.link, "событие ведёт к своей сессии")
@@ -210,6 +231,7 @@ class GlobalSearchTest {
             GlobalSearch.search(src, "редкое")
             (com.dpsmpx.dpai.core.clock.Clock.SYSTEM.monotonicNanos() - start) / 1_000_000
         }
+        println("Глобальный поиск без индекса: $best мс")
         assertTrue(best <= 200, "поиск $best мс > 200")
     }
 }
