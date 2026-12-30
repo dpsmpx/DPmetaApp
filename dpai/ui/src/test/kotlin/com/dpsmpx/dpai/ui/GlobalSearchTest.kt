@@ -231,7 +231,6 @@ class GlobalSearchTest {
             GlobalSearch.search(src, "редкое")
             (com.dpsmpx.dpai.core.clock.Clock.SYSTEM.monotonicNanos() - start) / 1_000_000
         }
-        println("Глобальный поиск без индекса: $best мс")
         assertTrue(best <= 200, "поиск $best мс > 200")
     }
 }
