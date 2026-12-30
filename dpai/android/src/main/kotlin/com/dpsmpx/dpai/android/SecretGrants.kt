@@ -127,6 +127,9 @@ object SecretGrants {
         StorageMap.refresh(app)
     }
 
+    internal fun githubAllowed(context: Context): Boolean =
+        "github" in granted(context) && sources.any { it.id == "github" && it.unlocked() }
+
     /** Список для экрана и карты: только существующие секреты; читает Keystore — не с главного потока. */
     fun rows(context: Context): List<Row> {
         val on = granted(context)

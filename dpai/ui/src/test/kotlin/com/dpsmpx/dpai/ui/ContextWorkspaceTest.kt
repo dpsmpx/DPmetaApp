@@ -29,6 +29,35 @@ class ContextWorkspaceTest {
     private fun workspace(p: ContextProfile = ContextProfile(), source: FileTree = tree) =
         ContextWorkspace(source, p, ContextBinding(project, "target:root", "chat:human", p.revision))
 
+    @Test fun ruleIndexFitsWhenTextDoesNotAndKeepsTheHumanScope() {
+        file("src/AGENTS.md", "Project rules for files.\n".repeat(2000))
+        file("src/A.kt", "class A")
+        val small = workspace(ContextProfile(ContextMode.SCOPED, listOf("src"), maxChars = 4000))
+        assertIs<Outcome.Failure>(small.packet("A", listOf("src/A.kt"), autoSelect = false))
+        val index = small.ruleIndex(listOf("src/A.kt")).valueOrNull()!!
+        assertTrue(index.stamps["src/AGENTS.md"] != null)
+        assertTrue(index.selection.included.isEmpty())
+        assertIs<Outcome.Failure>(small.ruleIndex(listOf("other/A.kt")))
+        assertIs<Outcome.Failure>(small.ruleIndex(listOf(".env")))
+    }
+
+    @Test fun largeRulesHaveAnExplicitReadFileFallbackWithoutUnrelatedSources() {
+        file("src/CLAUDE.md", "Project rules for files.\n".repeat(1800))
+        file("src/A.kt", "class A")
+        file("B.kt", "class B")
+        val packet = workspace().packet("B.kt", listOf("src/A.kt"), autoSelect = false).valueOrNull()!!
+        val ref = packet.references.first { it.path == "src/CLAUDE.md" }
+        assertTrue(packet.render().length > 26_000)
+        val index = ContextTools.sourceIndex(packet, emptyMap())
+        val wire = com.dpsmpx.dpai.core.serialization.CanonicalJson.write(index)
+        assertTrue(wire.length < 26_000 && "src/CLAUDE.md" in wire && "read_file" in wire)
+        assertFalse("Project rules" in wire || "B.kt" in wire)
+        val files = (index["files"] as JsonArray).items.map { it as JsonObject }
+        assertEquals(json(false), files.first { it["path"] == json(ref.path) }["alreadyDelivered"])
+        assertEquals(json(false), index["complete"])
+        assertEquals(json(true), DevelopmentDiagnostics.history(emptyList())["empty"])
+    }
+
     @Test fun selectionKeepsAncestorRulesButNeverReadsNeighbourSecretsOrUnrelatedCode() {
         file("AGENTS.md", "Правила корня")
         file("src/CLAUDE.md", "Правила модуля")

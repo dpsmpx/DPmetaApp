@@ -83,6 +83,22 @@ class ProjectCommandTest {
         }
     }
 
+    @Test fun shellScriptIsExplicitAndArgvRemainsLiteral() {
+        val script = "pwd && git status -sb"
+        val command = ProjectCommand.parameters(JsonObject.of("script" to json(script))).valueOrNull()!!
+        fun plan(raw: String) = EnvironmentPlan.create(ProjectCommand.ID, mapOf("argv" to raw))
+        val resolved = plan((command["argv"] as JsonString).value).valueOrNull()!!
+        assertEquals(listOf("/bin/sh", "-c", script), resolved.profile.steps.single().command)
+        assertTrue(resolved.snapshot)
+        assertEquals(ActionLevel.DANGEROUS, resolved.level)
+        assertIs<Outcome.Failure>(plan("""["pwd","&&","git","status","-sb"]"""))
+        assertIs<Outcome.Failure>(plan("""["pwd && git status -sb"]"""))
+        assertEquals(listOf("echo", "a && b"), plan("""["echo","a && b"]""").valueOrNull()!!.profile.steps.single().command)
+        for (invalid in listOf(JsonObject.of("script" to json(" ")), JsonObject.of("script" to json("x"), "argv" to JsonArray(listOf(json("y")))),
+            JsonObject.of("script" to json("pwd"), "snapshot" to json("skip"))))
+            assertIs<Outcome.Failure>(ProjectCommand.parameters(invalid))
+    }
+
     @Test fun directToolCannotSupplyApprovalsOrSkipSnapshots() {
         val argv = JsonArray(listOf(json("git"), json("status")))
         for (input in listOf(JsonObject.of(), JsonObject.of("argv" to json("git status")),

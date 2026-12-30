@@ -125,6 +125,19 @@ class ContextWorkspace(private val source: FileTree, val profile: ContextProfile
         return ContextPacket.build(binding, profile, sources, refs, incomplete, commit, budget)
     }
 
+    /** Запрос ссылок по правилам не расширяет бюджет и не заменяет обязательный стартовый пакет. */
+    fun ruleIndex(paths: List<String>): Outcome<ContextPacket> {
+        if (paths.size > 20 || paths.any { !DevelopmentTools.safePath(it) || !profile.canRead(it) }) return invalid()
+        val rules = profile.rulePaths(profile.pinned + paths + profile.roots.filter { it != "." })
+        if (rules.size > 128 || rules.any { !profile.canRead(it) || !DevelopmentTools.safePath(it) }) return invalid()
+        val hashes = when (val r = hashes(rules)) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
+        val refs = hashes.map { (path, hash) ->
+            ContextReference(path, hash, "file:" + if (path.length <= 285) path else Hashing.sha256(path).hex)
+        }
+        return Outcome.success(ContextPacket(binding, com.dpsmpx.dpai.contexts.ContextSelection(emptyList(), emptyList()),
+            refs, listOf("references_only"), null))
+    }
+
     fun hashes(paths: Collection<String>): Outcome<Map<String, String?>> {
         val out = linkedMapOf<String, String?>()
         val begun = clock.monotonicNanos()

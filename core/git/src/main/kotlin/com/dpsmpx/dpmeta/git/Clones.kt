@@ -261,6 +261,58 @@ class Clones(private val root: File, private val gate: Gate, private val schemes
         Worktree(branch, sha, upstream)
     }
 
+    data class Distance(val ahead: Int, val behind: Int)
+
+    /** Сравнение именно с полученной от сервера головой. Не отправляет локальный SHA на сервер. */
+    fun distance(project: String, local: String, remote: String): Outcome<Distance?> = withRepo(project) { repo ->
+        require(ObjectId.isId(local) && ObjectId.isId(remote))
+        if (local == remote) return@withRepo Distance(0, 0)
+        if (File(repo.directory, "shallow").exists()) return@withRepo null
+        try {
+            RevWalk(repo).use { walk ->
+                val head = walk.parseCommit(ObjectId.fromString(local))
+                val upstream = walk.parseCommit(ObjectId.fromString(remote))
+                Distance(org.eclipse.jgit.revwalk.RevWalkUtils.count(walk, head, upstream),
+                    org.eclipse.jgit.revwalk.RevWalkUtils.count(walk, upstream, head))
+            }
+        } catch (_: MissingObjectException) {
+            null
+        }
+    }
+
+    /** Только одна ветка существующего клона. Не меняет URL, HEAD, файлы, теги и другие ссылки. */
+    fun fetchBranch(project: String, remote: URI, branch: String, token: Secret?): Outcome<String> {
+        if (!com.dpsmpx.dpai.core.git.GitNames.cliBranch(branch) || remote.scheme?.lowercase() !in schemes)
+            return failure(DiagCode.VALUE_INVALID, "проверьте адрес и имя ветки", project)
+        (gate.check(remote) as? Outcome.Failure)?.let { return it }
+        val credentials = token?.let { UsernamePasswordCredentialsProvider("x-access-token", Secrets.gitPassword(it)) }
+        val ref = Constants.R_REMOTES + "origin/" + branch
+        return try {
+            val result = withRepo(project) { repo ->
+                if (repo.exactRef(ref)?.isSymbolic == true) return@withRepo null
+                val fetch = Git(repo).fetch().setRemote(remote.toString())
+                    .setCredentialsProvider(credentials).setTimeout(45)
+                    .setTagOpt(org.eclipse.jgit.transport.TagOpt.NO_TAGS)
+                    .setRecurseSubmodules(org.eclipse.jgit.lib.SubmoduleConfig.FetchRecurseSubmodulesMode.NO)
+                    .setRemoveDeletedRefs(false)
+                    .setRefSpecs(RefSpec("${Constants.R_HEADS}$branch:$ref")).call()
+                val advertised = fetch.getAdvertisedRef(Constants.R_HEADS + branch)?.objectId
+                repo.exactRef(ref)?.objectId?.takeIf { it == advertised }?.name
+            }
+            when (result) {
+                is Outcome.Failure -> result
+                is Outcome.Success -> result.value?.let { Outcome.success(it) }
+                    ?: failure(DiagCode.STATE_CONFLICT, "origin не обновлён, проверьте историю ветки и её тип", branch)
+            }
+        } catch (e: TransportException) {
+            transport(e, project)
+        } catch (e: GitAPIException) {
+            failure(DiagCode.STORAGE_IO_FAILED, "fetch не выполнен: ${e.javaClass.simpleName}", project)
+        } finally {
+            credentials?.clear()
+        }
+    }
+
     /** Адрес записи проекта определяется по Git, без сети и без чтения рабочего дерева. */
     fun githubOrigin(project: String): Outcome<com.dpsmpx.dpai.core.git.RepoRef?> = withRepo(project) { repo ->
         repo.config.getStringList("remote", "origin", "url").singleOrNull()

@@ -53,6 +53,25 @@ object ContextTools {
                 else JsonObject.of("type" to json("string"), "maxLength" to json(p.maxLength)) }),
             "required" to JsonArray(d.third.filter { it.required }.map { json(it.name) })))
     }
+    /** Только ссылки на уже проверенные источники. Непереданный файл нельзя помечать как прочитанный. */
+    fun sourceIndex(packet: com.dpsmpx.dpai.contexts.ContextPacket, sent: Map<String, String>): JsonObject {
+        val sources = mutableListOf<JsonObject>()
+        var remaining = 20_000
+        val files = packet.references.filter { it.sha256 != null }
+        for (ref in files) {
+            val included = packet.selection.included.firstOrNull { it.key == ref.key }
+            val item = JsonObject.of("path" to json(ref.path), "sha256" to json(requireNotNull(ref.sha256)),
+                "alreadyDelivered" to json(included != null && sent[ref.key] == included.hash.hex))
+            remaining -= CanonicalJson.write(item).length + 1
+            if (remaining < 0) break
+            sources += item
+        }
+        return JsonObject.of("contextDelivery" to json("REFERENCES_ONLY"), "complete" to json(false),
+            "fingerprint" to json(packet.fingerprint), "files" to JsonArray(sources),
+            "omittedFiles" to json(files.size - sources.size),
+            "note" to json("Правила целиком не помещаются в ответ. Дочитайте непереданные файлы через read_file по смещению. Для пропущенных путей запросите меньшую выборку."))
+    }
+
     fun request(name: String, input: JsonObject): Outcome<Pair<String, Map<String, String>>> {
         val id = aliases[name] ?: return invalid()
         val values = linkedMapOf<String, String>()

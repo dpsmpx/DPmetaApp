@@ -24,6 +24,7 @@ internal enum class ApiChatAccess(val key: String, val commands: Boolean = false
     fun tool(name: String): Boolean = files && when (name) {
         "list_files", "read_file", "find_text", "list_automations", "describe_automation", "run_automation" -> true
         in edits -> this != READ
+        in ChatProjectTools.names -> commands
         "run_command", "run_profile", "list_workflows", "run_workflow" -> commands
         else -> ContextTools.aliases[name]?.let { automation("context.$it") } ?: false
     }

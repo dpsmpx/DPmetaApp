@@ -63,8 +63,11 @@ object DevelopmentDiagnostics {
     }
 
     fun history(entries: List<ManualHistoryEntry>): JsonObject = JsonObject.of("basis" to json("STORED_PROFILE_HISTORY"),
+        "freshVerification" to json(false), "empty" to json(entries.isEmpty()),
         "runs" to JsonArray(entries.takeLast(20).asReversed().map { e -> JsonObject.of("run" to json(e.run.value), "kind" to json(e.kind.name),
             "head" to (e.head?.let { json(it) } ?: JsonNull), "finishedAt" to json(e.finishedAt.epochMillis), "outcome" to json(e.outcome.name),
             "durationMillis" to (e.duration?.inWholeMilliseconds?.let { json(it) } ?: JsonNull), "outputHash" to json(Hashing.sha256(e.output).hex)) }),
-        "truncated" to json(entries.size > 20), "note" to json("История существующих запусков; новый процесс не запускается."))
+        "truncated" to json(entries.size > 20), "note" to json(if (entries.isEmpty())
+            "Сохранённых запусков профилей нет. Это не результат проверки. Для свежих данных при наличии разрешения запустите run_profile с kind CHECK."
+            else "История существующих запусков; новый процесс не запускается."))
 }

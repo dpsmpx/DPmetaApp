@@ -45,6 +45,17 @@ class ApiChatAccessTest {
         }
     }
 
+    @Test fun projectDiscoveryAndNetworkRespectTheActiveScope() {
+        for (access in ApiChatAccess.entries) {
+            for (name in ChatProjectTools.names) assertEquals(access.commands, access.tool(name))
+            assertTrue(ChatProjectTools.tools(access.commands, restricted = true, github = true).isEmpty())
+            if (!access.commands) assertTrue(ChatProjectTools.tools(false, restricted = false, github = true).isEmpty())
+        }
+        assertEquals(listOf("list_projects"), ChatProjectTools.tools(true, false, false).map { it.name })
+        assertEquals(setOf("list_projects", "get_github_status", "fetch_github"),
+            ChatProjectTools.tools(true, false, true).map { it.name }.toSet())
+    }
+
     @Test fun onlyRevocationCanInterruptAndCannotTargetAnotherTurn() {
         val active = com.dpsmpx.dpai.providers.Cancel()
         for (mode in ApiChatAccess.entries) {

@@ -53,6 +53,10 @@ object EnvironmentPlan {
                 val args = array.items.map { (it as? JsonString)?.value ?: return Outcome.failure(DiagCode.FIELD_TYPE, "в argv допустимы только строки") }
                 if (args.isEmpty() || args.size > 64 || args.first().isBlank() || args.any { it.length > 4096 || '\u0000' in it } ||
                     Redactor.STANDARD.redact(text) != text) return Outcome.failure(DiagCode.VALUE_INVALID, "неверные аргументы или секрет в командной строке")
+                // Оператор в argv — данные. Не превращаем строку с именами файлов в исполняемый сценарий.
+                if (args.first().substringAfterLast('/') == "pwd" && args.drop(1).any { it in setOf("&&", "||", ";", "|") } ||
+                    args.size == 1 && args.first().contains(" && "))
+                    return Outcome.failure(DiagCode.VALUE_INVALID, """Операторы shell не работают в argv. Вызовите run_command с {"script":"pwd && git status -sb"} или передайте ["/bin/sh","-c","..."].""")
                 val timeout = values["timeoutSeconds"]?.toIntOrNull() ?: if ("timeoutSeconds" in values) return Outcome.failure(DiagCode.VALUE_INVALID, "таймаут — целое число секунд") else 120
                 if (timeout !in 1..3600) return Outcome.failure(DiagCode.VALUE_INVALID, "таймаут — от 1 до 3600 секунд")
                 return Outcome.success(AutomationPlan(id, "Команда Linux", ActionLevel.DANGEROUS,

@@ -279,10 +279,12 @@ internal object ApiProjectRuntime {
             { path, sha -> model.workspaceChange(project, location) { if (current() is Outcome.Failure || !contextProfile.allowed(path)) Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "область контекста изменилась или путь вне области") else it.delete(project.project.value, location.key, tree, path, sha) } },
             pageChars = (contextProfile.maxChars / 8).coerceIn(4_000, 18_000))
         private val shellAllowed = inApp && chatAccess?.commands == true && !restrictedTool(ProjectCommand.ID)
+        private val projectTools = ChatProjectTools.tools(chatAccess?.commands == true, contextProfile.restricted,
+            inApp && AutomationBridge.github != null)
         val tools: List<ToolSpec> = (ApiProjectFiles.tools().map { ToolSpec(it.first, it.second, it.third) } + ToolSpec("run_profile",
             "Запустить CHECK или BUILD выбранного проекта через штатные профили; получить настоящий итог и вывод. Не публикует и не выполняет произвольный shell.",
             JsonObject.of("type" to JsonString("object"), "properties" to JsonObject.of("kind" to JsonObject.of("type" to JsonString("string"), "enum" to JsonArray(listOf(JsonString("CHECK"), JsonString("BUILD"))))), "required" to JsonArray(listOf(JsonString("kind"))))) +
-            (listOfNotNull(ProjectCommand.tool().takeIf { shellAllowed }) + com.dpsmpx.dpai.ui.ContextTools.tools() + AutomationApi.tools() + com.dpsmpx.dpai.automation.WorkflowApi.tools()).map { ToolSpec(it.first, it.second, it.third) })
+            (listOfNotNull(ProjectCommand.tool().takeIf { shellAllowed }) + com.dpsmpx.dpai.ui.ContextTools.tools() + AutomationApi.tools() + com.dpsmpx.dpai.automation.WorkflowApi.tools()).map { ToolSpec(it.first, it.second, it.third) } + projectTools)
             .filter { chatAccess?.tool(it.name) != false }
 
         data class Snapshot(val catalog: AutomationCatalog, val profiles: Map<ManualProfileKind, ManualProfile?>,
@@ -421,9 +423,23 @@ internal object ApiProjectRuntime {
                 "context.evidence" -> if (contextProfile.restricted) Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "история команд может содержать данные вне области; укажите разрешённый отчёт")
                     else development("development.history", emptyMap(), cancel, catalog)
                 else -> {
-                    val goal = values["objective"] ?: objective.ifBlank { "Применимые правила и ограничения архитектуры проекта" }
+                    val constraints = id == "context.constraints"
+                    val goal = values["objective"] ?: "Применимые правила и ограничения архитектуры проекта"
                     val packet = when (val r = contextPacket(goal, paths, if (id == "context.expand") values["reason"] else null,
-                        values["acceptance"], values["related"], fromModel = true)) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
+                        values["acceptance"], values["related"], fromModel = true, autoSelect = !constraints)) {
+                        is Outcome.Failure -> {
+                            if (!trackingSent || !constraints || r.errors.none { it.code == DiagCode.CONTEXT_BUDGET_EXCEEDED }) return r
+                            val index = when (val result = workspace.ruleIndex(paths)) {
+                                is Outcome.Failure -> return result
+                                is Outcome.Success -> result.value
+                            }
+                            (current() as? Outcome.Failure)?.let { return it }
+                            observed.putAll(index.stamps)
+                            incompleteEvidence = true
+                            return Outcome.success(com.dpsmpx.dpai.ui.ContextTools.sourceIndex(index, sent))
+                        }
+                        is Outcome.Success -> r.value
+                    }
                     val body = packet.json()
                     val sources = (body["sources"] as JsonArray).items.map { raw ->
                         val source = raw as JsonObject
@@ -432,8 +448,14 @@ internal object ApiProjectRuntime {
                         if (sameAs != null) JsonObject(source.fields - "text" + mapOf("reusedInThisRequest" to JsonBool(true), "sameAs" to JsonString(sameAs))) else source
                     }
                     val delivered = JsonObject(body.fields + mapOf("sources" to JsonArray(sources), "fingerprint" to JsonString(packet.fingerprint)))
-                    if (trackingSent && CanonicalJson.write(delivered).length > 26_000)
+                    if (trackingSent && CanonicalJson.write(delivered).length > 26_000) {
+                        if (constraints) {
+                            incompleteEvidence = true
+                            observed.putAll(packet.stamps)
+                            return Outcome.success(com.dpsmpx.dpai.ui.ContextTools.sourceIndex(packet, sent))
+                        }
                         return Outcome.failure(DiagCode.CONTEXT_BUDGET_EXCEEDED, "пакет превышает предел ответа инструмента; сократите выборку, обязательные источники не усекаются")
+                    }
                     observed.putAll(packet.stamps)
                     if (trackingSent) packet.selection.included.forEach { sent[it.key] = it.hash.hex }
                     Outcome.success(delivered)
@@ -521,7 +543,9 @@ internal object ApiProjectRuntime {
         private fun approval(plan: AutomationPlan, revision: String, cancel: Cancel): Outcome<EnvironmentApprovalBroker.Grant?> {
             val hash = plan.proposal(project, revision).hash.hex
             if (hash in deniedPlans) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "человек уже отклонил этот план; дождитесь нового поручения")
-            val result = EnvironmentApprovalBroker.shared.await(approvalOwner, project, plan, revision, targetSnapshot.label, targetSnapshot) { cancel.cancelled }
+            // Грант одного проекта не покрывает показ названий остальных проектов.
+            val delegated = targetSnapshot.takeUnless { plan.id == ChatProjectTools.PROJECTS }
+            val result = EnvironmentApprovalBroker.shared.await(approvalOwner, project, plan, revision, targetSnapshot.label, delegated) { cancel.cancelled }
             if (result.errors.any { it.code == DiagCode.OPERATION_NOT_ALLOWED }) deniedPlans += hash
             return result
         }
@@ -622,6 +646,35 @@ internal object ApiProjectRuntime {
             return invokeAutomation(id, entry.revision, parameters, cancel).mapJson()
         }
 
+        private fun projectTool(call: ToolCall, cancel: Cancel): Outcome<JsonObject> {
+            val offset = if (call.name == ChatProjectTools.PROJECTS && call.input.fields.keys == setOf("offset")) {
+                (call.input["offset"] as? JsonNumber)?.toLongExact()?.takeIf { it in 0..Int.MAX_VALUE.toLong() }?.toInt()
+                    ?: return Outcome.failure(DiagCode.VALUE_INVALID, "offset должен быть неотрицательным целым числом")
+            } else if (call.input.fields.isEmpty()) 0 else return Outcome.failure(DiagCode.VALUE_INVALID, "неизвестные параметры")
+            if (projectTools.none { it.name == call.name })
+                return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "инструмент недоступен для этого проекта или области")
+            val github = call.name != ChatProjectTools.PROJECTS
+            if (github && !SecretGrants.githubAllowed(context)) return Outcome.failure(DiagCode.GITHUB_AUTH_EXPIRED,
+                "Подключите GitHub в пульте, затем в секретах приложения разрешите «Давать ИИ» для токена GitHub и подтвердите вход. Не отправляйте токен в чат.")
+            val plan = ChatProjectTools.plan(call.name, project, offset)
+            val grant = when (val r = approval(plan, contextRevision, cancel)) {
+                is Outcome.Failure -> return r
+                is Outcome.Success -> r.value ?: return Outcome.failure(DiagCode.APPROVAL_REQUIRED, "не получено разрешение")
+            }
+            (grant.consume(plan.proposal(project, contextRevision)) as? Outcome.Failure)?.let { return it }
+            fun active() = !cancel.cancelled && current() is Outcome.Success && (!github || SecretGrants.githubAllowed(context))
+            if (!active()) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "доступ изменился или действие отменено")
+            incompleteEvidence = true
+            val result = if (github) {
+                val action = AutomationBridge.github ?: return Outcome.failure(DiagCode.UNSUPPORTED, "мост GitHub отключён")
+                action(context, project, call.name == ChatProjectTools.FETCH, ::active)
+            } else when (val rows = choices(context)) {
+                is Outcome.Failure -> rows
+                is Outcome.Success -> Outcome.success(ChatProjectTools.projects(rows.value, project, offset))
+            }
+            return if (active()) result else Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "доступ изменился, проверьте состояние проекта")
+        }
+
         fun system(): String = buildString {
             val fullAccessEnabled = approvalOwner?.let { ModelsStore.fullAccessFor(it, project, targetSnapshot) } == true
             append("Ты работаешь над выбранным проектом ${project.root}, ветка ${project.integrationBranch}. Используй только выданные инструменты. ")
@@ -636,7 +689,9 @@ internal object ApiProjectRuntime {
                 ApiChatAccess.AUTOMATIC -> "Без подтверждения доступны только встроенные пробы версий Git и Python. Остальные команды требуют подтверждения.\n"
                 ApiChatAccess.FULL -> "Делегирование проверяет штатный брокер.\n"
             })
-            if (shellAllowed) append("У тебя есть инструмент run_command в корне проекта. Для локального состояния используй argv=[\"git\",\"status\",\"-sb\"]; get_change_history показывает только локальную историю. Удалённые данные проверяй отдельной командой при наличии сети и авторизации. Не запрашивай секреты.\n")
+            if (projectTools.isNotEmpty()) append("Другие проекты перечисляй через list_projects. Переключает проект человек.\n")
+            if (projectTools.any { it.name == ChatProjectTools.STATUS }) append("Для живой проверки ветки GitHub и PR используй get_github_status. Если не хватает объектов, fetch_github обновит origin без слияния. Не делай pull или push для диагностики.\n")
+            if (shellAllowed) append("У тебя есть инструмент run_command в корне проекта. Для цепочек команд используй script=\"pwd && git status -sb\" (отдельный /bin/sh -c без интерактивного ввода). В argv операторы не интерпретируются. При ошибке цепочки проверь команды по одной и прочитай evidence.output и steps[].exitCode. Для локального состояния используй argv=[\"git\",\"status\",\"-sb\"]; get_change_history показывает только локальную историю. Локальная история и origin могут устареть. Не запрашивай секреты.\n")
             if (chatAccess?.commands != false && inApp && !contextProfile.restricted) {
                 append("Окружение: environment.inspect читает только базу пакетов; declaredNeedsSatisfied не означает, что инструменты запускаются. runtimeStatus=UNKNOWN и jvmStatus=NOT_PROBED — это отсутствие проверки, а не успех. Перед Gradle/Android-сборкой вызови environment.probe для java/jdk; для других стеков — project или all. Настрой окружение через environment.apk.add/fix/repair, environment.android_sdk или environment.command. ")
                 append(if (fullAccessEnabled) "Человек включил полный доступ для этого чата: штатный брокер пропускает разрешённые действия без повторных окон, пока режим не отозван; модель не может включать его сама. Лицензия SDK остаётся отдельным действием человека. " else "Изменения ждут подтверждения человека прямо в приложении; не отправляй его вручную вводить команды. ")
@@ -676,6 +731,7 @@ internal object ApiProjectRuntime {
                     is Outcome.Failure -> request
                     is Outcome.Success -> invokeCurrent(request.value.first, JsonObject(request.value.second.mapValues { JsonString(it.value) }), cancel)
                 }
+                in ChatProjectTools.names -> projectTool(call, cancel).mapJson()
                 ProjectCommand.TOOL -> if (!shellAllowed) Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "для команды нужен Linux приложения и доступ к командам всего проекта")
                     else when (val request = ProjectCommand.parameters(call.input)) {
                         is Outcome.Failure -> request

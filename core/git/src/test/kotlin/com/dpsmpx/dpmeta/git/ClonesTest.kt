@@ -71,6 +71,27 @@ class ClonesTest {
         return remoteDir.toURI()
     }
 
+    @Test fun singleBranchFetchPreservesTreeAndComparesWithTheLiveSha() {
+        val uri = remote()
+        val c = clones()
+        assertIs<Outcome.Success<*>>(c.sync("Alpha", uri, null, build))
+        val initial = c.worktree("Alpha").valueOrNull()!!
+        val local = initial.sha!!
+        val remoteHead = Git.open(work).use { git ->
+            commit(git, "new.txt", "upstream", "update")
+            git.push().setRemote("origin").add("main").call()
+            git.repository.resolve("HEAD").name
+        }
+        assertEquals(null, c.distance("Alpha", local, remoteHead).valueOrNull())
+        assertIs<Outcome.Failure>(c.fetchBranch("Alpha", uri, "../HEAD", null))
+        assertIs<Outcome.Failure>(c.fetchBranch("Alpha", uri, "HEAD", null))
+        assertEquals(remoteHead, c.fetchBranch("Alpha", uri, "main", null).valueOrNull())
+        assertEquals(initial.copy(upstream = remoteHead), c.worktree("Alpha").valueOrNull())
+        assertTrue(!File(c.dir("Alpha"), "new.txt").exists())
+        assertEquals(Clones.Distance(0, 1), c.distance("Alpha", local, remoteHead).valueOrNull())
+        assertEquals(Clones.Distance(1, 0), c.distance("Alpha", remoteHead, local).valueOrNull())
+    }
+
     private fun commit(git: Git, path: String, text: String, message: String) {
         File(git.repository.workTree, path).apply { parentFile.mkdirs() }.writeText(text)
         git.add().addFilepattern(path).call()

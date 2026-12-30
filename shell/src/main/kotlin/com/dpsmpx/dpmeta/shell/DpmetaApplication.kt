@@ -22,6 +22,7 @@ class DpmetaApplication : DpaiApplication() {
         AppLock.install(this)
         // Общий каталог читает прежний commands.toml только по запросу, не на UI-потоке (D-215).
         val app = applicationContext
+        com.dpsmpx.dpai.android.AutomationBridge.github = com.dpsmpx.dpmeta.app.data.ChatGitHub::run
         com.dpsmpx.dpai.android.AutomationBridge.pult = { root, inApp ->
             val text = runCatching { app.assets.open(com.dpsmpx.dpmeta.app.PultActivity.COMMANDS_ASSET).bufferedReader().use { it.readText() } }.getOrNull()
             if (text == null) com.dpsmpx.dpai.core.result.Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.ENTITY_NOT_FOUND, "реестра команд нет в APK")
