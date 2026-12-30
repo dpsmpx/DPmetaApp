@@ -103,6 +103,8 @@ jobs:
           path: |
             dpai/tests/integration/build/perf/results.txt
             dpai/tests/integration/build/perf/storage-write-pairs.tsv
+            dpai/tests/integration/build/perf/session-ticks-93.tsv
+            dpai/tests/integration/build/perf/session-ticks-94.tsv
           if-no-files-found: error
           retention-days: 14
       - name: Short endurance and recovery scenario

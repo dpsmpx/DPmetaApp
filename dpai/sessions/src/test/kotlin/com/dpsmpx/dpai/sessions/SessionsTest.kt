@@ -242,6 +242,19 @@ class SessionsTest {
     }
 
     @Test
+    fun unknownSessionCannotConsumeRunnerUpdates() {
+        slots(1)
+        val before = state
+        val id = newSession()
+        step(driver.launch(state, accounts, id, ClaudeRequest("ход")))
+        val missing = assertIs<Outcome.Failure>(driver.poll(before, id))
+        assertEquals(DiagCode.ENTITY_NOT_FOUND, missing.errors.first().code)
+        val poll = driver.poll(state, id)
+        assertTrue(poll.valueOrNull()!!.events.any { it is SessionEvent.TurnStarted && it.session == id })
+        step(poll)
+    }
+
+    @Test
     fun twentyFiveConcurrentSyntheticSessions() {
         slots(25)
         val mix = listOf(MockScenario.SUCCESS, MockScenario.FAILURE, MockScenario.TIMEOUT, MockScenario.CRASH, MockScenario.DUPLICATE_EVENTS, MockScenario.PARTIAL_COMPLETION)

@@ -41,6 +41,7 @@ tasks.register<Test>("performanceTest") {
         val reports = performanceReports.get()
         Files.deleteIfExists(reports.file("results.txt").asFile.toPath())
         Files.deleteIfExists(reports.file("storage-write-pairs.tsv").asFile.toPath())
+        for (section in listOf(93, 94)) Files.deleteIfExists(reports.file("session-ticks-$section.tsv").asFile.toPath())
     }
 }
 

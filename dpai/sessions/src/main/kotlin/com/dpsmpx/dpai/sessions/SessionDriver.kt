@@ -116,12 +116,15 @@ class SessionDriver(private val sessions: Sessions, private val runner: ClaudeRu
 
     /** Новое с прошлого опроса — в события сессии и факты аккаунтов. */
     fun poll(state: SessionsState, id: SessionId): Outcome<Step> {
-        if (state.sessions[id]?.apiModel != null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "API-сессия не опрашивается CLI-драйвером")
+        val initial = state.sessions[id] ?: return Outcome.failure(DiagCode.ENTITY_NOT_FOUND, "нет такой сессии", "session $id")
+        if (initial.apiModel != null) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "API-сессия не опрашивается CLI-драйвером")
         val updates = when (val u = runner.stream(id)) {
             is Outcome.Failure -> return u
             is Outcome.Success -> u
         }
-        var current = state
+        // Все промежуточные переходы и heartbeat относятся к одному id.
+        // В полное состояние оркестратор применит весь Step одной пачкой.
+        var current = SessionsState(mapOf(id to initial))
         val events = mutableListOf<SessionEvent>()
         val facts = mutableListOf<AccountFact>()
         fun emit(es: List<SessionEvent>) {
@@ -215,7 +218,7 @@ class SessionDriver(private val sessions: Sessions, private val runner: ClaudeRu
         }
         // Позиция в потоке агента — в журнал: после перезапуска сессия продолжается с неё.
         runner.position(id)?.let { pos -> emit(sessions.heartbeat(current, id, clock.now(), pos)) }
-        if (current.sessions.getValue(id).terminal && state.sessions[id]?.terminal == false) facts += AccountFact.Release(id)
+        if (current.sessions.getValue(id).terminal && !initial.terminal) facts += AccountFact.Release(id)
         return Outcome.success(Step(events, facts, unsupported, turns, chat, background), updates.diagnostics)
     }
 

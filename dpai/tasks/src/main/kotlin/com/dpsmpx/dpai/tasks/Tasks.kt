@@ -10,6 +10,7 @@ import com.dpsmpx.dpai.core.result.Outcome
 import com.dpsmpx.dpai.core.state.TaskLifecycle
 import com.dpsmpx.dpai.core.state.TaskState
 import com.dpsmpx.dpai.core.state.TransitionMode
+import com.dpsmpx.dpai.core.state.updateRecords
 
 /**
  * Задачи и планировщик (`docs/SCHEDULER.md`; ТЗ, §17, §18, §21, §22,
@@ -545,55 +546,52 @@ class Tasks(val policy: SchedulerPolicy = SchedulerPolicy()) {
 
         fun apply(state: TasksState, e: TaskEvent): TasksState = applyAll(state, listOf(e))
 
-        /** Одна приватная копия карты на пачку; исходное состояние не меняется даже при отказе перехода. */
+        /** Один снимок на пачку; исходное состояние не меняется даже при отказе перехода. */
         fun applyAll(state: TasksState, events: List<TaskEvent>): TasksState {
             if (events.isEmpty()) return state
-            val tasks = state.tasks.toMutableMap()
-            for (e in events) applyTo(tasks, e)
+            val tasks = state.tasks.updateRecords(events, { it.task }, ::updated)
             return TasksState(tasks)
         }
 
-        private fun applyTo(tasks: MutableMap<TaskId, TaskRecord>, e: TaskEvent) {
-            when (e) {
-                is TaskEvent.Created -> tasks[e.task] = TaskRecord(e.task, e.title, e.objective, e.priority, e.dependencies, e.capabilities, e.policy, e.at)
-                is TaskEvent.DependenciesChanged -> tasks.computeIfPresent(e.task) { _, t -> t.copy(dependencies = e.dependencies, updatedAt = e.at) }
-                is TaskEvent.StateChanged -> tasks.computeIfPresent(e.task) { _, t ->
-                    check(TaskLifecycle.table.isAllowed(t.state, e.to, TransitionMode.EXPLICIT)) { "задача ${e.task}: ${t.state} → ${e.to}" }
-                    t.copy(
-                        state = e.to,
-                        // Положительное доказательство устаревает; прежний провал остаётся контекстом следующего хода.
-                        verification = if ((e.to == TaskState.QUEUED || e.to == TaskState.READY || e.to == TaskState.RUNNING) &&
-                            (t.verification?.verdict == "PASSED" || t.verification?.verdict == "WAIVED")) null else t.verification,
-                        // Снова в работе (повтор, переоткрытие) — из архива: прятать идущее нельзя.
-                        archived = t.archived && e.to in TaskLifecycle.table.terminal,
-                        updatedAt = e.at,
-                        lastReason = e.reason ?: t.lastReason,
-                        notBefore = e.notBefore,
-                        queuedAt = if (e.to == TaskState.QUEUED && e.from == TaskState.BACKLOG) e.at else t.queuedAt,
-                        // Новая попытка — ревью заново (D-73): итог прошлой попытки к новой работе не относится.
-                        reviews = if (e.to == TaskState.RUNNING) emptyMap() else t.reviews,
-                        // Запуск — уже на другом слоте (D-77): исключение своё отработало.
-                        excludedSlot = if (e.to == TaskState.RUNNING) null else t.excludedSlot,
-                    )
-                }
-                is TaskEvent.PriorityChanged -> tasks.computeIfPresent(e.task) { _, t -> t.copy(priority = e.priority, manualPriority = e.manual, updatedAt = e.at) }
-                is TaskEvent.AttemptFailed -> tasks.computeIfPresent(e.task) { _, t ->
-                    t.copy(retries = t.retries + 1, failures = t.failures + (e.loopKey to (t.failures[e.loopKey] ?: 0) + 1), lastReason = e.code, updatedAt = e.at)
-                }
-                is TaskEvent.Continued -> tasks.computeIfPresent(e.task) { _, t -> t.copy(continuations = t.continuations + 1, updatedAt = e.at) }
-                is TaskEvent.VerificationRecorded -> tasks.computeIfPresent(e.task) { _, t -> t.copy(verification = e.record, updatedAt = e.at) }
-                // Пустая область — «без области» (как при создании), а не пустой список (ревью 18 октября 2026).
-                is TaskEvent.ScopeChanged -> tasks.computeIfPresent(e.task) { _, t -> t.copy(scope = e.scope.ifEmpty { null }, updatedAt = e.at) }
-                is TaskEvent.PolicyChanged -> tasks.computeIfPresent(e.task) { _, t -> t.copy(policy = e.policy, updatedAt = e.at) }
-                is TaskEvent.HoldChanged -> tasks.computeIfPresent(e.task) { _, t -> t.copy(held = e.held, updatedAt = e.at) }
-                is TaskEvent.CountersReset -> tasks.computeIfPresent(e.task) { _, t -> t.copy(retries = 0, continuations = 0, failures = emptyMap(), updatedAt = e.at) }
-                is TaskEvent.ArchiveChanged -> tasks.computeIfPresent(e.task) { _, t -> t.copy(archived = e.archived, updatedAt = e.at) }
-                is TaskEvent.ReviewRecorded -> tasks.computeIfPresent(e.task) { _, t ->
-                    val reviews = if (e.record.verdict == ReviewVerdict.NEEDS_EXPERT) t.reviews - ReviewRole.SECURITY else t.reviews
-                    t.copy(reviews = reviews + (e.record.role to e.record), updatedAt = e.at)
-                }
-                is TaskEvent.SlotExcluded -> tasks.computeIfPresent(e.task) { _, t -> t.copy(excludedSlot = e.slot, updatedAt = e.at) }
+        private fun updated(old: TaskRecord?, e: TaskEvent): TaskRecord? = when (e) {
+            is TaskEvent.Created -> TaskRecord(e.task, e.title, e.objective, e.priority, e.dependencies, e.capabilities, e.policy, e.at)
+            is TaskEvent.DependenciesChanged -> old?.copy(dependencies = e.dependencies, updatedAt = e.at)
+            is TaskEvent.StateChanged -> old?.let { t ->
+                check(TaskLifecycle.table.isAllowed(t.state, e.to, TransitionMode.EXPLICIT)) { "задача ${e.task}: ${t.state} → ${e.to}" }
+                t.copy(
+                    state = e.to,
+                    // Положительное доказательство устаревает; прежний провал остаётся контекстом следующего хода.
+                    verification = if ((e.to == TaskState.QUEUED || e.to == TaskState.READY || e.to == TaskState.RUNNING) &&
+                        (t.verification?.verdict == "PASSED" || t.verification?.verdict == "WAIVED")) null else t.verification,
+                    // Снова в работе (повтор, переоткрытие) — из архива: прятать идущее нельзя.
+                    archived = t.archived && e.to in TaskLifecycle.table.terminal,
+                    updatedAt = e.at,
+                    lastReason = e.reason ?: t.lastReason,
+                    notBefore = e.notBefore,
+                    queuedAt = if (e.to == TaskState.QUEUED && e.from == TaskState.BACKLOG) e.at else t.queuedAt,
+                    // Новая попытка — ревью заново (D-73): итог прошлой попытки к новой работе не относится.
+                    reviews = if (e.to == TaskState.RUNNING) emptyMap() else t.reviews,
+                    // Запуск — уже на другом слоте (D-77): исключение своё отработало.
+                    excludedSlot = if (e.to == TaskState.RUNNING) null else t.excludedSlot,
+                )
             }
+            is TaskEvent.PriorityChanged -> old?.copy(priority = e.priority, manualPriority = e.manual, updatedAt = e.at)
+            is TaskEvent.AttemptFailed -> old?.let { t ->
+                t.copy(retries = t.retries + 1, failures = t.failures + (e.loopKey to (t.failures[e.loopKey] ?: 0) + 1), lastReason = e.code, updatedAt = e.at)
+            }
+            is TaskEvent.Continued -> old?.copy(continuations = old.continuations + 1, updatedAt = e.at)
+            is TaskEvent.VerificationRecorded -> old?.copy(verification = e.record, updatedAt = e.at)
+            // Пустая область — «без области» (как при создании), а не пустой список (ревью 18 октября 2026).
+            is TaskEvent.ScopeChanged -> old?.copy(scope = e.scope.ifEmpty { null }, updatedAt = e.at)
+            is TaskEvent.PolicyChanged -> old?.copy(policy = e.policy, updatedAt = e.at)
+            is TaskEvent.HoldChanged -> old?.copy(held = e.held, updatedAt = e.at)
+            is TaskEvent.CountersReset -> old?.copy(retries = 0, continuations = 0, failures = emptyMap(), updatedAt = e.at)
+            is TaskEvent.ArchiveChanged -> old?.copy(archived = e.archived, updatedAt = e.at)
+            is TaskEvent.ReviewRecorded -> old?.let { t ->
+                val reviews = if (e.record.verdict == ReviewVerdict.NEEDS_EXPERT) t.reviews - ReviewRole.SECURITY else t.reviews
+                t.copy(reviews = reviews + (e.record.role to e.record), updatedAt = e.at)
+            }
+            is TaskEvent.SlotExcluded -> old?.copy(excludedSlot = e.slot, updatedAt = e.at)
         }
 
         private val SCOPE_PATH = Regex("[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*")

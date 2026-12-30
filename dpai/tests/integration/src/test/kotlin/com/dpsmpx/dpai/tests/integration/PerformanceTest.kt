@@ -47,6 +47,7 @@ import com.dpsmpx.dpai.tasks.Tasks
 import com.dpsmpx.dpai.tasks.TasksState
 import com.dpsmpx.dpai.verification.Verifier
 import java.io.File
+import java.lang.management.ManagementFactory
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.StandardCopyOption
@@ -82,6 +83,10 @@ class PerformanceTest {
         private var count = 0
         private var sumNs = 0L
         private var maxNs = 0L
+        var tickMaxNs = 0L
+            private set
+
+        fun startTick() { tickMaxNs = 0L }
 
         override fun appendDurably(path: String, bytes: ByteArray) {
             val start = clock.monotonicNanos()
@@ -92,6 +97,7 @@ class PerformanceTest {
                 count++
                 sumNs += elapsed
                 maxNs = maxOf(maxNs, elapsed)
+                tickMaxNs = maxOf(tickMaxNs, elapsed)
             }
         }
 
@@ -472,16 +478,16 @@ class PerformanceTest {
 
     /** ТЗ, §93: 100+ задач, 50 слотов, 20 targets, 20+ параллельных сессий, тысячи событий. */
     @Test
-    fun stress() = load("нагрузка ТЗ §93", tasks = 120, slots = 50, targets = 20, perTarget = 2)
+    fun stress() = load(93, "нагрузка ТЗ §93", tasks = 120, slots = 50, targets = 20, perTarget = 2)
 
     /** ТЗ, §94: 1000 задач, 100 слотов, 50 targets, 50 параллельных сессий — поиск архитектурных пределов. */
     @Test
-    fun extremeStress() = load("экстремум ТЗ §94", tasks = 1000, slots = 100, targets = 50, perTarget = 1)
+    fun extremeStress() = load(94, "экстремум ТЗ §94", tasks = 1000, slots = 100, targets = 50, perTarget = 1)
 
     /** Бюджет одного запуска сессии контуром (`docs/PERFORMANCE.md`, §3): аренда, сессия, контекст, вызов агента, журнал. */
     private val launchBudgetMs = 20.0
 
-    private fun load(name: String, tasks: Int, slots: Int, targets: Int, perTarget: Int) {
+    private fun load(section: Int, name: String, tasks: Int, slots: Int, targets: Int, perTarget: Int) {
         val disk = JournalTiming(NioVfs(Files.createTempDirectory(dir, "load")), real)
         val j = (EventJournal.open(disk, "journal.log") as Outcome.Success).value
         val o = orchestrator(slots, targets, perTarget, j)
@@ -496,16 +502,26 @@ class PerformanceTest {
         var totalMs = 0.0
         var ticks = 0
         val tickSamples = mutableListOf<TimingEvidence.Tick>()
+        // Обе пробы CPU за границами замера. Не меняем настройки JVM, если счётчик выключен.
+        val cpu = ManagementFactory.getThreadMXBean().takeIf { it.isCurrentThreadCpuTimeSupported && it.isThreadCpuTimeEnabled }
         disk.reset()
+        val origin = real.monotonicNanos()
         while (all.any { o.tasks.tasks.getValue(it).state != TaskState.DONE } && ticks < 2000) {
             val launchedBefore = o.sessions.sessions.size
             val recordsBefore = disk.writes
             val journalBefore = disk.elapsedNs
+            disk.startTick()
+            val cpuStart = cpu?.currentThreadCpuTime ?: -1L
             val t0 = real.monotonicNanos()
             o.tick()
-            val ms = (real.monotonicNanos() - t0) / 1_000_000.0
-            val journalMs = (disk.elapsedNs - journalBefore) / 1e6
-            tickSamples += TimingEvidence.Tick(ms, journalMs, disk.writes - recordsBefore, o.sessions.sessions.size - launchedBefore)
+            val elapsed = real.monotonicNanos() - t0
+            val cpuEnd = cpu?.currentThreadCpuTime ?: -1L
+            val sample = TimingEvidence.Tick(elapsed, disk.elapsedNs - journalBefore, disk.writes - recordsBefore,
+                o.sessions.sessions.size - launchedBefore, t0 - origin, disk.tickMaxNs,
+                if (cpuStart >= 0 && cpuEnd >= cpuStart) cpuEnd - cpuStart else null)
+            tickSamples += sample
+            val ms = sample.totalMs
+            val journalMs = sample.journalMs
             if (ms > worstTick) {
                 worstTick = ms
                 worstTickJournalMs = journalMs
@@ -529,12 +545,15 @@ class PerformanceTest {
         note(String.format(Locale.ROOT,
             "%s: журнал в худшем такте %.3f мс; максимум вне appendDurably %.3f мс; сумма вне appendDurably %.3f мс",
             name, worstTickJournalMs, worstOutsideJournalMs, (totalMs - disk.elapsedNs / 1e6).coerceAtLeast(0.0)))
+        reportFile("session-ticks-$section.tsv")?.writeText(TimingEvidence.ticksTsv(tickSamples))
         for ((index, reasons) in TimingEvidence.selectTicks(tickSamples)) {
             val tick = tickSamples[index]
             note(String.format(Locale.ROOT,
                 "%s: такт #%d [%s] всего=%.3f мс журнал=%.3f мс остаток=%.3f мс записей=%d запусков=%d",
                 name, index + 1, reasons.joinToString(","), tick.totalMs, tick.journalMs, tick.outsideMs, tick.writes, tick.launches))
         }
+        assertEquals(disk.elapsedNs, tickSamples.sumOf { it.journalNs })
+        assertTrue(tickSamples.all { it.longestWriteNs in 0..it.journalNs && it.journalNs <= it.totalNs })
         assertEquals(ticks, tickSamples.size)
         assertEquals(launched, tickSamples.sumOf { it.launches })
         assertEquals(disk.writes, tickSamples.sumOf { it.writes })

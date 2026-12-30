@@ -16,6 +16,7 @@ import com.dpsmpx.dpai.core.state.HeartbeatFreshness
 import com.dpsmpx.dpai.core.state.SessionLifecycle
 import com.dpsmpx.dpai.core.state.SessionState
 import com.dpsmpx.dpai.core.state.TransitionMode
+import com.dpsmpx.dpai.core.state.updateRecords
 
 /**
  * Решения о сессиях (`docs/SESSION_MODEL.md`; ТЗ, §8, §15, §29). Как и у
@@ -173,34 +174,31 @@ class Sessions(val policy: SessionPolicy = SessionPolicy()) {
         /** Свёртка события в состояние; недопустимый переход в журнале — несовместимость, а не тихая правка. */
         fun apply(state: SessionsState, e: SessionEvent): SessionsState = applyAll(state, listOf(e))
 
-        /** Одна приватная копия карты на пачку; исходное состояние не меняется даже при отказе перехода. */
+        /** Один снимок на пачку; исходное состояние не меняется даже при отказе перехода. */
         fun applyAll(state: SessionsState, events: List<SessionEvent>): SessionsState {
             if (events.isEmpty()) return state
-            val sessions = state.sessions.toMutableMap()
-            for (e in events) applyTo(sessions, e)
+            val sessions = state.sessions.updateRecords(events, { it.session }, ::updated)
             return state.withRecords(sessions, events.filterIsInstance<SessionEvent.Created>().map { it.session })
         }
 
-        private fun applyTo(sessions: MutableMap<SessionId, SessionRecord>, e: SessionEvent) {
-            when (e) {
-                is SessionEvent.Created -> sessions[e.session] = SessionRecord(
-                    e.session, e.key, e.task, e.slot, e.subscription, e.target, e.configDir, e.provider, e.continues,
-                    createdAt = e.at, updatedAt = e.at, review = e.review, apiModel = e.apiModel,
-                )
-                is SessionEvent.StateChanged -> sessions.computeIfPresent(e.session) { _, r ->
-                    check(SessionLifecycle.table.isAllowed(r.state, e.to, TransitionMode.EXPLICIT)) { "сессия ${e.session}: ${r.state} → ${e.to}" }
-                    r.copy(state = e.to, updatedAt = e.at, lastReason = e.reason ?: r.lastReason)
-                }
-                is SessionEvent.Heartbeat -> sessions.computeIfPresent(e.session) { _, r ->
-                    r.copy(lastHeartbeat = e.at, updatedAt = e.at, agentSequence = maxOf(r.agentSequence, e.agentSequence ?: 0))
-                }
-                is SessionEvent.TurnStarted -> sessions.computeIfPresent(e.session) { _, r -> r.copy(turn = e.turn, lastHeartbeat = e.at, updatedAt = e.at) }
-                is SessionEvent.TurnFinished -> sessions.computeIfPresent(e.session) { _, r -> r.copy(lastHeartbeat = e.at, updatedAt = e.at) }
-                is SessionEvent.Output, is SessionEvent.ToolStarted -> sessions.computeIfPresent(e.session) { _, r -> r.copy(lastHeartbeat = e.at, updatedAt = e.at) }
-                is SessionEvent.PromptPrepared -> sessions.computeIfPresent(e.session) { _, r -> r.copy(usage = r.usage.plus(e.facts), updatedAt = e.at) }
-                is SessionEvent.TurnUsage -> sessions.computeIfPresent(e.session) { _, r -> r.copy(usage = r.usage.plus(e.usage), updatedAt = e.at) }
-                is SessionEvent.TurnTools -> sessions.computeIfPresent(e.session) { _, r -> r.copy(usage = r.usage.plus(e.tools), updatedAt = e.at) }
+        private fun updated(old: SessionRecord?, e: SessionEvent): SessionRecord? = when (e) {
+            is SessionEvent.Created -> SessionRecord(
+                e.session, e.key, e.task, e.slot, e.subscription, e.target, e.configDir, e.provider, e.continues,
+                createdAt = e.at, updatedAt = e.at, review = e.review, apiModel = e.apiModel,
+            )
+            is SessionEvent.StateChanged -> old?.let { r ->
+                check(SessionLifecycle.table.isAllowed(r.state, e.to, TransitionMode.EXPLICIT)) { "сессия ${e.session}: ${r.state} → ${e.to}" }
+                r.copy(state = e.to, updatedAt = e.at, lastReason = e.reason ?: r.lastReason)
             }
+            is SessionEvent.Heartbeat -> old?.let { r ->
+                r.copy(lastHeartbeat = e.at, updatedAt = e.at, agentSequence = maxOf(r.agentSequence, e.agentSequence ?: 0))
+            }
+            is SessionEvent.TurnStarted -> old?.copy(turn = e.turn, lastHeartbeat = e.at, updatedAt = e.at)
+            is SessionEvent.TurnFinished -> old?.copy(lastHeartbeat = e.at, updatedAt = e.at)
+            is SessionEvent.Output, is SessionEvent.ToolStarted -> old?.copy(lastHeartbeat = e.at, updatedAt = e.at)
+            is SessionEvent.PromptPrepared -> old?.copy(usage = old.usage.plus(e.facts), updatedAt = e.at)
+            is SessionEvent.TurnUsage -> old?.copy(usage = old.usage.plus(e.usage), updatedAt = e.at)
+            is SessionEvent.TurnTools -> old?.copy(usage = old.usage.plus(e.tools), updatedAt = e.at)
         }
     }
 }

@@ -49,19 +49,32 @@ class TimingEvidenceTest {
     }
 
     @Test
+    fun reportKeepsEveryTickInOrderAndDistinguishesUnavailableCpuFromZero() {
+        val ticks = listOf(
+            TimingEvidence.Tick(1001, 200, 3, 5, 0, 130, 0),
+            TimingEvidence.Tick(900, 0, 0, 0, 1050, 0, null),
+        )
+        assertEquals(listOf(
+            "tick\toffset_ns\ttotal_ns\tjournal_ns\tlongest_write_ns\tcpu_ns\twrites\tlaunches",
+            "1\t0\t1001\t200\t130\t0\t3\t5",
+            "2\t1050\t900\t0\t0\t\t0\t0",
+        ), TimingEvidence.ticksTsv(ticks).trimEnd().lines())
+    }
+
+    @Test
     fun slowJournalAndSlowOutsideTicksRemainDistinct() {
         val ticks = List(20) { i ->
             when (i) {
-                2 -> TimingEvidence.Tick(80.0, 75.0, 20, 1)
-                4 -> TimingEvidence.Tick(70.0, 1.0, 1, 3)
-                else -> TimingEvidence.Tick(2.0, 1.0, 1, 0)
+                2 -> TimingEvidence.Tick(80_000_000, 75_000_000, 20, 1, 0, 75_000_000, null)
+                4 -> TimingEvidence.Tick(70_000_000, 1_000_000, 1, 3, 0, 1_000_000, null)
+                else -> TimingEvidence.Tick(2_000_000, 1_000_000, 1, 0, 0, 1_000_000, null)
             }
         }
         val selected = TimingEvidence.selectTicks(ticks)
         assertTrue("journal" in selected.getValue(2))
         assertTrue("outside" in selected.getValue(4))
         assertEquals(69.0, ticks[4].outsideMs)
-        assertEquals(0.0, TimingEvidence.Tick(1.0, 2.0, 0, 0).outsideMs)
+        assertEquals(0.0, TimingEvidence.Tick(1_000_000, 2_000_000, 0, 0, 0, 2_000_000, null).outsideMs)
         assertEquals(emptyMap(), TimingEvidence.selectTicks(emptyList()))
     }
 }

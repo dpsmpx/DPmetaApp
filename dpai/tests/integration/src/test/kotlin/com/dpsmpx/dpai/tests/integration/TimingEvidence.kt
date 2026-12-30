@@ -2,8 +2,22 @@ package com.dpsmpx.dpai.tests.integration
 
 /** Чистая обработка уже собранных измерений, вне измеряемого интервала. */
 internal object TimingEvidence {
-    data class Tick(val totalMs: Double, val journalMs: Double, val writes: Int, val launches: Int) {
-        val outsideMs: Double get() = (totalMs - journalMs).coerceAtLeast(0.0)
+    data class Tick(
+        val totalNs: Long, val journalNs: Long, val writes: Int, val launches: Int,
+        val offsetNs: Long, val longestWriteNs: Long, val cpuNs: Long?,
+    ) {
+        val totalMs: Double get() = totalNs / 1e6
+        val journalMs: Double get() = journalNs / 1e6
+        val outsideMs: Double get() = (totalNs - journalNs).coerceAtLeast(0L) / 1e6
+    }
+
+    /** Время CPU включает работу в appendDurably. Эти столбцы нельзя складывать. */
+    fun ticksTsv(ticks: List<Tick>): String = buildString {
+        appendLine("tick\toffset_ns\ttotal_ns\tjournal_ns\tlongest_write_ns\tcpu_ns\twrites\tlaunches")
+        ticks.forEachIndexed { index, t ->
+            appendLine(listOf(index + 1, t.offsetNs, t.totalNs, t.journalNs, t.longestWriteNs,
+                t.cpuNs ?: "", t.writes, t.launches).joinToString("\t"))
+        }
     }
 
     private fun rank(values: List<Double>): List<Int> =
