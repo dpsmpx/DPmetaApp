@@ -3,6 +3,7 @@ package com.dpsmpx.dpai.providers
 import com.dpsmpx.dpai.core.chat.ChatPoll
 import com.dpsmpx.dpai.core.diagnostics.DiagCode
 import com.dpsmpx.dpai.core.diagnostics.DiagnosticCollector
+import com.dpsmpx.dpai.core.hashing.Hashing
 import com.dpsmpx.dpai.core.ids.AccountId
 import com.dpsmpx.dpai.core.ids.CorrelationId
 import com.dpsmpx.dpai.core.ids.IdKinds
@@ -75,6 +76,25 @@ data class Conversation(val id: CorrelationId, val profile: AccountId, val title
             (it.role == ChatRole.USER || it.status == EntryStatus.OK || it.status == EntryStatus.LENGTH) }
         .map { ChatMessage(it.role, it.contextText) }
 
+    /** Резервируем те же реплики, которые projectContext обязательно оставляет в запросе. */
+    fun projectRequest(scope: String, allowLegacy: Boolean, maxMessages: Int, text: String): ProjectRequest {
+        val latest = entries.lastOrNull()
+        val first = if (maxMessages == 0) null else entries.dropLast(1).firstOrNull {
+            it.role == ChatRole.USER && it.contextText.isNotBlank() &&
+                (it.contextScope == scope || allowLegacy && it.contextScope == null)
+        }
+        val required = listOfNotNull(first?.contextText, text)
+        val objective = if (first == null || first.contextText == text) text else
+            "Исходная цель человека:\n${first.contextText}\nТекущий запрос:\n$text"
+        // Источник со ссылками может быть отозван проверкой свежести. Не ссылаемся на него.
+        if (objective.length < 512 || latest?.role != ChatRole.USER || latest.contextText != text ||
+            !first?.contextSources.isNullOrEmpty()) return ProjectRequest(required, objective)
+        val where = if (first == null) "Запрос — последняя реплика человека."
+            else "Исходная цель — первая реплика человека, текущий запрос — последняя."
+        val digest = Hashing.sha256(JsonArray(required.map(::JsonString))).hex
+        return ProjectRequest(required, "$where SHA-256: $digest")
+    }
+
     /** Смена области/байтов отзывает прошлые ответы; история в UI сохраняется полностью. */
     fun projectContext(scope: String, hashes: Map<String, String?>, allowLegacy: Boolean, maxMessages: Int,
         maxChars: Int, maxTokens: Long, commit: String? = null, commitVerified: Boolean = true): Outcome<ProjectChatContext> {
@@ -134,6 +154,8 @@ data class Conversation(val id: CorrelationId, val profile: AccountId, val title
 
 private fun List<ChatEntry>.tokensSince(initial: ChatTokens): ChatTokens =
     fold(initial) { sum, entry -> entry.chatWork?.let { sum + it.tokens } ?: sum }
+
+data class ProjectRequest(val required: List<String>, val objective: String)
 
 data class ProjectChatContext(val messages: List<ChatMessage>, val omitted: Int, val sources: Map<String, String?>)
 

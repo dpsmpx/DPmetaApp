@@ -204,7 +204,6 @@ internal object ApiProjectRuntime {
         val evidenceCommit: String? get() = contextEvidence.commit
         private val sent = hashMapOf<String, String>()
         private var trackingSent = false
-        private var objective = ""
         private var incompleteEvidence = false
         val evidenceScope: String get() = binding.chatEvidenceRevision(chatAccess, incompleteEvidence || contextEvidence.incomplete)
         val evidenceSources: Map<String, String?> get() = contextEvidence.sources
@@ -253,17 +252,13 @@ internal object ApiProjectRuntime {
                     visualTokens: Long = 0): Outcome<ChatContextUpdate> {
             (current() as? Outcome.Failure)?.let { return it }
             contextCancel = cancel
-            val firstGoal = conversation.entries.firstOrNull { it.role == com.dpsmpx.dpai.providers.ChatRole.USER &&
-                (it.contextScope == contextScope || !settings.explicit && it.contextScope == null) }?.text
-            objective = if (firstGoal != null && firstGoal != text && contextProfile.historyMessages > 0)
-                "Исходная цель человека:\n$firstGoal\nТекущий запрос:\n$text" else text
+            val request = conversation.projectRequest(contextScope, !settings.explicit, contextProfile.historyMessages, text)
             val baseSystem = system() + if (trackingSent)
                 "\nПроект изменился. Ниже обновлённый контекст. Предыдущие результаты инструментов могут устареть. Перечитай нужные файлы и правила, не повторяй выполненные действия.\n" else ""
             val toolArray = JsonArray(tools.map { JsonObject.of("name" to JsonString(it.name), "description" to JsonString(it.description), "schema" to it.inputSchema) })
             val toolText = CanonicalJson.write(toolArray)
-            val requiredMessages = listOfNotNull(firstGoal?.takeIf { it != text && contextProfile.historyMessages > 0 }, text)
             val service = CanonicalJson.write(JsonObject.of("system" to JsonString(baseSystem), "tools" to toolArray,
-                "messages" to JsonArray(requiredMessages.map(::JsonString))))
+                "messages" to JsonArray(request.required.map(::JsonString))))
             // D-230: стартовый пакет и история не занимают место, нужное циклу инструментов.
             var reserveChars = maxOf(2000, contextProfile.maxChars / 4)
             var reserveTokens = maxOf(1000L, contextProfile.maxTokens / 4)
@@ -274,7 +269,7 @@ internal object ApiProjectRuntime {
                     if (visualTokens > 0) "запрос с вложениями и обязательный контекст не помещаются в бюджет проекта. Уменьшите вложения или увеличьте бюджет контекста"
                     else "обязательные инструкции, схемы и запрос человека превышают бюджет контекста")
                 val budget = com.dpsmpx.dpai.contexts.ContextPolicy(maxChars = packetChars, maxTokens = packetTokens)
-                return contextPacket(objective, emptyList(), budget = budget, autoSelect = false)
+                return contextPacket(request.objective, emptyList(), budget = budget, autoSelect = false)
             }
             var assembled = startPacket()
             if (assembled is Outcome.Failure && assembled.errors.any { it.code == DiagCode.CONTEXT_BUDGET_EXCEEDED }) {

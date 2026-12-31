@@ -109,6 +109,7 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
         val generation = generationConfig(model, request)
         val context = ToolRoundContext(request, contents(request), ::contents)
         var serial = 0
+        // При сжатии заново кодируются и старые ответы. Их серверные id нужны до конца хода.
         val providerIds = hashMapOf<String, String>()
         return ToolLoop.run(mutableListOf(), tools, cancel, onText, turn = context.turn { current, history ->
             val body = linkedMapOf<String, JsonValue>("contents" to JsonArray(history), "tools" to JsonArray(listOf(JsonObject.of("functionDeclarations" to JsonArray(tools.map(ToolLoop::schema))))))
@@ -126,7 +127,6 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
             val parts = content["parts"].arr()
             val calls = arrayListOf<ToolCall>()
             val seenIds = hashSetOf<String>()
-            providerIds.clear()
             for (part in parts) {
                 val call = part.obj()?.get("functionCall").obj() ?: continue
                 val name = call["name"].str()
