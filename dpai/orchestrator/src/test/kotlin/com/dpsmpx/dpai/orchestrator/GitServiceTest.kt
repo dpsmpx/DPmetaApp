@@ -66,6 +66,23 @@ class GitServiceTest {
     }
 
     @Test
+    fun chatHeadDistinguishesFailedProbeUnbornBranchAndCommit() {
+        val empty = dir.resolve("empty").toString()
+        assertIs<Outcome.Failure>(git.contextHead(empty))
+        sh("init", "-q", "-b", "main", empty)
+        assertEquals(Outcome.success(null), git.contextHead(empty))
+        val root = repo().root
+        val initial = git.status(root).valueOrNull()!!.head!!
+        File(root, "README.md").appendText("правка")
+        assertEquals(initial, git.contextHead(root).valueOrNull())
+        sh("-C", root, "commit", "-qam", "правка")
+        val next = git.contextHead(root).valueOrNull()!!
+        assertTrue(initial != next)
+        sh("-C", root, "checkout", "-q", "--detach")
+        assertEquals(next, git.contextHead(root).valueOrNull())
+    }
+
+    @Test
     fun boundedStatusObservesRealBranchDetachedHeadAndDirtyFiles() {
         val repo = repo()
         val initial = git.status(repo.root, 256 * 1024).valueOrNull()!!

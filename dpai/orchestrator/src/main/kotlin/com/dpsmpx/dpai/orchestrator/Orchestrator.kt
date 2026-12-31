@@ -2113,6 +2113,13 @@ class Orchestrator(
         })
     }
 
+    /** Частая сверка API-чата не сканирует рабочее дерево и не обновляет индекс. */
+    fun workspaceHeadProbe(path: String): Outcome<() -> Outcome<String?>> {
+        when (val allowed = workspaceGitProbe(path)) { is Outcome.Failure -> return allowed; is Outcome.Success -> Unit }
+        val client = git ?: return Outcome.failure(DiagCode.UNSUPPORTED, "клиент Git не готов")
+        return Outcome.success({ client.contextHead(path) })
+    }
+
     /** Отобранные оболочкой пути, без внешнего diff/textconv; исполнение после освобождения замка. */
     fun workspaceDiffProbe(path: String, head: String, paths: List<String>): Outcome<() -> Outcome<com.dpsmpx.dpai.execution.process.Completed>> {
         when (val allowed = workspaceGitProbe(path)) { is Outcome.Failure -> return allowed; is Outcome.Success -> Unit }

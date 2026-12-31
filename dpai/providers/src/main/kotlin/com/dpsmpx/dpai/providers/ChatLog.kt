@@ -77,10 +77,10 @@ data class Conversation(val id: CorrelationId, val profile: AccountId, val title
 
     /** Смена области/байтов отзывает прошлые ответы; история в UI сохраняется полностью. */
     fun projectContext(scope: String, hashes: Map<String, String?>, allowLegacy: Boolean, maxMessages: Int,
-        maxChars: Int, maxTokens: Long, commit: String? = null): Outcome<ProjectChatContext> {
+        maxChars: Int, maxTokens: Long, commit: String? = null, commitVerified: Boolean = true): Outcome<ProjectChatContext> {
         val candidates = entries.withIndex().filter { (i, e) ->
             e.contextText.isNotBlank() && (e.role == ChatRole.USER || e.status == EntryStatus.OK || e.status == EntryStatus.LENGTH) &&
-                (i == entries.lastIndex && e.role == ChatRole.USER || e.contextScope == scope && (e.role == ChatRole.USER || e.contextCommit == commit) && e.contextSources.all { (p, h) -> hashes.containsKey(p) && hashes[p] == h } ||
+                (i == entries.lastIndex && e.role == ChatRole.USER || e.contextScope == scope && (e.role == ChatRole.USER || commitVerified && e.contextCommit == commit) && e.contextSources.all { (p, h) -> hashes.containsKey(p) && hashes[p] == h } ||
                     allowLegacy && e.contextScope == null && e.role == ChatRole.USER)
         }
         val latest = candidates.lastOrNull()?.takeIf { it.value.role == ChatRole.USER }
@@ -103,7 +103,8 @@ data class Conversation(val id: CorrelationId, val profile: AccountId, val title
             if (text.length <= chars && cost <= tokens) { chosen += e; chars -= text.length; tokens -= cost }
         }
         val messages = chosen.sortedBy { it.index }.map { ChatMessage(it.value.role, it.value.contextText, it.value.deepSeekTurn) }
-        return Outcome.success(ProjectChatContext(messages, entries.size - messages.size))
+        val sources = chosen.flatMap { it.value.contextSources.entries }.associate { it.key to it.value }
+        return Outcome.success(ProjectChatContext(messages, entries.size - messages.size, sources))
     }
 
     /** Новая реплика закрывает предыдущий вопрос. Повторная отправка того же выбора невозможна. */
@@ -134,7 +135,7 @@ data class Conversation(val id: CorrelationId, val profile: AccountId, val title
 private fun List<ChatEntry>.tokensSince(initial: ChatTokens): ChatTokens =
     fold(initial) { sum, entry -> entry.chatWork?.let { sum + it.tokens } ?: sum }
 
-data class ProjectChatContext(val messages: List<ChatMessage>, val omitted: Int)
+data class ProjectChatContext(val messages: List<ChatMessage>, val omitted: Int, val sources: Map<String, String?>)
 
 /**
  * Переписка чатов — документ `dpai.api-chats` v9, читает v1–v8 (`docs/DATA_MODEL.md`).

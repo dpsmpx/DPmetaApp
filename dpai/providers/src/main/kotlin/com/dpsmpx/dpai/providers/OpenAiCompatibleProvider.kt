@@ -128,14 +128,19 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
             } ?: true
             if (fits) initial else system + checkNotNull(DeepSeekChat.history(request.messages, null, reuse = false))
         } else messages(request, MessageFormat.CHAT)
-        val messages = history.toMutableList()
+        val context = ToolRoundContext(request, history) { current ->
+            if (deepSeekThinking) listOfNotNull(systemMessage(current, MessageFormat.CHAT)) +
+                checkNotNull(DeepSeekChat.history(current.messages, null, reuse = false))
+            else messages(current, MessageFormat.CHAT)
+        }
+        val messages = mutableListOf<JsonValue>()
         var terminal: JsonObject? = null
         var visualTokens = ApiChatOptions.estimatedAttachmentTokens(profile, request)
         // OpenAI требует отдельное сообщение tool на каждый вызов, поэтому они разворачиваются перед HTTP.
-        return ToolLoop.run(messages, tools, cancel, onText, turn = turn@{ roundHistory ->
+        return ToolLoop.run(messages, tools, cancel, onText, turn = context.turn { current, roundHistory ->
             val flattened = roundHistory.flatMap { if (it is JsonArray) it.items else listOf(it) }
             val body = bodyOf(flattened)
-            (checkContext(request, body, flattened, MessageFormat.CHAT, visualTokens) as? Outcome.Failure)?.let { return@turn it }
+            (checkContext(current, body, flattened, MessageFormat.CHAT, visualTokens) as? Outcome.Failure)?.let { return@turn it }
             val reply = when (val r = json(HttpCall("POST", url("/chat/completions"), headers, CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret()), cancel)) {
                 is Outcome.Failure -> return@turn r
                 is Outcome.Success -> r.value
@@ -175,8 +180,8 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
                 usage?.let { cachedPromptTokens(it, request.model) }))
         }, results = { values -> JsonArray(values.map { (call, result) -> JsonObject.of("role" to jstr("tool"), "tool_call_id" to jstr(call.id), "content" to jstr(if (result.isError) "ERROR: ${result.text}" else result.text)) }) },
             execute = run, onUsage = request.onToolRoundUsage, onRequestUsage = request.onRequestUsage, failedRoundLimit = request.failedToolRoundLimit, inputBudget = request.inputBudget).map { reply ->
-                val final = terminal ?: return@map reply
-                val completed = messages.drop(history.size).flatMap { if (it is JsonArray) it.items else listOf(it) } + final
+                val final = terminal?.takeUnless { context.refreshed } ?: return@map reply
+                val completed = messages.flatMap { if (it is JsonArray) it.items else listOf(it) } + final
                 reply.copy(deepSeekTurn = DeepSeekChat.remember(binding, request, reply, completed))
             }
     }
@@ -304,11 +309,11 @@ class OpenAiCompatibleProvider(profile: ApiProfile, key: Secret?, transport: Tra
 
     /** Stateless Responses для проектных раундов OpenAI и Grok. */
     private fun responses(request: ChatRequest, tools: List<ToolSpec>, cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply> {
-        val messages = messages(request, MessageFormat.RESPONSES).toMutableList()
+        val context = ToolRoundContext(request, messages(request, MessageFormat.RESPONSES)) { messages(it, MessageFormat.RESPONSES) }
         var attachmentTokens = ApiChatOptions.estimatedAttachmentTokens(profile, request)
-        return ToolLoop.run(messages, tools, cancel, onText, turn = turn@{ history ->
+        return ToolLoop.run(mutableListOf(), tools, cancel, onText, turn = context.turn { current, history ->
             val input = history.flatMap { if (it is JsonArray) it.items else listOf(it) }
-            val call = when (val built = responseCall(request, input, tools, false, attachmentTokens)) {
+            val call = when (val built = responseCall(current, input, tools, false, attachmentTokens)) {
                 is Outcome.Failure -> return@turn built
                 is Outcome.Success -> built.value
             }

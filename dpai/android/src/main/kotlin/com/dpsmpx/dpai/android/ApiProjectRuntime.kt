@@ -44,9 +44,11 @@ import com.dpsmpx.dpai.ui.AutomationPlan
 import com.dpsmpx.dpai.ui.DependencyAutomations
 import com.dpsmpx.dpai.ui.ToolchainDoctor
 import com.dpsmpx.dpai.providers.Cancel
+import com.dpsmpx.dpai.providers.ChatContextUpdate
 import com.dpsmpx.dpai.providers.ToolCall
 import com.dpsmpx.dpai.providers.ToolResult
 import com.dpsmpx.dpai.providers.ToolSpec
+import com.dpsmpx.dpai.ui.ApiContextEvidence
 import com.dpsmpx.dpai.ui.ApiProjectFiles
 import com.dpsmpx.dpai.ui.ApiQuickStart
 import com.dpsmpx.dpai.ui.ManualProfile
@@ -189,25 +191,28 @@ internal object ApiProjectRuntime {
             .binding(approvalOwner ?: "automation:" + project.project.value)
         val contextScope: String get() = binding.chatEvidenceRevision(chatAccess, false)
         private var contextCancel: Cancel? = null
-        private var contextCommit: String? = null
-        val evidenceCommit: String? get() = contextCommit
         private val workspace = com.dpsmpx.dpai.ui.ContextWorkspace(rawTree, contextProfile, binding, cancelled = { contextCancel?.cancelled == true }, progress = { phase, count ->
             parent?.let { permit -> LongJobs.get(context).report(permit.key, permit.runId, context.getString(when (phase) {
                 "scan" -> R.string.context_scan; "read" -> R.string.context_read; else -> R.string.context_assemble
             }, count)) }
         })
         private val tree: FileTree = workspace.tree
-        private val observed = linkedMapOf<String, String?>()
+        private val contextEvidence = ApiContextEvidence(binding, {
+            if (chatAccess == null || chatAccess == ApiChatAccess.FULL) model.contextHead(project, location)
+            else Outcome.success(null)
+        }, workspace::hashes)
+        val evidenceCommit: String? get() = contextEvidence.commit
         private val sent = hashMapOf<String, String>()
         private var trackingSent = false
         private var objective = ""
         private var incompleteEvidence = false
-        val evidenceScope: String get() = binding.chatEvidenceRevision(chatAccess, incompleteEvidence)
-        val evidenceSources: Map<String, String?> get() = observed.toMap()
+        val evidenceScope: String get() = binding.chatEvidenceRevision(chatAccess, incompleteEvidence || contextEvidence.incomplete)
+        val evidenceSources: Map<String, String?> get() = contextEvidence.sources
         internal fun matches(workspace: ChatProjectFiles): Boolean =
             workspace.project == project && workspace.location == location && workspace.target == targetSnapshot && workspace.profile == contextProfile
 
-        private fun current(): Outcome<Unit> {
+        fun current(): Outcome<Unit> {
+            if (contextCancel?.cancelled == true) return Outcome.failure(DiagCode.CANCELLED_BY_USER, "ход прерван")
             if (!sameTarget()) return targetChanged()
             if (chatAccess != null && ModelsStore.accessFor(requireNotNull(approvalOwner), project, targetSnapshot) != chatAccess)
                 return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "режим доступа чата изменился")
@@ -217,33 +222,43 @@ internal object ApiProjectRuntime {
                     else Outcome.failure(DiagCode.STATE_CONFLICT, "профиль контекста изменён; начните новый ход")
             }
         }
-        fun authorizeContext(): Outcome<Unit> = if (trackingSent) validateEvidence() else current()
-        private fun restrictedTool(id: String) = !com.dpsmpx.dpai.ui.ContextAccess.tool(contextProfile, id)
-        fun validateEvidence(): Outcome<Unit> {
+        private fun authorizeContext(): Outcome<Unit> {
             (current() as? Outcome.Failure)?.let { return it }
-            if (contextHead() != contextCommit)
-                return Outcome.failure(DiagCode.STATE_CONFLICT, "HEAD изменился во время ответа; подготовьте новый контекст")
-            return when (val r = workspace.hashes(observed.keys)) {
-                is Outcome.Failure -> r
-                is Outcome.Success -> if (r.value == observed) Outcome.success(Unit)
-                    else Outcome.failure(DiagCode.STATE_CONFLICT, "источники изменились во время ответа; подготовьте новый контекст")
+            return if (trackingSent) contextEvidence.authorizeAction() else Outcome.success(Unit)
+        }
+        private fun restrictedTool(id: String) = !com.dpsmpx.dpai.ui.ContextAccess.tool(contextProfile, id)
+
+        fun refreshContext(conversation: com.dpsmpx.dpai.providers.Conversation, text: String, cancel: Cancel,
+                           visualTokens: Long): Outcome<ChatContextUpdate?> {
+            (current() as? Outcome.Failure)?.let { return it }
+            when (val r = contextEvidence.check()) {
+                is Outcome.Failure -> return r
+                is Outcome.Success -> if (r.value != ApiContextEvidence.State.CHANGED) return Outcome.success(null)
             }
+            incompleteEvidence = true
+            return prepare(conversation, text, cancel, visualTokens)
         }
-        private fun contextHead(): String? =
-            if (chatAccess == null || chatAccess == ApiChatAccess.FULL) model.developmentGit(project, location, false).valueOrNull()?.status?.head else null
-        private fun observe(paths: Collection<String>): Outcome<Unit> {
-            if ((observed.keys + paths).distinct().size > 128) { incompleteEvidence = true; return Outcome.success(Unit) }
-            return when (val r = workspace.hashes(paths)) { is Outcome.Failure -> r; is Outcome.Success -> { observed.putAll(r.value); Outcome.success(Unit) } }
+
+        /** Готовый ответ остаётся видимым. Устаревший ответ не продолжает историю модели. */
+        fun finishContext(): Outcome<Unit> {
+            (current() as? Outcome.Failure)?.let { return it }
+            when (val r = contextEvidence.check()) {
+                is Outcome.Failure -> return r
+                is Outcome.Success -> if (r.value != ApiContextEvidence.State.CURRENT) incompleteEvidence = true
+            }
+            return current()
         }
+
         fun prepare(conversation: com.dpsmpx.dpai.providers.Conversation, text: String, cancel: Cancel,
-                    visualTokens: Long = 0): Outcome<Pair<List<com.dpsmpx.dpai.providers.ChatMessage>, String>> {
+                    visualTokens: Long = 0): Outcome<ChatContextUpdate> {
             (current() as? Outcome.Failure)?.let { return it }
             contextCancel = cancel
             val firstGoal = conversation.entries.firstOrNull { it.role == com.dpsmpx.dpai.providers.ChatRole.USER &&
                 (it.contextScope == contextScope || !settings.explicit && it.contextScope == null) }?.text
             objective = if (firstGoal != null && firstGoal != text && contextProfile.historyMessages > 0)
                 "Исходная цель человека:\n$firstGoal\nТекущий запрос:\n$text" else text
-            val baseSystem = system()
+            val baseSystem = system() + if (trackingSent)
+                "\nПроект изменился. Ниже обновлённый контекст. Предыдущие результаты инструментов могут устареть. Перечитай нужные файлы и правила, не повторяй выполненные действия.\n" else ""
             val toolArray = JsonArray(tools.map { JsonObject.of("name" to JsonString(it.name), "description" to JsonString(it.description), "schema" to it.inputSchema) })
             val toolText = CanonicalJson.write(toolArray)
             val requiredMessages = listOfNotNull(firstGoal?.takeIf { it != text && contextProfile.historyMessages > 0 }, text)
@@ -269,7 +284,6 @@ internal object ApiProjectRuntime {
                 assembled = startPacket()
             }
             val packet = when (val r = assembled) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
-            observed.putAll(packet.stamps)
             val oldPaths = conversation.entries.filter { it.contextScope == contextScope }.takeLast(contextProfile.historyMessages + 1)
                 .flatMap { it.contextSources.keys }.distinct().filter { contextProfile.canRead(it) && com.dpsmpx.dpai.ui.DevelopmentTools.safePath(it) }.take(256)
             val hashes = linkedMapOf<String, String?>()
@@ -278,34 +292,33 @@ internal object ApiProjectRuntime {
                 if (Clock.SYSTEM.monotonicNanos() - historyStarted > 10_000_000_000L || cancel.cancelled) break
                 workspace.hashes(listOf(path)).valueOrNull()?.let(hashes::putAll)
             }
-            hashes.putAll(observed)
+            hashes.putAll(contextEvidence.sources)
             val system = baseSystem + "\n" + packet.render()
             val wireSystem = CanonicalJson.write(JsonString(system))
             val history = when (val r = conversation.projectContext(contextScope, hashes, !settings.explicit, contextProfile.historyMessages,
                 contextProfile.maxChars - wireSystem.length - toolText.length - reserveChars,
-                contextProfile.maxTokens - com.dpsmpx.dpai.contexts.TokenEstimate.of(wireSystem + toolText) - reserveTokens - visualTokens, contextCommit)) {
+                contextProfile.maxTokens - com.dpsmpx.dpai.contexts.TokenEstimate.of(wireSystem + toolText) - reserveTokens - visualTokens, evidenceCommit, contextEvidence.known)) {
                 is Outcome.Failure -> return r; is Outcome.Success -> r.value
             }
+            contextEvidence.observe(history.sources)
             val prompt = system + "\nИстория: исключено реплик (область, устаревание, бюджет или промежуточные данные): ${history.omitted}. При необходимости спроси человека о пропущенном."
+            sent.clear()
             trackingSent = true
             packet.selection.included.forEach { sent[it.key] = it.hash.hex }
-            return Outcome.success(history.messages to prompt)
+            return Outcome.success(ChatContextUpdate(history.messages, prompt))
         }
         private fun contextPacket(text: String, paths: List<String>, reason: String? = null, acceptance: String? = null, related: String? = null, fromModel: Boolean = false, budget: com.dpsmpx.dpai.contexts.ContextPolicy? = null,
             autoSelect: Boolean = true): Outcome<com.dpsmpx.dpai.contexts.ContextPacket> {
-            val head = contextHead()
             val history = if (contextProfile.restricted) "История общих команд недоступна в ограниченной области; укажите разрешённый файл отчёта." else
                 model.manualHistory(project).valueOrNull()?.takeLast(4)?.let { CanonicalJson.write(com.dpsmpx.dpai.ui.DevelopmentDiagnostics.history(it)) }
                     ?: "История проверок недоступна; свежего доказательства нет."
-            val packet = when (val r = workspace.packet(text, paths, reason,
-                acceptance ?: "Критерии приёмки явно не указаны; исходный запрос человека сохранён целиком.",
-                related ?: "Связанные задачи не указаны.", history, head,
-                if (fromModel) com.dpsmpx.dpai.security.Origin.MODEL else com.dpsmpx.dpai.security.Origin.USER, budget, autoSelect)) { is Outcome.Failure -> return r; is Outcome.Success -> r }
-            val hashes = when (val r = workspace.hashes(packet.value.stamps.keys)) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
-            val currentHead = contextHead()
-            if (!packet.value.fresh(binding, hashes, currentHead)) return Outcome.failure(DiagCode.STATE_CONFLICT, "файлы изменились при сборке пакета контекста")
+            val packet = when (val r = contextEvidence.packet(initial = !fromModel) { head ->
+                workspace.packet(text, paths, reason,
+                    acceptance ?: "Критерии приёмки явно не указаны; исходный запрос человека сохранён целиком.",
+                    related ?: "Связанные задачи не указаны.", history, head,
+                    if (fromModel) com.dpsmpx.dpai.security.Origin.MODEL else com.dpsmpx.dpai.security.Origin.USER, budget, autoSelect)
+            }) { is Outcome.Failure -> return r; is Outcome.Success -> r }
             (current() as? Outcome.Failure)?.let { return it }
-            contextCommit = currentHead
             val cached = contextStore.remember(packet.value)
             return if (cached is Outcome.Failure) Outcome.success(packet.value.copy(incomplete = packet.value.incomplete + "cache_not_saved"), packet.diagnostics)
                 else packet
@@ -479,7 +492,7 @@ internal object ApiProjectRuntime {
                                 is Outcome.Success -> result.value
                             }
                             (current() as? Outcome.Failure)?.let { return it }
-                            observed.putAll(index.stamps)
+                            contextEvidence.observe(index.stamps)
                             incompleteEvidence = true
                             return Outcome.success(com.dpsmpx.dpai.ui.ContextTools.sourceIndex(index, sent))
                         }
@@ -496,12 +509,12 @@ internal object ApiProjectRuntime {
                     if (trackingSent && CanonicalJson.write(delivered).length > 26_000) {
                         if (constraints) {
                             incompleteEvidence = true
-                            observed.putAll(packet.stamps)
+                            contextEvidence.observe(packet.stamps)
                             return Outcome.success(com.dpsmpx.dpai.ui.ContextTools.sourceIndex(packet, sent))
                         }
                         return Outcome.failure(DiagCode.CONTEXT_BUDGET_EXCEEDED, "пакет превышает предел ответа инструмента; сократите выборку, обязательные источники не усекаются")
                     }
-                    observed.putAll(packet.stamps)
+                    contextEvidence.observe(packet.stamps)
                     if (trackingSent) packet.selection.included.forEach { sent[it.key] = it.hash.hex }
                     Outcome.success(delivered)
                 }
@@ -758,11 +771,11 @@ internal object ApiProjectRuntime {
             if (chatAccess?.tool(call.name) == false) return ToolResult("инструмент недоступен в выбранном режиме чата", true)
             (current() as? Outcome.Failure)?.let { return ToolResult(it.errors.joinToString("; ") { d -> d.message }, true) }
             val path = (call.input["path"] as? JsonString)?.value.orEmpty()
-            if (call.name in setOf("write_file", "replace_text", "delete_file") && !contextProfile.allowed(path))
+            if (call.name in ApiChatAccess.edits && !contextProfile.allowed(path))
                 return ToolResult("запись вне разрешённой области контекста", true)
             if (contextProfile.restricted && call.name in setOf("run_profile", "run_workflow", "list_workflows"))
                 return ToolResult("команды и сценарии не обеспечивают ограничение файловой области", true)
-            if (call.name in setOf("write_file", "replace_text", "delete_file")) {
+            if (call.name in ApiChatAccess.edits) {
                 (authorizeContext() as? Outcome.Failure)?.let { return ToolResult(it.errors.joinToString("; ") { d -> d.message }, true) }
                 val inputHash = Hashing.sha256(call.input).hex
                 val checked = AutomationWorkflows.dispatch(context, project.project,
@@ -789,6 +802,7 @@ internal object ApiProjectRuntime {
                     }
                 }
                 "run_workflow" -> {
+                    (authorizeContext() as? Outcome.Failure)?.let { return ToolResult(it.errors.joinToString("; ") { d -> d.message }, true) }
                     incompleteEvidence = true
                     val id = (call.input["id"] as? JsonString)?.value
                     val revision = (call.input["revision"] as? JsonString)?.value
@@ -822,10 +836,19 @@ internal object ApiProjectRuntime {
             return when (result) {
                 is Outcome.Failure -> ToolResult(result.diagnostics.joinToString("; ") { it.message }.take(20_000), true)
                 is Outcome.Success -> {
-                    if (call.name in setOf("read_file", "write_file", "replace_text", "delete_file")) {
-                        (observe(listOf(path)) as? Outcome.Failure)?.let { return ToolResult(it.errors.joinToString("; ") { d -> d.message }, true) }
+                    val details = com.dpsmpx.dpai.core.serialization.JsonParser().parse(result.value).valueOrNull() as? JsonObject
+                    if (call.name == "read_file") {
+                        // Отмечаем хеш отданных байтов, а не следующего чтения после возможной чужой правки.
+                        val digest = (details?.get("sha256") as? JsonString)?.value
+                            ?: return ToolResult("не удалось подтвердить содержимое прочитанного файла", true)
+                        contextEvidence.observe(mapOf(path to digest))
+                    } else if (call.name in ApiChatAccess.edits) {
+                        when (val stamps = workspace.hashes(listOf(path))) {
+                            is Outcome.Failure -> incompleteEvidence = true
+                            is Outcome.Success -> contextEvidence.observe(stamps.value, ownChange = true)
+                        }
                     } else if (call.name == "find_text") incompleteEvidence = true
-                    if (call.name in setOf("write_file", "replace_text", "delete_file")) {
+                    if (call.name in ApiChatAccess.edits) {
                         val path = (call.input["path"] as? JsonString)?.value.orEmpty()
                         val absolute = project.root.trimEnd('/') + "/" + path
                         val text = if (call.name == "delete_file") null else tree.read(path, com.dpsmpx.dpai.files.TextFile.MAX_EDIT_BYTES).valueOrNull()?.let { com.dpsmpx.dpai.files.TextFile.decode(it).valueOrNull() }
@@ -837,7 +860,6 @@ internal object ApiProjectRuntime {
                         if (chatAccess == null || chatAccess == ApiChatAccess.FULL)
                             AutomationEvents.fileChanged(context, project.project, path, Hashing.sha256(result.value).hex)
                     }
-                    val details = com.dpsmpx.dpai.core.serialization.JsonParser().parse(result.value).valueOrNull() as? JsonObject
                     val status = details?.get("status")
                     val automation = call.name in setOf("run_automation", "run_profile", ProjectCommand.TOOL) ||
                         call.name in com.dpsmpx.dpai.ui.ContextTools.aliases

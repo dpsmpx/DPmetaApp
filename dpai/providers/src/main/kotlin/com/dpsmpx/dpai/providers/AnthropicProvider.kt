@@ -71,7 +71,8 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
     override fun chatWithTools(request: ChatRequest, tools: List<ToolSpec>, cancel: Cancel, onText: (String) -> Unit, run: (ToolCall) -> ToolResult): Outcome<ChatReply> {
         keyMissing()?.let { return it }
         ApiChatOptions.attachmentFailure(profile, request)?.let { return it }
-        val messages = messages(request).toMutableList()
+        val context = ToolRoundContext(request, messages(request), ::messages)
+        val messages = mutableListOf<JsonValue>()
         val text = StringBuilder()
         val usage = ToolRoundUsage(request.onToolRoundUsage, request.onRequestUsage)
         var newRound = false
@@ -89,8 +90,9 @@ class AnthropicProvider(profile: ApiProfile, key: Secret?, transport: Transport)
                 text.append(piece)
                 onText(piece)
             }
-            var answer = turn(request, JsonArray(messages), tools, cancel, say)
-            while (answer.overBudget() && sent.shrink(messages)) answer = turn(request, JsonArray(messages), tools, cancel, say)
+            val send = context.turn { current, history -> turn(current, JsonArray(history), tools, cancel, say) }
+            var answer = send(messages)
+            while (answer.overBudget() && sent.shrink(messages)) answer = send(messages)
             val t = when (val r = answer) {
                 is Outcome.Failure -> return r
                 is Outcome.Success -> r.value

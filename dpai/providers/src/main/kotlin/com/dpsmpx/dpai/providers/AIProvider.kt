@@ -51,6 +51,8 @@ data class ChatRequest(
     /** Дополнительные снимки того же хода; первый image/pdf остаётся для совместимости. */
     val additionalImages: List<ChatImage> = emptyList(),
     val additionalPdfs: List<ChatPdf> = emptyList(),
+    /** Перед раундом инструментов. null в результате оставляет действующий пакет и историю. */
+    val refreshContext: (() -> Outcome<ChatContextUpdate?>)? = null,
 ) {
     val images: List<ChatImage> get() = listOfNotNull(image) + additionalImages
     val pdfs: List<ChatPdf> get() = listOfNotNull(pdf) + additionalPdfs

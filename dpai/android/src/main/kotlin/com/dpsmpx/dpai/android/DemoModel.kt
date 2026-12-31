@@ -724,7 +724,7 @@ class DemoModel(
 
     /** Подготовить API-доступ без такта и запуска очереди CLI-задач (D-214). */
     fun apiWorkspace(p: ProjectEntry): Outcome<com.dpsmpx.dpai.ui.ProjectWorkspaceView> {
-        if (!lock.tryLock()) return Outcome.failure(DiagCode.WORKTREE_OWNED, "контроллер занят; повторите запрос")
+        if (!lock.tryLock(BRIEF_WAIT_MS, TimeUnit.MILLISECONDS)) return Outcome.failure(DiagCode.WORKTREE_OWNED, "контроллер занят; повторите запрос")
         return try {
             val current = controller.project()
             if (current?.project != p.project) return Outcome.failure(DiagCode.STATE_CONFLICT, "рабочий проект переключён после отправки; повторите запрос в этом разговоре")
@@ -828,14 +828,22 @@ class DemoModel(
             onFinished,
         )
 
+    fun workspaceGit(p: ProjectEntry, location: com.dpsmpx.dpai.ui.WorkspaceLocation, timeout: Duration? = null): Outcome<com.dpsmpx.dpai.git.GitStatus> =
+        readWorkspaceGit(p, location, 0) { it.workspaceGitProbe(location.path, timeout) }
+
+    /** Фоновая сверка API-чата может дождаться короткого такта контроллера. */
+    fun contextHead(p: ProjectEntry, location: com.dpsmpx.dpai.ui.WorkspaceLocation): Outcome<String?> =
+        readWorkspaceGit(p, location, BRIEF_WAIT_MS) { it.workspaceHeadProbe(location.path) }
+
     /** Только захват ссылки — под замком; сам Git работает вне него (D-133). */
-    fun workspaceGit(p: ProjectEntry, location: com.dpsmpx.dpai.ui.WorkspaceLocation, timeout: Duration? = null): Outcome<com.dpsmpx.dpai.git.GitStatus> {
-        if (!lock.tryLock()) return Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.WORKTREE_OWNED, "контроллер занят; повторите обновление Git")
+    private fun <T> readWorkspaceGit(p: ProjectEntry, location: com.dpsmpx.dpai.ui.WorkspaceLocation, waitMs: Long,
+        probe: (com.dpsmpx.dpai.orchestrator.Orchestrator) -> Outcome<() -> Outcome<T>>): Outcome<T> {
+        if (!lock.tryLock(waitMs, TimeUnit.MILLISECONDS)) return Outcome.failure(DiagCode.WORKTREE_OWNED, "контроллер занят; повторите обновление Git")
         val read = try {
             val current = controller.project() ?: return Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.STATE_CONFLICT, "проект отключён")
             when (val allowed = workspaceLocked(current).allow(p, location, false)) {
                 is Outcome.Failure -> return allowed
-                is Outcome.Success -> (built as LiveSystem).orchestrator.workspaceGitProbe(location.path, timeout)
+                is Outcome.Success -> probe((built as LiveSystem).orchestrator)
             }
         } finally { lock.unlock() }
         return when (read) {

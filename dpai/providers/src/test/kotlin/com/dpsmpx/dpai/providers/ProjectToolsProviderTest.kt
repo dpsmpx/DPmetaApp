@@ -45,6 +45,41 @@ class ProjectToolsProviderTest {
         assertEquals(1, t.calls.size)
     }
 
+    @Test fun changedContextReplacesTheInitialHistoryAndKeepsOnlyOneExecutionPerTool() {
+        val replies = ArrayDeque(listOf(
+            openAi("""{"role":"assistant","tool_calls":[${call("a", "write_file")}]}""", "tool_calls"),
+            openAi("""{"role":"assistant","tool_calls":[${call("b", "read_file")}]}""", "tool_calls"),
+            openAi("""{"role":"assistant","content":"Готово"}""", "stop")
+        ))
+        val t = FakeTransport { FakeReply(200, replies.removeFirst()) }
+        val model = Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.deepseek.com/v1"), null, t) as ToolChat
+        val executed = mutableListOf<String>()
+        val prior = listOf(ChatMessage(ChatRole.USER, "прошлый вопрос"), ChatMessage(ChatRole.ASSISTANT, "старый ответ"))
+        val input = request.copy(messages = prior + request.messages, system = "старое правило", refreshContext = {
+            Outcome.success(if (executed.size == 1) ChatContextUpdate(request.messages, "свежее правило") else null)
+        })
+        val result = model.chatWithTools(input, tools, Cancel(), {}) { executed += it.name; ToolResult("готово-${it.id}") }
+        assertEquals("Готово", result.valueOrNull()?.text)
+        assertEquals(listOf("write_file", "read_file"), executed)
+        assertEquals(3, t.calls.size)
+        assertTrue("старый ответ" in t.bodyOf(t.calls.first()))
+        for (requestSent in t.calls.drop(1)) {
+            val body = t.bodyOf(requestSent)
+            assertTrue("старый ответ" !in body && "старое правило" !in body)
+            assertTrue("свежее правило" in body && "Исправь проект" in body && "готово-a" in body)
+        }
+        assertTrue("готово-b" in t.bodyOf())
+    }
+
+    @Test fun failedContextRefreshStopsBeforeNetworkOrSideEffects() {
+        val t = FakeTransport { error("отправка запрещена") }
+        val provider = Providers.of(profile(ProviderKind.OPENAI_COMPATIBLE, "https://api.openai.com/v1"), null, t) as ToolChat
+        val failure = Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.OPERATION_NOT_ALLOWED, "доступ отозван")
+        val result = provider.chatWithTools(request.copy(refreshContext = { failure }), tools, Cancel(), {}) { error("запрещено") }
+        assertEquals(failure, result)
+        assertTrue(t.calls.isEmpty())
+    }
+
     @Test fun officialOpenAiUsesStatelessResponsesAndPreservesReasoningItems() {
         var round = 0
         val first = """{"status":"completed","output":[{"type":"reasoning","id":"r1","summary":[],"encrypted_content":"opaque"},{"type":"function_call","id":"fc1","call_id":"c1","name":"read_file","arguments":"{}"}],"usage":{"input_tokens":3,"output_tokens":1}}"""

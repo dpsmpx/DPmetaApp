@@ -129,7 +129,7 @@ internal object ApiChatTurn {
                             is Outcome.Success -> r.value
                         }
                         observers.context(session.contextScope, session.evidenceCommit)
-                        val answer = tools.chatWithTools(ChatRequest(choice.model, prepared.first, prepared.second, attempt.profile.maxOutputTokens,
+                        val answer = tools.chatWithTools(ChatRequest(choice.model, prepared.messages, prepared.system, attempt.profile.maxOutputTokens,
                             effort = choice.effort,
                             inputBudget = com.dpsmpx.dpai.providers.ContextInputBudget(session.contextProfile.maxChars, session.contextProfile.maxTokens),
                             onToolRoundUsage = recordUsage,
@@ -139,7 +139,8 @@ internal object ApiChatTurn {
                             additionalImages = message.additionalImages,
                             additionalPdfs = message.additionalPdfs,
                             continuationScope = "${conversationId.value}:${session.contextScope}",
-                            beforeSend = { when (val allowed = authorize()) { is Outcome.Failure -> allowed; is Outcome.Success -> session.authorizeContext() } }),
+                            refreshContext = { session.refreshContext(withUser, text, cancel, visualTokens) },
+                            beforeSend = { when (val allowed = authorize()) { is Outcome.Failure -> allowed; is Outcome.Success -> session.current() } }),
                             session.tools, cancel, onText) { call ->
                             toolsStarted = true
                             val command = ApiProjectRuntime.isCommand(call)
@@ -162,14 +163,14 @@ internal object ApiChatTurn {
                             observers.tools(summary)
                             result
                         }
+                        // Ошибку провайдера и отмену нельзя подменять итоговой сверкой проекта.
+                        if (answer is Outcome.Failure) return@use answer
+                        (session.finishContext() as? Outcome.Failure)?.let { return@use it }
                         contextScope = session.evidenceScope
                         contextSources = session.evidenceSources
                         contextCommit = session.evidenceCommit
-                        when (val valid = session.validateEvidence()) {
-                            is Outcome.Failure -> valid
-                            is Outcome.Success -> answer.map { reply ->
-                                if (session.evidenceScope == session.contextScope && !cancel.cancelled) reply else reply.copy(deepSeekTurn = null)
-                            }
+                        answer.map { reply ->
+                            if (contextScope == session.contextScope && !cancel.cancelled) reply else reply.copy(deepSeekTurn = null)
                         }
                     }
                 }

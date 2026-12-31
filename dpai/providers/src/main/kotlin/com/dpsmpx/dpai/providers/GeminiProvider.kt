@@ -107,14 +107,14 @@ class GeminiProvider(profile: ApiProfile, key: Secret?, transport: Transport) : 
         ApiChatOptions.effortFailure(profile, model, request.effort, request.maxOutputTokens)?.let { return it }
         ApiChatOptions.attachmentFailure(profile, request)?.let { return it }
         val generation = generationConfig(model, request)
-        val messages = contents(request).toMutableList()
+        val context = ToolRoundContext(request, contents(request), ::contents)
         var serial = 0
         val providerIds = hashMapOf<String, String>()
-        return ToolLoop.run(messages, tools, cancel, onText, turn = turn@{ history ->
+        return ToolLoop.run(mutableListOf(), tools, cancel, onText, turn = context.turn { current, history ->
             val body = linkedMapOf<String, JsonValue>("contents" to JsonArray(history), "tools" to JsonArray(listOf(JsonObject.of("functionDeclarations" to JsonArray(tools.map(ToolLoop::schema))))))
-            request.system?.let { body["systemInstruction"] = JsonObject.of("parts" to JsonArray(listOf(JsonObject.of("text" to jstr(it))))) }
+            current.system?.let { body["systemInstruction"] = JsonObject.of("parts" to JsonArray(listOf(JsonObject.of("text" to jstr(it))))) }
             generation?.let { body["generationConfig"] = it }
-            (checkContext(request, body, history) as? Outcome.Failure)?.let { return@turn it }
+            (checkContext(current, body, history) as? Outcome.Failure)?.let { return@turn it }
             val reply = when (val r = json(HttpCall("POST", url("/models/$model:generateContent"), headers, CanonicalJson.write(JsonObject(body)).toByteArray(Charsets.UTF_8), secret()), cancel)) {
                 is Outcome.Failure -> return@turn r
                 is Outcome.Success -> r.value

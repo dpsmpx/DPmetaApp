@@ -151,6 +151,10 @@ class ChatLogTest {
         assertEquals(stamped, back)
         val messages = back.projectContext(scope, mapOf("src/A.kt" to hash), false, 20, 10_000, 5000).valueOrNull()!!
         assertEquals(listOf("исходная цель", "актуальный ответ", "продолжай"), messages.messages.map { it.text })
+        assertEquals(mapOf("src/A.kt" to hash), messages.sources)
+        val unverified = back.projectContext(scope, messages.sources, false, 20, 10_000, 5000, commitVerified = false).valueOrNull()!!
+        assertEquals(listOf("исходная цель", "продолжай"), unverified.messages.map { it.text })
+        assertTrue(unverified.sources.isEmpty())
         val changed = back.projectContext(scope, mapOf("src/A.kt" to "d".repeat(64)), false, 20, 10_000, 5000).valueOrNull()!!
         assertEquals(listOf("исходная цель", "продолжай"), changed.messages.map { it.text })
         assertEquals(5, back.entries.size, "видимая история сохранена")

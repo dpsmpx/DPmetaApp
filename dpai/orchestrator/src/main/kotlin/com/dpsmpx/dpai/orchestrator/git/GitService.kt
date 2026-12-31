@@ -70,6 +70,23 @@ class GitService(private val host: ProcessHost, private val commands: GitCommand
         else GitStatus.parse(it.stdout)
     }
 
+    /** Отдельное чтение HEAD для API-чата. До первого коммита только статус подтверждает (initial). */
+    fun contextHead(path: String): Outcome<String?> {
+        val limit = Duration.parse("20s")
+        val hash = when (val r = run(GitOp.HEAD, path, maxStdoutChars = 128, timeoutOverride = limit)) {
+            is Outcome.Success -> r.value.stdout.singleOrNull()
+            is Outcome.Failure -> {
+                if (r.errors.any { it.code != DiagCode.GIT_COMMAND_FAILED }) return r
+                when (val fallback = status(path, 256 * 1024, limit)) {
+                    is Outcome.Failure -> return fallback
+                    is Outcome.Success -> fallback.value.head ?: return Outcome.success(null)
+                }
+            }
+        }?.lowercase()
+        return if (hash != null && com.dpsmpx.dpai.orchestrator.TaskCommit.HASH.matches(hash)) Outcome.success(hash)
+            else Outcome.failure(DiagCode.GIT_OUTPUT_INVALID, "Git вернул некорректный HEAD")
+    }
+
     /**
      * Отпечаток наблюдаемого Git-вывода, не снимок всей ФС. Не пишет индекс.
      * Ограничение объёма и числа файлов: неполный вывод не принимается.
