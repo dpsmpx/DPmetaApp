@@ -29,11 +29,6 @@ class DpmetaActivity : PultActivity() {
         super.onCreate(savedInstanceState)
         // Служба «AI» и разрешение на уведомления — уже с пульта, а не только из вкладки «AI» (UX-4).
         AiBackground.attach(this)
-        // Новый клон пульта — под той же защитой места, что загрузки и установки «AI» (D-113).
-        val app = applicationContext
-        com.dpsmpx.dpmeta.app.data.PultRepository.spaceCheck = { repository, need ->
-            com.dpsmpx.dpai.android.StorageSpace.check(app, com.dpsmpx.dpai.storage.space.SpaceGuard.Kind.CLONE, need, repository)
-        }
     }
 
     // Окно «AI» — одно: уже открытое выходит вперёд, второго экземпляра нет (UX-1).

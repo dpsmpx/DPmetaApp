@@ -673,4 +673,20 @@
     <string name="agent_rechecked">Checks passed. Files will be checked again when saving.</string>
     <string name="agent_verified">Files passed checks when this step was completed</string>
     <string name="agent_clear_checks">Clear all file checks to edit the plan</string>
+    <string name="chat_github_title">GitHub projects</string>
+    <string name="chat_github_choose">Choose from GitHub</string>
+    <string name="chat_github_confirm">Access GitHub repositories</string>
+    <string name="chat_github_failed">Could not open GitHub. Check your connection and try again.</string>
+    <string name="chat_github_search">Name or GitHub link</string>
+    <string name="chat_github_hint">Use the current local branch or clone into the app’s Linux environment. The model will not receive your token.</string>
+    <string name="chat_github_loading">Preparing Linux and %1$s…</string>
+    <string name="chat_github_catalog">Loading repositories…</string>
+    <string name="chat_github_account">Open GitHub dashboard</string>
+    <string name="chat_github_exact">Connect %1$s</string>
+    <string name="chat_github_empty">No matches. Enter owner/repository or the full link.</string>
+    <string name="chat_github_private">Private</string>
+    <string name="chat_github_archive">Archived</string>
+    <string name="chat_github_open">Connect</string>
+    <string name="chat_github_refresh">Refresh</string>
+    <string name="chat_github_back">Back</string>
 </resources>

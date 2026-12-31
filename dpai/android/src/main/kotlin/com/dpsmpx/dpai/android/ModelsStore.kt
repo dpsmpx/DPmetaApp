@@ -322,11 +322,11 @@ object ModelsStore {
 
     /** Разговор выбранной пары профиль/проект; обычная переписка в него не переносится. */
     @Synchronized
-    fun newProjectChat(profile: ApiProfile, project: com.dpsmpx.dpai.core.ids.ProjectId): Conversation {
-        chatFlow.value.lastOrNull { it.profile == profile.id && it.project == project }?.let { return it }
+    fun newProjectChat(profile: ApiProfile, project: ProjectId): Outcome<Conversation> {
+        chatFlow.value.lastOrNull { it.profile == profile.id && it.project == project }?.let { return Outcome.success(it) }
         val c = Conversation(ids.next(IdKinds.CORRELATION), profile.id, "", emptyList(), project)
-        chatFlow.value = chatFlow.value + c
-        return c
+        return if (writeChats(chatFlow.value + c, required = c.id)) Outcome.success(c)
+        else Outcome.failure(DiagCode.STORAGE_IO_FAILED, problemFlow.value ?: "не удалось сохранить чат проекта")
     }
 
     /** Чат можно подключить к любому уже созданному проекту его target; выбора модели недостаточно для смены прав. */

@@ -279,6 +279,17 @@ data class Projects(val projects: List<ProjectEntry>, val selected: ProjectId? =
         return Outcome.success(copy(projects = list, selected = p.project, liveProject = liveProject ?: if (projects.isEmpty()) p.project else null))
     }
 
+    /** Привязка чата не меняет выбор проекта для остальных экранов и не затирает настройки. */
+    fun registerForChat(p: ProjectEntry): Outcome<Projects> {
+        if (p in projects) return Outcome.success(this)
+        if (projects.any { it.project == p.project })
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "Настройки проекта изменились. Выберите его заново")
+        return when (val added = put(p)) {
+            is Outcome.Failure -> added
+            is Outcome.Success -> Outcome.success(added.value.copy(selected = current?.project ?: p.project))
+        }
+    }
+
     /** Убрать проект [id]; выбран был он — выбран первый из оставшихся. `live/` за ним остаётся. */
     fun remove(id: ProjectId): Projects = copy(projects = projects.filter { it.project != id }, selected = selected.takeIf { it != id })
 

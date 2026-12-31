@@ -148,9 +148,9 @@ internal fun ApiQuickStartWizard(onOpen: (Conversation) -> Unit, onAdvanced: () 
                         customAttachments = base.customAttachments?.takeIf { it.matches(r.value) })
                 }
                 ModelsStore.saveProfile(profile, capturedKey)?.let { return@withContext Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.STORAGE_IO_FAILED, it) }
-                when (val r = ApiProjectRuntime.prepare(context, choice)) {
+                when (val r = ApiProjectRuntime.prepare(context, choice, select = false)) {
                     is Outcome.Failure -> r
-                    is Outcome.Success -> Outcome.success(ModelsStore.newProjectChat(profile, r.value.project))
+                    is Outcome.Success -> ModelsStore.newProjectChat(profile, r.value.project)
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -163,11 +163,24 @@ internal fun ApiQuickStartWizard(onOpen: (Conversation) -> Unit, onAdvanced: () 
             busy = false
         }
     }
+    var github by remember { mutableStateOf(false) }
+    val source = AutomationBridge.chatRepositories
+    if (github && source != null) {
+        ChatGitHubPicker(source, "", onPick = { project ->
+            val item = ApiProjectRuntime.choice(project)
+            choices = listOf(item) + choices.filterNot { it.key == item.key || (it.project == null && it.root == item.root) }
+            selectedProject = item.key
+            github = false
+            note = null
+        }, onBack = { github = false })
+        return
+    }
     AlertDialog(onDismissRequest = { if (!busy) ApiQuickStartRequests.dismiss(context) }, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         title = { Text(stringResource(R.string.api_work_title)) },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.api_work_intro))
             Text(stringResource(R.string.api_work_project), style = MaterialTheme.typography.titleSmall)
+            if (source != null) TextButton(enabled = !busy, onClick = { github = true }) { Text(androidx.compose.ui.res.stringResource(R.string.chat_github_choose)) }
             if (choices.isEmpty() && !busy) TextButton(onClick = { ApiQuickStartRequests.dismiss(context); onFiles() }) { Text(stringResource(R.string.api_work_no_projects)) }
             if (choices.isNotEmpty()) LazyColumn(Modifier.height(130.dp)) { items(choices, key = { it.key }) { c ->
                 FilterChip(selected = c.key == selectedProject, onClick = { if (!busy) selectedProject = c.key }, label = { Text("${c.title} · ${c.branch}", maxLines = 1) })

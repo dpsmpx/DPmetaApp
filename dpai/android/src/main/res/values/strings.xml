@@ -668,4 +668,20 @@
     <string name="agent_rechecked">Условия выполнены. При сохранении файлы будут сверены ещё раз.</string>
     <string name="agent_verified">Файлы прошли проверку при завершении шага</string>
     <string name="agent_clear_checks">Убрать все условия и разрешить правку плана</string>
+    <string name="chat_github_title">Проекты GitHub</string>
+    <string name="chat_github_choose">Выбрать на GitHub</string>
+    <string name="chat_github_confirm">Доступ к репозиториям GitHub</string>
+    <string name="chat_github_failed">Не удалось открыть GitHub. Проверьте подключение и повторите.</string>
+    <string name="chat_github_search">Название или ссылка GitHub</string>
+    <string name="chat_github_hint">Подключим текущую локальную ветку. Если клона нет, загрузим его в Linux приложения. Токен не передаётся модели.</string>
+    <string name="chat_github_loading">Подготовка Linux и проекта %1$s…</string>
+    <string name="chat_github_catalog">Загрузка репозиториев…</string>
+    <string name="chat_github_account">Открыть пульт GitHub</string>
+    <string name="chat_github_exact">Подключить %1$s</string>
+    <string name="chat_github_empty">Ничего не найдено. Введите владелец/репозиторий или полную ссылку.</string>
+    <string name="chat_github_private">Закрытый</string>
+    <string name="chat_github_archive">Архив</string>
+    <string name="chat_github_open">Подключить</string>
+    <string name="chat_github_refresh">Обновить</string>
+    <string name="chat_github_back">Назад</string>
 </resources>

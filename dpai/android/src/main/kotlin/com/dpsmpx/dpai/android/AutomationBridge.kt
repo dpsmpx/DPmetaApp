@@ -7,6 +7,7 @@ import com.dpsmpx.dpai.core.result.Outcome
 
 /** Мост оболочки: подсистема не читает форматы пульта и не зависит от его модулей (D-215). */
 object AutomationBridge {
+    @Volatile var chatRepositories: com.dpsmpx.dpai.ui.ChatRepositories? = null
     @Volatile var github: ((Context, com.dpsmpx.dpai.ui.ProjectEntry, Boolean, () -> Boolean) ->
         Outcome<com.dpsmpx.dpai.core.serialization.JsonObject>)? = null
     @Volatile var pult: ((root: String, inApp: Boolean) -> Outcome<List<AutomationDefinition>>)? = null

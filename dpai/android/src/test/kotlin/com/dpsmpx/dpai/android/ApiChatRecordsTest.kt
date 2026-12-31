@@ -61,6 +61,12 @@ class ApiChatRecordsTest {
 
     private fun store(vfs: Vfs = NioVfs(dir), cipher: DraftCipher = this.cipher) = ApiChatRecords(DocumentStore(vfs, "docs"), cipher)
 
+    @Test fun quickStartSurvivesRestartBeforeFirstMessage() {
+        val blank = chat.copy(entries = emptyList(), title = "")
+        assertIs<Outcome.Success<Unit>>(store().write(listOf(blank), emptyMap(), required = blank.id))
+        assertEquals(blank, store().read().valueOrNull()!!.chats.single())
+    }
+
     @Test fun attachAndSwitchKeepTheConversationAndPersistTheNewProject() {
         val original = chat.copy(project = null)
         val next = ids.next(IdKinds.PROJECT)

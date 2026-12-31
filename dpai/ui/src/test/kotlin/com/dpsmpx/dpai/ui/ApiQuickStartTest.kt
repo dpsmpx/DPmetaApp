@@ -96,4 +96,21 @@ class ApiQuickStartTest {
         assertEquals(emptyList(), ApiQuickStart.clones(LocalTree(dir)).valueOrNull())
         assertTrue(head.exists())
     }
+
+    @Test fun accountSearchMatchesOwnerOrExactGitHubUrlAndRejectsOtherHosts() {
+        val alpha = ChatRepositories.Row(ChatRepositories.exact("one/Alpha")!!, true, true)
+        val second = ChatRepositories.Row(ChatRepositories.exact("someone/Alpha")!!, false, false)
+        val rows = listOf(second, alpha)
+        assertEquals(listOf(alpha, second), ChatRepositories.filter(rows, "ONE/alpha"))
+        assertEquals(listOf(second), ChatRepositories.filter(rows, "someone"))
+        assertEquals(alpha.repo, ChatRepositories.exact(" https://github.com/one/Alpha.git "))
+        for (bad in listOf("../Alpha", "one/..", "https://github.com.other/one/Alpha",
+            "https://key@github.com/one/Alpha", "https://github.com/one/Alpha/tree/main", "one/Alpha?token=test"))
+            assertEquals(null, ChatRepositories.exact(bad))
+    }
+
+    @Test fun organizationProfileRepositoryIsVisibleButServiceDirectoriesStayHidden() {
+        for (name in listOf(".github", ".git", ".trees")) file("org/$name/.git/HEAD", "ref: refs/heads/main\n")
+        assertEquals(listOf("org/.github"), ApiQuickStart.clones(LocalTree(dir)).valueOrNull()!!.map { it.relative })
+    }
 }

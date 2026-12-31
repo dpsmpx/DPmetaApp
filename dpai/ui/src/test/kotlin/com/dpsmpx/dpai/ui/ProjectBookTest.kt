@@ -96,4 +96,18 @@ class ProjectBookTest {
         assertEquals(JsonNumber.of(3), ProjectBook.toJson(original)["version"])
         assertEquals(com.dpsmpx.dpai.tasks.TaskEconomy.DEFAULT, ProjectBook.fromJson(ProjectBook.toJson(original)).valueOrNull()?.economy)
     }
+
+    @Test fun attachingNewProjectDoesNotMoveCurrentSelectionOrOverwriteSettings() {
+        val a = project("a")
+        val b = project("b")
+        val initial = Projects(emptyList()).registerForChat(a).valueOrNull()!!
+        assertEquals(a, initial.current)
+        val both = initial.registerForChat(b).valueOrNull()!!
+        assertEquals(a, both.current)
+        assertEquals(a.project, both.liveProject)
+        assertEquals(listOf(a, b), both.projects)
+        assertEquals(both, both.registerForChat(b).valueOrNull())
+        assertIs<Outcome.Failure>(both.registerForChat(b.copy(integrationBranch = "other")))
+        assertIs<Outcome.Failure>(both.registerForChat(project("b")))
+    }
 }

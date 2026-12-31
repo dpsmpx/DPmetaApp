@@ -67,10 +67,13 @@ internal object ApiProjectRuntime {
     val changed = kotlinx.coroutines.flow.MutableStateFlow(0)
     data class Choice(val key: String, val title: String, val root: String, val branch: String, val project: ProjectId? = null)
 
+    fun choice(project: ProjectEntry) = Choice(project.project.value, project.root.removePrefix("/root/projects/"),
+        project.root, project.integrationBranch, project.project)
+
     fun choices(context: Context): Outcome<List<Choice>> {
         val controller = Controller.get(context.filesDir)
         val registered = controller.projects().projects
-        val rows = registered.map { Choice(it.project.value, it.root.removePrefix("/root/projects/"), it.root, it.integrationBranch, it.project) }.toMutableList()
+        val rows = registered.map(::choice).toMutableList()
         val projects = GuestPaths.home(context).resolve("projects")
         if (projects.isDirectory) {
             val clones = when (val r = ApiQuickStart.clones(LocalTree(projects.toPath()))) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
@@ -82,13 +85,29 @@ internal object ApiProjectRuntime {
 
     /** Служебные поля выводятся из выбранного клона; существующая привязка не дублируется. */
     @Synchronized
-    fun prepare(context: Context, choice: Choice): Outcome<ProjectEntry> {
+    fun prepare(context: Context, choice: Choice, select: Boolean = true): Outcome<ProjectEntry> {
         val controller = Controller.get(context.filesDir)
-        val current = choices(context).valueOrNull()?.firstOrNull { it.key == choice.key && it.root == choice.root && it.branch == choice.branch }
-            ?: return Outcome.failure(DiagCode.STATE_CONFLICT, "список проектов изменился; обновите мастер")
-        val old = current.project?.let { id -> controller.projects().projects.firstOrNull { it.project == id } }
+        // Для известного проекта не читаем чужие каталоги Linux (включая недоступные).
+        val old = controller.projects().projects.firstOrNull { it.project == choice.project }
+        val current = if (choice.project != null) old?.let(::choice) else {
+            when (val loaded = choices(context)) {
+                is Outcome.Failure -> return loaded
+                is Outcome.Success -> loaded.value.firstOrNull { it.key == choice.key }
+            }
+        }
+        if (current != choice) return Outcome.failure(DiagCode.STATE_CONFLICT, "список проектов изменился; обновите мастер")
         val needsLinux = old == null || controller.targets().firstOrNull { it.id == old.target }?.inApp == true
-        if (needsLinux && LinuxSetup.environment(context).installed() == null) {
+        if (needsLinux) (ensureLinux(context) as? Outcome.Failure)?.let { return it }
+        if (old != null) return if (!select) Outcome.success(old) else when (val r = controller.selectProject(old.project)) {
+            is Outcome.Failure -> r
+            is Outcome.Success -> Outcome.success(old)
+        }
+        return register(controller, ApiQuickStart.Clone(current.root.removePrefix("/root/projects/"), current.branch), select)
+    }
+
+    @Synchronized
+    private fun ensureLinux(context: Context): Outcome<Unit> {
+        if (LinuxSetup.environment(context).installed() == null) {
             (StorageSpace.check(context, com.dpsmpx.dpai.storage.space.SpaceGuard.Kind.SERVICE, null, "Linux для API-проекта") as? Outcome.Failure)?.let { return it }
             StorageMap.prepare(context)
             // Тот же резерв, что у ручной установки: две распаковки и apk не идут одновременно.
@@ -100,13 +119,39 @@ internal object ApiProjectRuntime {
             if (result.failed) return Outcome.failure(DiagCode.STORAGE_IO_FAILED, result.note)
             StorageMap.prepare(context)
         }
-        if (old != null) return when (val r = controller.selectProject(old.project)) { is Outcome.Failure -> r; is Outcome.Success -> Outcome.success(old) }
+        return Outcome.success(Unit)
+    }
+
+    /** Выбор GitHub не переключает рабочее дерево уже идущего хода в соседнем чате. */
+    fun fromGitHub(context: Context, source: com.dpsmpx.dpai.ui.ChatRepositories,
+                   repo: com.dpsmpx.dpai.core.git.RepoRef, active: () -> Boolean): Outcome<ProjectEntry> {
+        val controller = Controller.get(context.filesDir)
+        val local = controller.targets().filter { it.inApp }.map { it.id }.toSet()
+        val registered = controller.projects().projects
+        if (registered.size >= com.dpsmpx.dpai.ui.Projects.MAX &&
+            registered.none { it.target in local && it.root.trimEnd('/').equals("/root/projects/$repo", true) })
+            return Outcome.failure(DiagCode.VALUE_INVALID, "Достигнут лимит рабочих проектов. Освободите место в списке проектов, клон удалять не нужно")
+        if (!active()) return Outcome.failure(DiagCode.OPERATION_NOT_ALLOWED, "Выбор отменён")
+        (ensureLinux(context) as? Outcome.Failure)?.let { return it }
+        val clone = when (val r = source.open(repo, active)) {
+            is Outcome.Failure -> return r
+            is Outcome.Success -> r.value
+        }
+        if (!active() || !clone.relative.equals(repo.toString(), true))
+            return Outcome.failure(DiagCode.STATE_CONFLICT, "Выбор или каталог изменился. Откройте список заново")
+        return register(controller, clone, select = false)
+    }
+
+    @Synchronized
+    private fun register(controller: Controller, clone: ApiQuickStart.Clone, select: Boolean): Outcome<ProjectEntry> {
         val ids = IdGenerator(Clock.SYSTEM, RandomSource.secure())
-        val clone = ApiQuickStart.Clone(current.root.removePrefix("/root/projects/"), current.branch)
         val project = when (val r = ApiQuickStart.adopt(ids, clone, controller.targets(), controller.projects().projects) {
             controller.addInApp(ids.next(IdKinds.TARGET))
         }) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
-        return when (val r = controller.putProject(project)) { is Outcome.Failure -> r; is Outcome.Success -> Outcome.success(project) }
+        return when (val r = if (select) controller.putProject(project) else controller.registerChatProject(project)) {
+            is Outcome.Failure -> r
+            is Outcome.Success -> Outcome.success(project)
+        }
     }
 
     fun open(context: Context, id: ProjectId, approvalOwner: String? = null, parent: LongJobs.Permit? = null): Outcome<Session> {

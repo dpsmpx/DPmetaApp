@@ -16,7 +16,7 @@ object ApiQuickStart {
 
     /** Место выбирается/создаётся приложением; прежние id, проверки и настройки не заменяются. */
     fun adopt(ids: IdGenerator, clone: Clone, targets: List<TargetEntry>, projects: List<ProjectEntry>, createTarget: () -> Outcome<TargetEntry>): Outcome<ProjectEntry> {
-        if (!FileNames.pathValid(clone.relative) || clone.relative.split('/').size !in 1..2 || clone.relative.split('/').any { it.startsWith('.') } || !GitNames.cliBranch(clone.branch)) {
+        if (!FileNames.pathValid(clone.relative) || clone.relative.split('/').size !in 1..2 || clone.relative.split('/').any { !visible(it) } || !GitNames.cliBranch(clone.branch)) {
             return Outcome.failure(DiagCode.VALUE_INVALID, "недопустимый клон для быстрого старта")
         }
         val local = targets.filter { it.inApp }.map { it.id }.toSet()
@@ -24,6 +24,9 @@ object ApiQuickStart {
         val target = targets.firstOrNull { it.inApp && it.configDir != null } ?: when (val r = createTarget()) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
         return ProjectForm.validate(ids, target, clone.root, clone.worktrees, clone.branch, "", claudeOn = target)
     }
+
+    // .github — обычный репозиторий пользователя или организации, .git и .trees служебные.
+    private fun visible(name: String) = !name.startsWith('.') || name.equals(".github", ignoreCase = true)
 
     fun clones(projects: FileTree): Outcome<List<Clone>> {
         val first = when (val r = projects.list("")) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
@@ -39,7 +42,7 @@ object ApiQuickStart {
         for (owner in first.filter { it.dir && FileNames.segmentValid(it.name) && !it.name.startsWith('.') }.sortedBy { it.name }) {
             if (probe(owner.name)) continue
             val children = when (val r = projects.list(owner.name)) { is Outcome.Failure -> return r; is Outcome.Success -> r.value }
-            for (repo in children.filter { it.dir && FileNames.segmentValid(it.name) && !it.name.startsWith('.') }.sortedBy { it.name }) probe("${owner.name}/${repo.name}")
+            for (repo in children.filter { it.dir && FileNames.segmentValid(it.name) && visible(it.name) }.sortedBy { it.name }) probe("${owner.name}/${repo.name}")
         }
         return Outcome.success(found)
     }

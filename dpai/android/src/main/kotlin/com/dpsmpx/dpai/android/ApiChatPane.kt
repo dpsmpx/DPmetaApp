@@ -82,14 +82,14 @@ internal fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile
     val fullAccessFailed = androidx.compose.ui.res.stringResource(R.string.chat_full_access_failed)
     val fullAccessScope = ModelsStore.chatFullAccessScope(c.id)
     LaunchedEffect(c.project, fullAccessScope) { access = ModelsStore.chatAccess(c.id) }
-    if (pickingTarget) ChatTargetPicker(controller, projectForAccess, onPick = { project ->
+    if (pickingTarget) androidx.compose.runtime.key(c.id) { ChatTargetPicker(controller, projectForAccess, onPick = { project ->
         note = ModelsStore.connectProject(c.id, project)
         pickingTarget = false
         if (note == null) {
             access = ModelsStore.chatAccess(c.id)
             choosingAccess = true
         }
-    }, onDismiss = { pickingTarget = false })
+    }, onDismiss = { pickingTarget = false }) }
     if (addingProfile) ProfileDialog(null, onCreatedForChat = { created ->
         note = ModelsStore.switchProfile(c.id, created.id)
         choosingExecutor = note != null
@@ -234,7 +234,13 @@ internal fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile
     )
     Column(Modifier.fillMaxSize()) {
         com.dpsmpx.dpai.chatui.ChatHeader(
-            title = c.title.ifBlank { "Новый чат" }, subtitle = p?.let { listOfNotNull(fullAccessName, it.name, currentModel?.takeIf(String::isNotBlank), effort).joinToString(" · ") } ?: "профиль удалён", onBack = onBack,
+            title = c.title.ifBlank { "Новый чат" },
+            subtitle = listOfNotNull(
+                projectForAccess?.let { if (it.root.startsWith("/root/projects/")) it.root.removePrefix("/root/projects/") else fullAccessName }
+                    ?: stringResource(if (c.project == null) R.string.chat_attach_project else R.string.chat_switch_project),
+                p?.name ?: "профиль удалён", currentModel?.takeIf(String::isNotBlank), effort).joinToString(" · "),
+            onBack = onBack,
+            onTitle = if (live == null && !sending && !transferring) ({ pickProject() }) else null,
             conversation = c.id.value,
             controls = { close ->
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -262,7 +268,7 @@ internal fun ChatPane(c: Conversation, p: ApiProfile?, profiles: List<ApiProfile
                     }, label = { Text(stringResource(R.string.chat_full_access_on)) })
                     TextButton(enabled = live == null, onClick = { close(); scope.launch {
                         val result = withContext(Dispatchers.IO) {
-                            val choice = ApiProjectRuntime.choices(context).valueOrNull()?.firstOrNull { it.project == c.project }
+                            val choice = projectForAccess?.let(ApiProjectRuntime::choice)
                             if (choice == null) Outcome.failure(com.dpsmpx.dpai.core.diagnostics.DiagCode.STATE_CONFLICT, "проект удалён")
                             else ApiProjectRuntime.prepare(context, choice)
                         }

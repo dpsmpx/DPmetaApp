@@ -21,7 +21,12 @@ class DpmetaApplication : DpaiApplication() {
         super.onCreate()
         AppLock.install(this)
         // Общий каталог читает прежний commands.toml только по запросу, не на UI-потоке (D-215).
+        // Новый клон пульта — под той же защитой места, что загрузки и установки «AI» (D-113).
         val app = applicationContext
+        com.dpsmpx.dpmeta.app.data.PultRepository.spaceCheck = { repository, need ->
+            com.dpsmpx.dpai.android.StorageSpace.check(app, com.dpsmpx.dpai.storage.space.SpaceGuard.Kind.CLONE, need, repository)
+        }
+        com.dpsmpx.dpai.android.AutomationBridge.chatRepositories = com.dpsmpx.dpmeta.app.data.ChatRepositorySource.create(app)
         com.dpsmpx.dpai.android.AutomationBridge.github = com.dpsmpx.dpmeta.app.data.ChatGitHub::run
         com.dpsmpx.dpai.android.AutomationBridge.pult = { root, inApp ->
             val text = runCatching { app.assets.open(com.dpsmpx.dpmeta.app.PultActivity.COMMANDS_ASSET).bufferedReader().use { it.readText() } }.getOrNull()

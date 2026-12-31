@@ -73,12 +73,13 @@ class PultRepository(
      */
     fun deleteClone(slug: String): Outcome<Unit> {
         // Не во время синхронизации (проверка PR #173): удаление рядом с fetch JGit оставило бы полуудалённый `.git`.
-        if (running.get()) return Outcome.failure(DiagCode.STATE_CONFLICT, "идёт синхронизация — удалите клон после неё", slug)
-        return try {
-            com.dpsmpx.dpmeta.git.Clones.deleteTree(com.dpsmpx.dpmeta.git.Clones(clonesDir, com.dpsmpx.dpmeta.git.Clones.allowList()).dir(cloneKey(slug)))
-            Outcome.success(Unit)
-        } catch (e: java.io.IOException) {
-            Outcome.failure(DiagCode.STORAGE_IO_FAILED, "клон удалён не весь: ${e.javaClass.simpleName}", slug)
+        return withCloneReservation {
+            try {
+                com.dpsmpx.dpmeta.git.Clones.deleteTree(com.dpsmpx.dpmeta.git.Clones(clonesDir, com.dpsmpx.dpmeta.git.Clones.allowList()).dir(cloneKey(slug)))
+                Outcome.success(Unit)
+            } catch (e: java.io.IOException) {
+                Outcome.failure(DiagCode.STORAGE_IO_FAILED, "клон удалён не весь: ${e.javaClass.simpleName}", slug)
+            }
         }
     }
 
@@ -496,12 +497,9 @@ class PultRepository(
      * одни на процесс.
      */
     fun sync(token: Secret, selected: Set<String> = emptySet(), progress: (String) -> Unit = {}): Outcome<SyncReport> {
-        if (!running.compareAndSet(false, true)) return Outcome.failure(DiagCode.STATE_CONFLICT, "синхронизация уже идёт", "sync")
-        cancel.set(false)
-        try {
-            return syncNow(token, selected, progress)
-        } finally {
-            running.set(false)
+        return withCloneReservation {
+            cancel.set(false)
+            syncNow(token, selected, progress)
         }
     }
 
@@ -720,6 +718,13 @@ class PultRepository(
 
         /** Синхронизация идёт (на процесс): клоны и состояние одни. */
         private val running = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        /** Клон из чата не должен появиться между проверкой и fetch фоновой синхронизации. */
+        internal fun <T> withCloneReservation(action: () -> Outcome<T>): Outcome<T> {
+            if (!running.compareAndSet(false, true)) return Outcome.failure(DiagCode.STATE_CONFLICT,
+                "Идёт синхронизация проектов. Дождитесь её завершения и повторите выбор")
+            return try { action() } finally { running.set(false) }
+        }
 
         /** Предел документа из клона: больше — не читается в память (журнал решений DPmetaApp — около 0,3 МБ). */
         private const val MAX_DOCUMENT = com.dpsmpx.dpmeta.git.Clones.MAX_DOCUMENT

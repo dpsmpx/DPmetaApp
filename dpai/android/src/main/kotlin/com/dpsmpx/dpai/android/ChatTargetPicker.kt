@@ -52,7 +52,11 @@ internal fun ChatTargetPicker(controller: Controller, selected: ProjectEntry?, o
     var newProject by remember { mutableStateOf(false) }
     val chosen = targets.firstOrNull { it.id == target } ?: targets.singleOrNull()
 
-    if (newTarget) {
+    var github by remember { mutableStateOf(false) }
+    val source = AutomationBridge.chatRepositories
+    if (github && source != null) {
+        ChatGitHubPicker(source, query, onPick, onBack = { github = false })
+    } else if (newTarget) {
         AddTargetDialog(controller) { created ->
             newTarget = false
             targets = controller.targets()
@@ -72,6 +76,9 @@ internal fun ChatTargetPicker(controller: Controller, selected: ProjectEntry?, o
                 Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(if (registeredOnly) "Выберите источник снимков для скрепки. Команды останутся в проекте задачи."
                         else "История остаётся в чате. Полный доступ на новый проект не переносится.", style = MaterialTheme.typography.bodySmall)
+                    if (source != null) TextButton(enabled = !preparing, onClick = { github = true }) {
+                        Text(androidx.compose.ui.res.stringResource(R.string.chat_github_choose))
+                    }
                     OutlinedTextField(query, { query = it }, singleLine = true, enabled = !preparing,
                         label = { Text("Название, путь или ветка") }, modifier = Modifier.fillMaxWidth())
                     fun matches(root: String, branch: String) = root.contains(query.trim(), true) || branch.contains(query.trim(), true)
@@ -85,7 +92,7 @@ internal fun ChatTargetPicker(controller: Controller, selected: ProjectEntry?, o
                                 preparing = true
                                 note = "Подготовка проекта…"
                                 scope.launch {
-                                    val result = withContext(Dispatchers.IO) { ApiProjectRuntime.prepare(context, clone) }
+                                    val result = withContext(Dispatchers.IO) { ApiProjectRuntime.prepare(context, clone, select = false) }
                                     preparing = false
                                     when (result) {
                                         is Outcome.Failure -> note = result.diagnostics.first().message

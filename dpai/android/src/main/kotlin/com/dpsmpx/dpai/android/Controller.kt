@@ -420,6 +420,15 @@ class Controller(
     }
 
     @Synchronized
+    internal fun registerChatProject(p: ProjectEntry): Outcome<Unit> {
+        val previous = projects()
+        return when (val n = previous.registerForChat(p)) {
+            is Outcome.Failure -> n
+            is Outcome.Success -> if (n.value == previous) Outcome.success(Unit) else writeProjects(n.value)
+        }
+    }
+
+    @Synchronized
     fun selectProject(id: com.dpsmpx.dpai.core.ids.ProjectId): Outcome<Unit> = when (val n = projects().select(id)) {
         is Outcome.Failure -> n
         is Outcome.Success -> if (n.value == projects()) Outcome.success(Unit) else writeProjects(n.value)
